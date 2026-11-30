@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QAction, QResizeEvent
 from PySide6.QtWidgets import (
     QFileDialog,
@@ -10,8 +10,8 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMdiArea,
     QMenu,
-    QSpacerItem,
     QTabWidget,
+    QToolBar,
     QVBoxLayout,
     QWidget,
 )
@@ -42,7 +42,6 @@ class MainWindow(QMainWindow):
 
         self._actions: dict[str, QAction] = {}
         self._compact_workspace = False
-        self.title_label = make_label("", "display")
         self.mdi_area = QMdiArea()
         self.mdi_area.setObjectName("plotMdiArea")
         self.status_strip = StatusStrip()
@@ -53,15 +52,14 @@ class MainWindow(QMainWindow):
         self.import_dialog = ImportDialog(self)
         self.import_requested.connect(self.import_dialog.open)
         self.import_dialog.open_requested.connect(self.open_data_requested.emit)
-        self.build_workspace()
         self.build_menu_bar()
+        self.build_workspace()
         self.setStatusBar(self.status_strip)
-        self.set_title("PlotLib")
+        self.setWindowTitle("PlotLib")
         apply_theme(self)
-
-    def set_title(self, title: str):
-        self.setWindowTitle(title)
-        self.title_label.setText(title)
+        tab_bar = self.catalog_tabs.tabBar()
+        tab_bar.ensurePolished()
+        self.quick_toolbar.setFixedHeight(tab_bar.sizeHint().height())
 
     def set_action_enabled(self, name: str, enabled: bool):
         self._actions[name].setEnabled(enabled)
@@ -164,21 +162,23 @@ class MainWindow(QMainWindow):
         centered.addWidget(stage, 1)
         centered.addStretch()
 
-        self._stage_layout = QVBoxLayout(stage)
-        self._stage_layout.setContentsMargins(24, 32, 24, 32)
-        self._stage_layout.setSpacing(0)
-        self._stage_layout.addWidget(self.title_label)
-        self._title_gap = QSpacerItem(0, 24)
-        self._stage_layout.addItem(self._title_gap)
-        divider = make_panel("sectionRule")
-        divider.setFixedHeight(2)
-        self._stage_layout.addWidget(divider)
-        self._workspace_gap = QSpacerItem(0, 32)
-        self._stage_layout.addItem(self._workspace_gap)
+        stage_layout = QVBoxLayout(stage)
+        stage_layout.setContentsMargins(24, 8, 24, 12)
+        stage_layout.setSpacing(8)
+
+        self.quick_toolbar = QToolBar()
+        self.quick_toolbar.setObjectName("workspaceToolbar")
+        self.quick_toolbar.setAccessibleName(ui_text("workspace.quick_actions"))
+        self.quick_toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        self.quick_toolbar.setMovable(False)
+        self.quick_toolbar.addActions([self._actions[name] for name in ("import_data", "data_preview", "new_group")])
+        self.quick_toolbar.addSeparator()
+        self.quick_toolbar.addActions([self._actions[name] for name in ("plot_line", "plot_scatter", "plot_bar")])
+        stage_layout.addWidget(self.quick_toolbar)
 
         body = QHBoxLayout()
         body.setSpacing(24)
-        self._stage_layout.addLayout(body, 1)
+        stage_layout.addLayout(body, 1)
 
         body.addWidget(self.build_settings_panel(), 3)
         body.addWidget(self.build_plot_panel(), 9)
@@ -189,13 +189,8 @@ class MainWindow(QMainWindow):
         if compact == self._compact_workspace:
             return
         self._compact_workspace = compact
-        margin = 12 if compact else 32
-        self._stage_layout.setContentsMargins(24, margin, 24, margin)
-        self._title_gap.changeSize(0, 8 if compact else 24)
-        self._workspace_gap.changeSize(0, 12 if compact else 32)
         catalog_padding = 8 if compact else 16
         self._catalog_heading.setContentsMargins(16, catalog_padding, 16, catalog_padding)
-        self._stage_layout.invalidate()
 
     def build_settings_panel(self):
         settings = make_panel("settingsPanel")

@@ -380,6 +380,7 @@
   "workspace.plot_bar_action": "柱状图…",
   "workspace.plot_line_action": "折线图…",
   "workspace.plot_scatter_action": "散点图…",
+  "workspace.quick_actions": "快捷工具栏",
   "workspace.save_group_config": "保存分组方案…",
   "workspace.save_project": "保存工程",
   "workspace.save_project_as": "工程另存为",

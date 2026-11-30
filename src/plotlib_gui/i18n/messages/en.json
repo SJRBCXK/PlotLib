@@ -380,6 +380,7 @@
   "workspace.plot_bar_action": "Bar Chart…",
   "workspace.plot_line_action": "Line Plot…",
   "workspace.plot_scatter_action": "Scatter Plot…",
+  "workspace.quick_actions": "Quick Actions",
   "workspace.save_group_config": "Save Group Configuration…",
   "workspace.save_project": "Save Project",
   "workspace.save_project_as": "Save Project As",

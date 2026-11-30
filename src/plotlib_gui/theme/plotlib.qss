@@ -54,6 +54,34 @@ QFrame#sectionRule {
     border: 0;
 }
 
+QToolBar#workspaceToolbar {
+    background-color: #f8fafc;
+    border: 1px solid #e5e7eb;
+    spacing: 4px;
+    padding: 0 6px;
+}
+
+QToolBar#workspaceToolbar QToolButton {
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 0;
+    font-size: 13px;
+    padding: 4px 8px;
+}
+
+QToolBar#workspaceToolbar QToolButton:disabled {
+    color: #64748b;
+}
+
+QToolBar#workspaceToolbar QToolButton:hover:enabled,
+QToolBar#workspaceToolbar QToolButton:pressed {
+    background-color: #e5e7eb;
+}
+
+QToolBar#workspaceToolbar QToolButton:focus {
+    border-color: #3b82f6;
+}
+
 QFrame#statusStrip, QStatusBar#statusStrip {
     background-color: #f8fafc;
     border-top: 2px solid #0f172a;

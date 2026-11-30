@@ -3,6 +3,9 @@
 build_plotter 是「设置 → 库调用」的翻译；检验方法是拿同样的意思手写一遍脚本，直接调用库，两边画出的结果应当一致。
 """
 
+import subprocess
+import sys
+
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
@@ -247,3 +250,16 @@ def test_session_dataset_group_batch_actions(tmp_path):
     with pytest.raises(KeyError):
         session.entry(a)
     assert session.load(write_file(tmp_path, 'b.csv', 2), columns_per_sample=4) == a + 1
+
+
+def test_backend_modules_do_not_load_qt():
+    """后端不导入 Qt 的那几层（设置、记录、翻译、Session、读写转换、共享类型）连同传递依赖都不加载 PySide6。
+
+    在新进程里导入，免得被同一个测试进程里别的测试先加载的 Qt 干扰。这条边界原来只靠约定，
+    用户 2026-12-01 定：目录先不拆 ``core/``，用这条测试守住它。
+    """
+    modules = ['requests', 'records', 'translate', 'session', 'views', 'forms', 'view_types']
+    code = '; '.join(['import sys', *(f'import plotlib_gui.{name}' for name in modules),
+                      "print(sorted(m for m in sys.modules if m.split('.')[0] == 'PySide6'))"])
+    result = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, check=True)
+    assert result.stdout.strip() == '[]'

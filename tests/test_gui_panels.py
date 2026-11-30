@@ -9,9 +9,9 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 
-from PySide6.QtCore import QEvent, Qt
+from PySide6.QtCore import QEvent
 from PySide6.QtGui import QAction, QTextDocument
-from PySide6.QtWidgets import QApplication, QMenu, QPushButton, QTreeWidget
+from PySide6.QtWidgets import QApplication, QMenu, QPushButton, QToolButton, QTreeWidget
 
 from plotlib_gui.i18n import ui_text
 from plotlib_gui.main_window import MainWindow
@@ -220,13 +220,36 @@ def test_minimized_windows_fit_and_hidden_windows_can_close(app):
     assert not window.mdi_area.subWindowList()
 
 
-def test_titles_and_multiline_tooltips_keep_literal_text(app):
-    title = "<b>Sample</b> &  Control"
+def test_workspace_shortcuts_fit_and_share_menu_state(app):
     window = MainWindow()
-    window.set_title(title)
-    assert window.title_label.textFormat() == Qt.TextFormat.PlainText
-    assert window.title_label.text() == title
-    text = title + "\nSecond line"
+    window.resize(window.minimumSize())
+    window.show()
+    app.processEvents()
+
+    toolbar = window.quick_toolbar
+    assert toolbar.height() == window.catalog_tabs.tabBar().height()
+    actions = [action for action in toolbar.actions() if not action.isSeparator()]
+    assert len(actions) == 6
+    for action in actions:
+        button = toolbar.widgetForAction(action)
+        assert isinstance(button, QToolButton)
+        assert button.isVisible()
+        assert toolbar.rect().contains(button.geometry())
+
+    line_action = window._actions["plot_line"]
+    line_button = toolbar.widgetForAction(line_action)
+    assert isinstance(line_button, QToolButton)
+    assert line_button.defaultAction() is line_action
+    assert not line_button.isEnabled()
+    plot_kinds = []
+    window.plot_form_requested.connect(plot_kinds.append)
+    window.set_action_enabled("plot_line", True)
+    line_button.click()
+    assert plot_kinds == ["line"]
+
+
+def test_multiline_tooltips_keep_literal_text():
+    text = "<b>Sample</b> &  Control\nSecond line"
     document = QTextDocument()
     document.setHtml(plain_tooltip(text))
     assert document.toPlainText() == text

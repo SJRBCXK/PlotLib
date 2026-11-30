@@ -20,7 +20,7 @@ python -m pip install -e .
 | --- | --- |
 | `interactive` | 启用 Plotly 后端和交互式 HTML 导出 |
 | `analysis` | 安装 SciPy，供 `scripts/eis_bode.py` 等分析脚本使用 |
-| `gui` | 安装 PySide6，供 `tools/` 中的 Qt 工具使用 |
+| `gui` | 安装 PySide6 和 Plotly，供桌面程序 `plotlib-gui` 和 `tools/` 中的 Qt 工具使用 |
 | `test` | 运行测试和覆盖率检查。Plotly 渲染测试需要本机安装 Chrome |
 | `docs` | 使用 Sphinx 生成 API 文档 |
 
@@ -402,13 +402,12 @@ plt.show()
 | --- | --- |
 | `src/plotlib/` | 数据读取、选择与变换、分组、绘图计划及公开接口 |
 | `src/plotlib/backends/` | Matplotlib 和 Plotly 渲染及样式应用 |
+| `src/plotlib_gui/` | 桌面程序（开发中）：安装 `gui` 依赖后用 `plotlib-gui` 启动 |
 | `scripts/` | 阻抗谱、压电和拉伸实验的示例脚本 |
 | `tools/` | 使用 Tk 或 Qt 的数据预处理工具 |
 | `learning/` | GUI 和测试相关的学习示例 |
-| `docs/api/` | Sphinx API 文档源文件 |
-| `docs/KERNEL_WORK_PLAN.md` | 库的工作计划：协作方式、架构、下一阶段设计、进度和执行记录 |
-| `docs/GUI_WORK_PLAN.md` | 桌面程序的工作计划：架构、待定决定、进度和执行记录 |
-| `docs/GUI_COMPONENTS.md` | 桌面程序的前端组件清单（被动视图约定、选项标准写法、各组件的信号和方法） |
+| `docs/` | 开发文档：计划、记录、组件清单、词汇表、第三方复核和 API 文档源文件。 [文档地图](docs/README.md) |
+| `CLAUDE.md` | 协作说明：参与开发的人和 Agent 先读（起草中） |
 | `tests/` | 自动化测试。 [测试说明](tests/README.md) |
 
 ## API 文档

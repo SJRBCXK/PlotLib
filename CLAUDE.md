@@ -1,0 +1,120 @@
+# PlotLib 协作说明
+
+> **状态：已定稿（2026-12-01，用户确认）。** 起草往来见 `docs/collab/threads.md` 主题 `2026-12-01-gui-collaboration`。
+> 本文是所有参与者（用户、后端执行者、前端 Agent、第三方复核）开工前先读的入口：只放规矩和指向，细节留在链接的文档里。
+> 改本文先在 `docs/collab/threads.md` 提议，用户定稿。Codex 从 `AGENTS.md` 进来，那份只指向本文。
+
+## 1. 项目地图
+
+| 路径 | 是什么 |
+|---|---|
+| `src/plotlib/` | 库（1.0.0）：读数、选择与变换、分组、绘图计划、Matplotlib / Plotly 两个后端 |
+| `src/plotlib_gui/` | 桌面程序：库的调用方，和 `scripts/` 地位相同；后端模块与前端模块的分工见第 5、6 节 |
+| `tests/` | 自动化测试，每个文件保证了什么见 `tests/README.md` |
+| `scripts/` | 实验分析脚本（阻抗谱、压电、拉伸），由 `tests/test_scripts.py` 覆盖 |
+| `tools/` | 数据预处理小工具（Qt 版保留，Tk 版待删） |
+| `learning/` | 用户学 PySide6、pytest 的路线和练习 |
+| `docs/` | 开发文档，按领域分目录：`kernel/`（库）、`gui/`（桌面程序）、`collab/`（前后端往来）、`reviews/`（第三方复核）、`api/`（API 文档源文件） |
+
+## 2. 文档在哪
+
+见 [`docs/README.md`](docs/README.md)：每份文档写给谁、讲什么、什么时候更新，以及搬过家的旧位置去哪找。
+每个领域只有两份主文档：`*_plan.md`（现状：架构、决定、路线、待办）和 `*_log.md`（记录：只追加）；另有少量参考文档（如组件清单、词汇表）。
+用词按 [`docs/glossary.md`](docs/glossary.md)：样品（一次测量）、通道（样品内的列）、分组（若干样品的集合）。
+
+## 3. 对所有人的约定
+
+- **语言**：回复、注释、文档用中文，代码标识符和文件名照原样。
+- **用户要学懂**：逻辑和架构的改动，先说明要改什么、为什么、有哪些取舍，用户确认后再做，不一口气做完。机械性的工作（挪文件、改导入、对齐文档）直接做，做完说结果。
+- **设计取舍归用户**：给一次理由，之后按用户的决定执行；用户改了主意，写回对应的计划。用户已经明确的布局、样式或文案调整，按其决定落实。
+- **影响面大的先说**：涉及用户操作步骤、数据语义、模块职责或共享接口的改动，先说明影响和取舍，按第 7 节在双方之间确认。
+- **不越界**：不跨步骤，不顺手改没列出的问题，发现了记下来告诉用户。文档和代码不一致时以代码为准，并告诉用户。
+- **提交**：何时提交由用户决定；Agent 不提交、不推送，也不提醒提交。
+- **改代码逐处编辑**，让用户看得到 diff。
+
+## 4. 库（内核）
+
+- **结构**：`DataPlotter`（唯一入口）→ `plan.py`（规则，产出计划）→ `plot_spec.py`（约定）← `backends/`（只依赖约定）；外加 `layouts.py`（版式）、`style.py`（标准写法翻译）、`formatters.py`（回调工厂）。改结构先读 `docs/kernel/kernel_plan.md` 第 2、3 节，重新讨论，不顺手改。
+- **流程**：每个逻辑小节按「讲、读、定、测、改、验、记」七步走（内核计划第 1 节）。
+- **库不为桌面程序改**：桌面程序需要库改动时，回内核计划讨论，按内核流程做。
+- **`DataSet` 的平行列表是有意的设计**：可以自由改，`update_attributes()` 是统一检查点；不要提议合成元数据表。
+- **文档字符串**：numpydoc 格式，节标题英文、正文中文；公开接口写完整并配 Examples；不写开发历史（历史进计划的执行记录）。
+  中文和 reStructuredText 行内标记之间要有空格或标点。改了公开接口的文档字符串，跑 Sphinx 保持零警告。
+
+## 5. 桌面程序：后端（Session、翻译、接线、图窗）
+
+- **分层**：面板（被动视图）→ 接线 → Session（不导入 Qt）→ plotlib。读直接读，改走 Session；不写只是原样转发的方法。
+- **后端模块**：`requests.py`、`records.py`、`translate.py`、`session.py`、`views.py`、`forms.py`（以上不导入 Qt），`wiring.py`、`figure_windows.py`（导入 Qt；`figure_windows` 不认识 Session）。职责见 `docs/gui/gui_plan.md` 第 5.1 节。
+- **Session 的动作**：先算好、再提交、再通知；编号只增不重用；失败时状态不变、不通知。
+- **两种失败**：动作失败由接线层接住并弹「…失败」；面板刷新失败交给 `sys.excepthook`，弹「界面出错」，不能误报成动作失败。
+- **界面状态不进 Session**：当前选中的数据集、开着的对话框、窗口状态都存在接线层或面板里。
+- 细节和来龙去脉：`docs/gui/gui_plan.md` 第 3、5 节，`docs/gui/gui_log.md`。
+
+## 6. 桌面程序：前端（主窗口、组件、样式、文案）
+
+- 前端维护 `main_window.py`、`panels/`、`theme/`、`i18n/` 和相应的组件预览。前端负责主窗口、面板、图窗外框与控件内交互，接线层负责把画布装入图窗并连接业务动作。共享的 `view_types.py` 由前端维护，接口语义由双方确认。
+- 面板按接线层提供的普通 Python 数据刷新，并通过 Qt 信号发出操作。刷新时屏蔽控件信号，表单的草稿留在当前窗口，数据集相关操作用组件绑定的编号。样式选项可只读复用 `plotlib.style`。组件签名、字段可省范围和默认值语义以接口总表（`docs/gui/gui_components.md` 第 4 节）及其对应代码为准。
+- 控件外观共用 Qt 样式表，尺寸和伸缩交给 Qt 布局。用 `objectName`、`role`、`variant` 复用样式。保留选中、禁用与键盘焦点反馈，纯图标操作提供工具提示和无障碍名称。新增可见组件进画廊和总预览，验收按第 8 节走。样式规范见 `docs/gui/gui_plan.md` 3.5.1 和 `docs/gui/gui_design_prompt.txt`。
+- 界面文案通过 `ui_text()` 或 `ui_count()` 从 UTF-8 JSON 读取。简体中文和英文同步维护，动态文案使用完整句式与命名占位符。用户输入、异常原文和传给接线层的选项值按原值传递。多语言约定见 `docs/gui/gui_components.md` 第 5 节。
+
+## 7. 前后端之间
+
+**往来记在哪**：讨论、通知、确认、交付都追加到 `docs/collab/threads.md` 末尾，每次一帖：
+
+```markdown
+### YYYY-MM-DD · 主题 · 前端或后端 · 提议／回复／确认／交付
+
+**主题** `YYYY-MM-DD-简短主题号`，回复时链接首帖。
+
+**内容** 要讨论的问题、旧接口与新接口，或已经确认的结论。
+
+**影响与验证** 涉及文件、兼容情况、验收方式或实际结果。
+
+**下一步** 由谁处理哪项工作，还需确认什么，结论同步到哪份文档。
+```
+
+同一件事沿用首帖的主题号。定下来的结论同步进 `docs/gui/gui_components.md` 正文和对应代码；项目级的协作结论经用户定稿后进本文。
+
+**谁改哪些文件**（原则：谁的代码谁改，共享的先说再改）：
+
+| 文件 | 维护方 | 另一方可以做的 |
+|---|---|---|
+| `main_window.py`、`panels/`、`theme/`、`_preview_all_windows.py` | 前端 | 只读；要改在 `docs/collab/threads.md`提议 |
+| `requests.py`、`records.py`、`translate.py`、`session.py`、`views.py`、`forms.py`、`wiring.py`、`figure_windows.py` | 后端 | 只读；要改在 `docs/collab/threads.md`提议 |
+| `view_types.py` | 前端 | 后端提议，接口定下后由前端改 |
+| `i18n/messages/*.json` | 前端 | 后端可补接线要用的文案键（两份语言同时加、按键排序），并留通知；措辞前端可随时改 |
+| `__main__.py`、`pyproject.toml` | 共同 | 改之前在 `docs/collab/threads.md`说一声（前端：启动参数、语言、字体、界面资源；后端：接线、错误钩子、依赖） |
+| `docs/gui/gui_components.md` | 第 1～3、5 节（组件、界面文案）前端；第 4 节接口总表前端，「转换规则」小节后端 | 结论由对应维护方同步 |
+| `docs/kernel/kernel_plan.md` | 后端（库的改动按内核流程由用户定） | — |
+| `docs/gui/gui_plan.md` | 后端；3.5.1 样式规范前端 | 待办可直接追加 |
+| `docs/collab/threads.md` | 两边追加 | 只追加，不改别人的帖子 |
+| `docs/gui/gui_log.md`、`docs/kernel/kernel_log.md` | 各自追加自己做完的记录 | 只追加，不改别人的记录 |
+| `tests/` 和 `tests/README.md` | 各自的测试文件和对应的行 | — |
+| `CLAUDE.md`、`AGENTS.md`、`docs/README.md` | 先提议，用户定稿 | — |
+
+纯布局、样式、内部实现，所属方在现有约定内直接调整。涉及对方正在改的文件、接口、文案键或占位符时，先在 `docs/collab/threads.md`约定编辑人和先后。
+
+**接口怎么改**：
+
+1. 提议方写明信号、方法或字段从什么改成什么，以及缺省值、兼容方式和迁移顺序；
+2. 对方确认；
+3. 数据载荷有变化时，前端先改 `view_types.py` 和 `docs/gui/gui_components.md` 第 4 节（类型先行，pyright 能替两边找出要改的地方）；只改信号或方法时，同步组件定义和接口说明；
+4. 两边各改各自的实现和测试；
+5. 各自发交付帖写明验证结果。分步迁移时，第一步就让旧调用保持能用，等调用方切换并通过验收后再清理旧接口；无法兼容时，双方在同一步里改完。
+
+## 8. 测试与验证
+
+- **命令**：`python -m pytest -q`；`pyright src/plotlib src/plotlib_gui tests`；改了库的文档字符串时跑 `sphinx-build -W --keep-going -b html docs/api docs/api/_build/html`。
+- **测试要克制**：一类行为一条测试，场景在测试里循环，不逐个 parametrize。断言要能区分对错：查具体数值和顺序，数据要设计得让「选错」显出来。逻辑改动先写测试，确认改之前它是失败的。
+- **Qt 测试**：用 offscreen（`QT_QPA_PLATFORM=offscreen`）；收尾要 `sendPostedEvents(None, QEvent.Type.DeferredDelete)`，否则带 Python 重写方法的 Qt 对象拖到退出时销毁，进程会段错误。要测模态，点击发给 `QWindow`，不要直接发给控件。
+- **不要直接运行 `scripts/`**（会弹文件对话框），改动后跑 `tests/test_scripts.py`。`render` 标记的测试要本机 Chrome，偶发失败先单独重跑。
+- **界面检查（前端）**：局部交互用 `python -m plotlib_gui.panels.gallery --state <状态>` 复核。新增可见组件或调整布局，用 `python -m plotlib_gui._preview_all_windows` 核对受影响的 2× 截图，按需要加 `--compact` 和 `--language en` 检查最小窗口和英文长文案；重点看遮挡、截断、状态反馈和键盘操作。
+- **真实桌面**：涉及原生对话框、真实 Plotly 画面或跨屏缩放时，补真实桌面验证，在记录里写明实际验到的环境。
+
+## 9. 做完一步之后
+
+- **库**：更新 `docs/kernel/kernel_plan.md` 顶部状态、第 5 节进度表，执行记录追加到 `docs/kernel/kernel_log.md` 第 1 节。
+- **桌面程序**：改动和验证记进 `docs/gui/gui_log.md` 第 1 节；有进度变化时更新 `docs/gui/gui_plan.md` 顶部状态和第 6 节进度表。跨端的通知、回复和确认追加到 `docs/gui/gui_log.md` 第 3 节。
+- **测试**：覆盖的行为有变化时同步 `tests/README.md`。
+- **阶段结束**：计划里做完的部分归档进记录，保留原文；现状页只留当前规则和指向记录的链接。
+- **新建文档前先问**：它属于哪个领域，是现状还是记录；能并进已有文档的就不新建。确实要新建，先在 `docs/collab/threads.md` 提议，并登记进文档地图。

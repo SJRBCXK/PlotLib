@@ -1,0 +1,479 @@
+"""Plot appearance, axis fields and the shared style dialog."""
+
+from collections.abc import Iterable
+from copy import deepcopy
+from typing import Literal, cast
+
+from PySide6.QtCore import QSignalBlocker, Qt, Signal
+from PySide6.QtWidgets import (
+    QDialog,
+    QFormLayout,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QPushButton,
+    QScrollArea,
+    QStackedWidget,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from plotlib.style import COLORMAPS, LEGEND_POSITIONS, LINESTYLES, MARKERS
+from plotlib_gui.i18n import ui_choices, ui_text
+from plotlib_gui.panels.form_fields import ChoiceField, ColorField, IntegerField, NumberField
+from plotlib_gui.theme.qt_theme import make_label
+from plotlib_gui.view_types import AppearanceValues, AxisValues, CurvePlotStyleValues, PlotStyleValues
+
+
+# Plot appearance
+
+_SWITCHES = (("common.yes", True), ("common.no", False))
+_LINE_LABELS = {"solid": "line.solid", "dash": "line.dash", "dot": "line.dot", "dashdot": "line.dash_dot"}
+_MARKER_LABELS = {
+    "circle": "marker.circle", "square": "marker.square",
+    "triangle-up": "marker.triangle_up", "triangle-down": "marker.triangle_down",
+    "diamond": "marker.diamond", "cross": "marker.plus", "x": "marker.cross",
+}
+_LEGEND_LABELS = {
+    "upper right": "appearance.upper_right", "upper left": "appearance.upper_left",
+    "lower right": "appearance.lower_right", "lower left": "appearance.lower_left",
+    "upper center": "appearance.upper_center", "lower center": "appearance.lower_center",
+    "center left": "appearance.center_left", "center right": "appearance.center_right",
+    "center": "appearance.center", "best": "appearance.best",
+    "outside right": "appearance.outside_right", "outside top right": "appearance.outside_top_right",
+}
+MATPLOTLIB_TICK_FIELDS = ("minor_label_font", "minor_label_size", "minor_label_pad")
+
+type _Field = QLineEdit | ChoiceField
+type _Column = tuple[str, list[tuple[str, str, _Field]]]
+
+
+def _text(placeholder: str | None = None) -> QLineEdit:
+    field = QLineEdit()
+    field.setPlaceholderText(ui_text("common.default") if placeholder is None else placeholder)
+    return field
+
+
+class AppearanceForm(QWidget):
+    changed = Signal(dict)
+
+    def __init__(self, *, include_lines: bool = True):
+        super().__init__()
+        self._fields: dict[str, dict[str, _Field]] = {}
+        self._choices: dict[ChoiceField, list[tuple[str, object]]] = {}
+        self._sections = QListWidget()
+        self._sections.setObjectName("appearanceSections")
+        self._sections.setAccessibleName(ui_text("appearance.sections"))
+        self._sections.setFixedWidth(108)
+        self._pages = QStackedWidget()
+        self._sections.currentRowChanged.connect(self._pages.setCurrentIndex)
+        self._fig_width = NumberField(ui_text("common.auto"))
+        self._fig_height = NumberField(ui_text("common.auto"))
+        switches = ui_choices(_SWITCHES)
+        directions = ui_choices((("appearance.outward", "out"), ("appearance.inward", "in")))
+        minor_labels = ui_choices((("appearance.hide", "none"), ("appearance.short", "short"), ("appearance.full", "full")))
+
+        self._add_page(ui_text("appearance.general"), "overall",
+            (ui_text("appearance.text_and_color"), [
+                ("font_family", ui_text("appearance.font"), _text()),
+                ("font_size", ui_text("appearance.font_size"), IntegerField(ui_text("common.default"))),
+                ("font_weight", ui_text("appearance.font_weight"), _text(ui_text("appearance.font_weight_hint"))),
+                ("cmap", ui_text("appearance.sample_color"), self._choice((name, name) for name in COLORMAPS)),
+            ]),
+            (ui_text("appearance.size_and_data"), [
+                ("fig_width", ui_text("appearance.figure_width"), self._fig_width),
+                ("fig_height", ui_text("appearance.figure_height"), self._fig_height),
+                ("dpi", "DPI", NumberField(ui_text("common.default"))),
+                ("plotrange", ui_text("appearance.point_limit"), IntegerField(ui_text("appearance.all_points"))),
+            ]),
+        )
+        if include_lines:
+            self._add_page(ui_text("appearance.line_section"), "lines", ("", [
+                ("width", ui_text("common.line_width"), NumberField(ui_text("common.default"))),
+                ("linestyle", ui_text("common.line_style"), self._style_choice(LINESTYLES, _LINE_LABELS)),
+                ("marker", ui_text("common.marker"), self._style_choice(MARKERS, _MARKER_LABELS)),
+                ("marker_size", ui_text("appearance.marker_size"), NumberField(ui_text("common.default"))),
+            ]))
+        self._add_page(ui_text("appearance.frame"), "frame", ("", [
+            ("width", ui_text("common.line_width"), NumberField(ui_text("common.default"))),
+            ("top", ui_text("appearance.frame_top"), self._choice(switches)),
+            ("right", ui_text("appearance.frame_right"), self._choice(switches)),
+        ]))
+        self._add_page(ui_text("appearance.legend"), "legend", ("", [
+            ("position", ui_text("appearance.legend_position"), self._style_choice(LEGEND_POSITIONS, _LEGEND_LABELS)),
+            ("font_size", ui_text("appearance.font_size"), NumberField(ui_text("common.default"))),
+            ("frame", ui_text("appearance.frame"), self._choice(switches)),
+            ("draggable", ui_text("appearance.legend_draggable"), self._choice(switches)),
+        ]))
+        self._add_page(ui_text("appearance.tick_title"), "ticks",
+            (ui_text("appearance.tick_settings"), [
+                ("direction", ui_text("appearance.direction"), self._choice(directions)),
+                ("length", ui_text("appearance.tick_length"), NumberField(ui_text("common.default"))),
+                ("width", ui_text("appearance.width"), NumberField(ui_text("common.default"))),
+                ("label_font", ui_text("appearance.tick_label_font"), _text()),
+                ("label_size", ui_text("appearance.tick_label_size"), NumberField(ui_text("common.default"))),
+                ("label_pad", ui_text("appearance.tick_label_pad"), NumberField(ui_text("common.default"))),
+            ]),
+            (ui_text("appearance.minor_tick_settings"), [
+                ("minor", ui_text("appearance.show_minor"), self._choice(switches)),
+                ("minor_length", ui_text("appearance.tick_length"), NumberField(ui_text("common.default"))),
+                ("minor_width", ui_text("appearance.width"), NumberField(ui_text("common.default"))),
+                ("minor_labels", ui_text("appearance.tick_label"), self._choice(minor_labels)),
+                ("minor_label_font", ui_text("appearance.tick_label_font"), _text()),
+                ("minor_label_size", ui_text("appearance.tick_label_size"), NumberField(ui_text("common.default"))),
+                ("minor_label_pad", ui_text("appearance.tick_label_pad"), NumberField(ui_text("common.default"))),
+            ]),
+        )
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(16)
+        layout.addWidget(self._sections)
+        layout.addWidget(self._pages, 1)
+        self._sections.setCurrentRow(0)
+
+    def set_backend(self, backend: str):
+        restricted = [self._fields["legend"]["draggable"], *(self._fields["ticks"][key] for key in MATPLOTLIB_TICK_FIELDS)]
+        for field in restricted:
+            field.setEnabled(backend != "plotly")
+            field.setToolTip(ui_text("appearance.mpl_only") if backend == "plotly" else "")
+
+    def values(self) -> AppearanceValues:
+        values = {
+            section: {key: self._field_value(field) for key, field in fields.items()}
+            for section, fields in self._fields.items()
+        }
+        overall = values.pop("overall")
+        width, height = overall.pop("fig_width"), overall.pop("fig_height")
+        size = [width, height] if width is not None or height is not None else None
+        # The field names and widget types are declared together in the form.
+        return cast(AppearanceValues, {**overall, "figsize": size, **values})
+
+    def set_values(self, values: AppearanceValues):
+        width, height = values.get("figsize") or (None, None)
+        sections = {
+            "overall": {**values, "fig_width": width, "fig_height": height},
+            "lines": values.get("lines") or {},
+            "frame": values.get("frame") or {},
+            "legend": values.get("legend") or {},
+            "ticks": values.get("ticks") or {},
+        }
+        with QSignalBlocker(self):
+            for section, fields in self._fields.items():
+                for key, field in fields.items():
+                    self._set_field_value(field, sections[section].get(key))
+
+    def input_complete(self) -> bool:
+        if bool(self._fig_width.text()) != bool(self._fig_height.text()):
+            return False
+        return all(
+            field.input_complete()
+            for fields in self._fields.values() for field in fields.values()
+            if isinstance(field, (IntegerField, NumberField)) and field.isEnabled()
+        )
+
+    def _choice(self, choices: Iterable[tuple[str, object]]) -> ChoiceField:
+        options = [(ui_text("common.default"), None), *choices]
+        combo = ChoiceField(options)
+        self._choices[combo] = options
+        return combo
+
+    def _style_choice(self, values: Iterable[str], label_keys: dict[str, str]) -> ChoiceField:
+        return self._choice((ui_text(label_keys[value]) if value in label_keys else value, value) for value in values)
+
+    def _add_page(self, title: str, section: str, *columns: _Column):
+        self._sections.addItem(title)
+        controls = self._fields[section] = {}
+        page = QWidget()
+        layout = QHBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(24)
+        for heading, rows in columns:
+            form = QFormLayout()
+            form.setHorizontalSpacing(12)
+            form.setVerticalSpacing(8)
+            if heading:
+                form.addRow(make_label(heading, "formHeading"))
+            for key, label, field in rows:
+                controls[key] = field
+                form.addRow(label, field)
+                if isinstance(field, ChoiceField):
+                    field.currentIndexChanged.connect(self._emit_changed)
+                else:
+                    field.textChanged.connect(self._emit_changed)
+            layout.addLayout(form, 1)
+        self._pages.addWidget(page)
+
+    def _set_field_value(self, field: _Field, value):
+        if isinstance(field, ChoiceField):
+            field.set_choices(self._choices[field], deepcopy(value), ui_text("common.custom_keep") if value is not None else None)
+        elif isinstance(field, (NumberField, IntegerField)):
+            field.set_number(value)
+        else:
+            field.setText("" if value is None else str(value))
+
+    def _field_value(self, field: _Field):
+        if isinstance(field, ChoiceField):
+            return deepcopy(field.currentData())
+        if isinstance(field, (NumberField, IntegerField)):
+            return field.number()
+        return field.text() or None
+
+    def _emit_changed(self):
+        self.changed.emit(self.values())
+
+
+# Axis settings
+
+_COMMON_SCALES = (("common.default", None), ("common.scale_linear", "linear"), ("common.scale_log", "log"))
+_MATPLOTLIB_SCALES = (("axis.scale_symlog", "symlog"), ("common.scale_logit", "logit"))
+
+
+class AxisForm(QWidget):
+    changed = Signal(dict)
+
+    def __init__(self, direction: str = "y"):
+        super().__init__()
+        self._backend = "matplotlib"
+        self._scale = ChoiceField()
+        self._lower = NumberField(ui_text("common.auto"))
+        self._upper = NumberField(ui_text("common.auto"))
+        self._lower.setAccessibleName(ui_text("axis.lower"))
+        self._upper.setAccessibleName(ui_text("axis.upper"))
+        limits = QHBoxLayout()
+        limits.setSpacing(8)
+        limits.addWidget(self._lower, 1)
+        limits.addWidget(QLabel(ui_text("common.to")))
+        limits.addWidget(self._upper, 1)
+
+        self._format = QLineEdit()
+        self._format.setPlaceholderText(ui_text("axis.format_example", direction=direction))
+        self._scaler = NumberField(ui_text("common.default"))
+        self._scaler.setToolTip(ui_text("axis.scale_factor_hint"))
+        self._color = ColorField()
+        self._color.setAccessibleName(ui_text("axis.color_accessible"))
+        format_hint = make_label(ui_text("axis.plotly_hint"), "empty")
+        format_hint.setWordWrap(True)
+        self._plotly_hint = format_hint
+
+        form = QFormLayout()
+        form.setHorizontalSpacing(16)
+        form.setVerticalSpacing(8)
+        form.addRow(ui_text("axis.scale"), self._scale)
+        form.addRow(ui_text("common.range"), limits)
+        form.addRow(ui_text("axis.label_format"), self._format)
+        form.addRow(ui_text("axis.scale_factor"), self._scaler)
+        form.addRow(ui_text("axis.color"), self._color)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(12)
+        layout.addLayout(form)
+        layout.addWidget(format_hint)
+        layout.addStretch()
+
+        self._scale.currentIndexChanged.connect(self._on_change)
+        for edit in (self._lower, self._upper, self._format, self._scaler):
+            edit.textChanged.connect(self._on_change)
+        self._color.changed.connect(self._on_change)
+        self.set_backend("matplotlib")
+
+    def set_backend(self, backend: str):
+        self._backend = backend
+        self._set_scale(self._scale.currentData())
+        self._scaler.setEnabled(backend != "plotly")
+        self._plotly_hint.setVisible(backend == "plotly")
+
+    def values(self) -> AxisValues:
+        lower, upper = self._lower.number(), self._upper.number()
+        return {
+            "scale": self._scale.currentData(),
+            "limits": [lower, upper] if lower is not None or upper is not None else None,
+            "format": self._format.text() or None,
+            "scaler": self._scaler.number(),
+            "color": deepcopy(self._color.value()),
+        }
+
+    def set_values(self, values: AxisValues):
+        with QSignalBlocker(self):
+            self._set_scale(values.get("scale"))
+            lower, upper = values.get("limits") or (None, None)
+            self._lower.set_number(lower)
+            self._upper.set_number(upper)
+            self._format.setText(values.get("format") or "")
+            self._scaler.set_number(values.get("scaler"))
+            self._color.set_value(deepcopy(values.get("color")))
+
+    def input_complete(self) -> bool:
+        return (
+            self._lower.input_complete() and self._upper.input_complete()
+            and (self._backend == "plotly" or self._scaler.input_complete())
+        )
+
+    def _set_scale(self, value: str | None):
+        choices = _COMMON_SCALES if self._backend == "plotly" else (*_COMMON_SCALES, *_MATPLOTLIB_SCALES)
+        if self._backend == "plotly" and value in ("symlog", "logit"):
+            name = ui_text("axis.scale_symlog") if value == "symlog" else ui_text("common.scale_logit")
+            missing = ui_text("axis.mpl_only", name=name)
+        else:
+            missing = value
+        self._scale.set_choices(ui_choices(choices), value, missing)
+
+    def _on_change(self):
+        self.changed.emit(self.values())
+
+
+# Style dialog and launcher
+
+type _AxisKey = Literal["x_axis", "y_axis", "y2_axis"]
+_AXIS_LABELS: dict[_AxisKey, str] = {"x_axis": "axis.x", "y_axis": "axis.y_left", "y2_axis": "axis.y_right"}
+
+
+def _style_values(appearance: AppearanceValues, axes: dict[_AxisKey, AxisValues]) -> PlotStyleValues | CurvePlotStyleValues:
+    if "x_axis" in axes:
+        return CurvePlotStyleValues(
+            plot_appearance=appearance, x_axis=axes["x_axis"], y_axis=axes["y_axis"], y2_axis=axes["y2_axis"],
+        )
+    return PlotStyleValues(plot_appearance=appearance, y_axis=axes["y_axis"])
+
+
+class PlotStyleDialog(QDialog):
+    def __init__(
+        self, parent: QWidget, *, axis_keys: tuple[_AxisKey, ...], backend: str, has_right_axis: bool,
+    ):
+        super().__init__(parent)
+        self.setWindowTitle(ui_text("plot_style.title"))
+        self.setObjectName("plotStyleDialog")
+        self.setProperty("role", "formDialog")
+        self.setMinimumWidth(760)
+        self.resize(860, 584)
+        self._tabs = QTabWidget()
+        self._tabs.setObjectName("plotStyleTabs")
+        bar_plot = axis_keys == ("y_axis",)
+        self.appearance = AppearanceForm(include_lines=not bar_plot)
+        self.appearance.set_backend(backend)
+        self.appearance.changed.connect(self._refresh_controls)
+        self._add_tab(self.appearance, ui_text("plot_style.appearance"))
+        self.axes: dict[_AxisKey, AxisForm] = {}
+        self._right_enabled = has_right_axis
+        for key in axis_keys:
+            axis = AxisForm("x" if key == "x_axis" else "y")
+            axis.set_backend(backend)
+            axis.changed.connect(self._refresh_controls)
+            self.axes[key] = axis
+            label = ui_text("layer.y_axis" if bar_plot else _AXIS_LABELS[key])
+            index = self._add_tab(axis, label)
+            if key == "y2_axis" and not has_right_axis:
+                self._tabs.setTabEnabled(index, False)
+                self._tabs.setTabToolTip(index, ui_text("plot_style.right_axis_hint"))
+
+        self._status = make_label(ui_text("plot_style.numeric_hint"), "empty")
+        self._apply = QPushButton(ui_text("common.apply"))
+        self._apply.setProperty("variant", "primary")
+        self._apply.setDefault(True)
+        self._apply.clicked.connect(self.accept)
+        cancel = QPushButton(ui_text("common.cancel"))
+        cancel.clicked.connect(self.reject)
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
+        buttons.addWidget(self._status)
+        buttons.addStretch()
+        buttons.addWidget(cancel)
+        buttons.addWidget(self._apply)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 24, 24, 24)
+        layout.setSpacing(16)
+        layout.addWidget(make_label(ui_text("plot_style.title"), "heading"))
+        layout.addWidget(self._tabs, 1)
+        layout.addLayout(buttons)
+        self._refresh_controls()
+
+    def values(self) -> PlotStyleValues | CurvePlotStyleValues:
+        return _style_values(self.appearance.values(), {key: axis.values() for key, axis in self.axes.items()})
+
+    def set_values(self, values: PlotStyleValues):
+        # A curve adds X and right Y to the common style payload.
+        axis_values = cast(CurvePlotStyleValues, values)
+        self.appearance.set_values(values.get("plot_appearance") or {})
+        for key, axis in self.axes.items():
+            axis.set_values(axis_values.get(key) or {})
+        self._refresh_controls()
+
+    def accept(self):
+        if self._apply.isEnabled():
+            super().accept()
+
+    def _add_tab(self, widget: QWidget, title: str) -> int:
+        widget.setProperty("role", "plotOptionsBody")
+        widget.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        scroll = QScrollArea()
+        scroll.setObjectName("plotStyleScroll")
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(widget)
+        return self._tabs.addTab(scroll, title)
+
+    def _refresh_controls(self):
+        ready = self.appearance.input_complete() and all(
+            axis.input_complete() for key, axis in self.axes.items() if key != "y2_axis" or self._right_enabled
+        )
+        self._status.setVisible(not ready)
+        self._apply.setEnabled(ready)
+
+
+class PlotStyleButton(QPushButton):
+    changed = Signal(dict)
+
+    def __init__(self, axis_keys: tuple[_AxisKey, ...]):
+        super().__init__(ui_text("plot_style.open"))
+        self.setProperty("density", "compact")
+        self._axis_keys = axis_keys
+        self._backend = "matplotlib"
+        self._has_right_axis = False
+        self._appearance: AppearanceValues = {}
+        self._axes: dict[_AxisKey, AxisValues] = {key: {} for key in axis_keys}
+        self.clicked.connect(self.open_editor)
+
+    def set_context(self, backend: str, *, has_right_axis: bool = False):
+        self._backend = backend
+        self._has_right_axis = has_right_axis
+
+    def set_values(self, values: PlotStyleValues):
+        axis_values = cast(CurvePlotStyleValues, values)
+        self._appearance = deepcopy(values.get("plot_appearance") or {})
+        self._axes = {key: deepcopy(axis_values.get(key) or {}) for key in self._axis_keys}
+
+    def input_complete(self) -> bool:
+        figsize = self._appearance.get("figsize")
+        return figsize is None or (len(figsize) == 2 and all(value is not None for value in figsize))
+
+    def values(self) -> PlotStyleValues | CurvePlotStyleValues:
+        appearance = deepcopy(self._appearance)
+        axes = deepcopy(self._axes)
+        if self._axis_keys == ("y_axis",):
+            appearance.pop("lines", None)
+        if self._backend == "plotly":
+            for key in MATPLOTLIB_TICK_FIELDS:
+                appearance.get("ticks", {}).pop(key, None)
+            appearance.get("legend", {}).pop("draggable", None)
+            for axis in axes.values():
+                axis.pop("scaler", None)
+                if axis.get("scale") in ("symlog", "logit"):
+                    axis.pop("scale")
+        return _style_values(appearance, axes)
+
+    def open_editor(self):
+        dialog = PlotStyleDialog(
+            self, axis_keys=self._axis_keys, backend=self._backend, has_right_axis=self._has_right_axis,
+        )
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.set_values(_style_values(self._appearance, self._axes))
+        dialog.accepted.connect(lambda: self._save(dialog.values()))
+        dialog.open()
+
+    def _save(self, values: PlotStyleValues):
+        self.set_values(values)
+        self.changed.emit(self.values())

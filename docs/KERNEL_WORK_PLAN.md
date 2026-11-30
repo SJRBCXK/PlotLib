@@ -646,6 +646,12 @@ Layer(x, y, kind='line', side='left', neglog_x=False, neglog_y=False)   # 'line'
   现在按「样品号相同就是同一样品」处理。审查建议把规则写进接口说明和测试，遇到实际用法再定。
 - **matplotlib `Axes.grouped_bar`**（3.11 新增，2026-11-23 查）：目前是临时接口（provisional），只有并排、没有堆叠和 `yerr`；
   转正并支持堆叠后，可考虑把 matplotlib 后端的柱子摆放换成它（届时依赖要升到 `matplotlib>=3.11`）。
+- **字体支持列表，中文自动回退**（2026-11-30，用户定，GUI 端到端检验时发现）：`font_family` 现在只收一个字体名，Matplotlib 后端设成 `font.family = 'Arial'` 后不会去别的字体找中文字形，中文组名、样品名显示成方框。Plotly 走浏览器，会自动回退。
+  做法：`font_family` 接受 `str | Sequence[str]`（如 `('Arial', 'Microsoft YaHei')`），Matplotlib 传列表（3.6 起支持按字形逐个回退），Plotly 拼成 CSS 字体串；默认值是否改成带中文回退的列表一并定。按内核流程做（讲 → 定 → 做 → 测），GUI 之后把外观默认值换成列表。
+  验收（第三方复核 2026-11-30 第 7 条）：窗口画布和正式导出都要看中文的分组名、样品名和轴标题；用户显式设置的字体要保留，不被回退列表覆盖。
+- **外观默认值写了两份**（2026-11-30，GUI 前端审阅时发现）：`plot_spec.Appearance` 的默认值（`'Arial'`、`22`、`'bold'`、`100`）
+  和 `DataPlotter.__init__` 同名参数的默认值各写一份，改一处忘了另一处就会不一致。可选做法：构造参数的默认值引用 `Appearance` 的类属性，
+  或加一条测试核对两边相等。GUI 的设置只读 `DataPlotter` 的签名，不受影响。
 
 ---
 

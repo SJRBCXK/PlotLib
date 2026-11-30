@@ -1,0 +1,104 @@
+"""绘图设置：界面上一次绘图要填的全部内容。不导入 Qt。
+
+绘图设置（``CurveRequest``、``BarRequest``）是冻结的 dataclass，字段由库现成的样式对象组成。
+修改设置用 ``dataclasses.replace`` 得到新对象，旧对象不变，所以保存引用就等于保存快照。
+
+默认值的约定：
+
+- 具体的数值、选项（字号、分图方式、柱宽等）从库函数的签名里读（``_lib_default``），源头只有库这一份；
+  新建设置时读到的值会作为明确的值存进配方，以后库的默认值变了，旧配方照原样复现。
+- 样式对象默认为空（如 ``LineStyle()``），字段全为 None，表示交给库逐层决定。
+- 多个元素一律用 tuple，不用 list / dict：冻结只冻住对象本身这一层。
+"""
+
+import inspect
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from plotlib.plot_spec import (AxisStyle, BarDimension, BarMode, BarStyle, ColorbarStyle, FrameStyle, Layer,
+                               LegendStyle, LineStyle, Members, TickStyle)
+from plotlib.plotter import DataPlotter
+from plotlib.processor import Reduction
+from plotlib.style import Backend
+
+
+def _lib_default(func: Callable, name: str) -> Any:
+    """读库函数参数 *name* 的默认值；参数不存在或没有默认值时报错，库改了签名能立刻发现。"""
+    default = inspect.signature(func).parameters[name].default
+    if default is inspect.Parameter.empty:
+        raise TypeError(f"{func.__qualname__} 的参数 {name!r} 没有默认值")
+    return default
+
+
+_INIT = DataPlotter.__init__
+_PLOT = DataPlotter.plot
+_PLOT_BARS = DataPlotter.plot_bars
+
+type BarErrorKind = Literal['std', 'sem']      # GUI 只开放这两种；库另外接受 {值通道: 误差通道}
+
+
+@dataclass(frozen=True)
+class PlotAppearanceSettings:
+    """外观设置：对应 ``DataPlotter`` 构造参数中管外观的部分，曲线图和柱状图共用。"""
+
+    cmap: str | None = _lib_default(_INIT, 'cmap')
+    font_family: str = _lib_default(_INIT, 'font_family')
+    font_size: int = _lib_default(_INIT, 'font_size')
+    font_weight: str = _lib_default(_INIT, 'font_weight')
+    lines: LineStyle = LineStyle()
+    frame: FrameStyle = FrameStyle()
+    legend: LegendStyle = LegendStyle()
+    ticks: TickStyle = TickStyle()
+    plotrange: int | None = _lib_default(_INIT, 'plotrange')
+    figsize: tuple[float, float] | None = _lib_default(_INIT, 'figsize')
+    dpi: float = _lib_default(_INIT, 'dpi')
+
+
+@dataclass(frozen=True, kw_only=True)
+class _PlotRequest:
+    """两种绘图设置共有的字段。``dataset_id`` 没有默认值，必须写明画哪个数据集。"""
+
+    dataset_id: int
+    backend: Backend = _lib_default(_INIT, 'backend')
+    plot_appearance: PlotAppearanceSettings = PlotAppearanceSettings()
+    legend_title: str | None = _lib_default(_PLOT, 'legend_title')
+
+
+@dataclass(frozen=True, kw_only=True)
+class CurveRequest(_PlotRequest):
+    """曲线图的设置，对应 ``DataPlotter.plot``。
+
+    坐标轴存样式对象，回调在翻译时才用 ``make_axes_formatter`` 生成。
+    ``colorbar`` 总是保留，翻译时只在有图层用了颜色映射时才传给库。
+    """
+
+    layers: tuple[Layer, ...] = (Layer(_lib_default(_INIT, 'channel_x'), _lib_default(_INIT, 'channel_y')),)
+    by: Members = _lib_default(_PLOT, 'by')
+    merge_groups: bool = _lib_default(_PLOT, 'merge_groups')
+    colorbar: ColorbarStyle = ColorbarStyle()
+    x_axis: AxisStyle = AxisStyle()
+    y_axis: AxisStyle = AxisStyle()     # 左 Y 轴
+    y2_axis: AxisStyle = AxisStyle()    # 右 Y 轴，只在有右侧图层时用
+
+
+@dataclass(frozen=True, kw_only=True)
+class BarRequest(_PlotRequest):
+    """柱状图的设置，对应 ``DataPlotter.plot_bars``。
+
+    ``reduce`` 沿用库的类型，GUI 只会填其中的字符串选项；``styles`` 是「系列键 → 柱样式」的成对 tuple。
+    """
+
+    channels: tuple[int, ...] = (_lib_default(_INIT, 'channel_y'),)
+    x: BarDimension = _lib_default(_PLOT_BARS, 'x')
+    series: BarDimension = _lib_default(_PLOT_BARS, 'series')
+    reduce: Reduction | None = _lib_default(_PLOT_BARS, 'reduce')
+    errors: BarErrorKind | None = _lib_default(_PLOT_BARS, 'errors')
+    mode: BarMode = _lib_default(_PLOT_BARS, 'mode')
+    width: float = _lib_default(_PLOT_BARS, 'width')
+    # 系列键要么全是整数（通道号），要么全是字符串（分组名），不能混用
+    styles: tuple[tuple[int, BarStyle], ...] | tuple[tuple[str, BarStyle], ...] = ()
+    y_axis: AxisStyle = AxisStyle()     # 柱状图只有左轴
+
+
+type PlotRequest = CurveRequest | BarRequest

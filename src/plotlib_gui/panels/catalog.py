@@ -1,0 +1,419 @@
+"""The dataset, group and figure tabs in the workbench catalog."""
+
+from collections.abc import Sequence
+
+from PySide6.QtCore import (
+    QModelIndex,
+    QPersistentModelIndex,
+    QPoint,
+    QRect,
+    QSignalBlocker,
+    QSize,
+    Qt,
+    Signal,
+)
+from PySide6.QtGui import QColor, QFont, QIcon, QKeyEvent, QPainter, QPalette, QPen, QPixmap
+from PySide6.QtWidgets import (
+    QApplication,
+    QHBoxLayout,
+    QListWidget,
+    QListWidgetItem,
+    QMenu,
+    QPushButton,
+    QStackedWidget,
+    QStyle,
+    QStyleOptionViewItem,
+    QStyledItemDelegate,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from plotlib_gui.i18n import ui_text
+from plotlib_gui.panels.form_fields import style_icon
+from plotlib_gui.theme.qt_theme import make_label, plain_tooltip
+from plotlib_gui.view_types import DatasetItem, FigureKey, GroupItem, ResultItem
+
+
+# Datasets
+
+class DataSetList(QWidget):
+    current_changed = Signal(object)  # int or None
+
+    def __init__(self):
+        super().__init__()
+        self._items: dict[int, QTreeWidgetItem] = {}
+
+        self._tree = QTreeWidget()
+        self._tree.setObjectName("datasetTree")
+        self._tree.setAccessibleName(ui_text("catalog.dataset_tree"))
+        self._tree.setHeaderHidden(True)
+        self._tree.setUniformRowHeights(True)
+        self._tree.setIndentation(16)
+        self._tree.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._tree.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self._tree.setAllColumnsShowFocus(True)
+
+        self._empty = make_label(ui_text("catalog.no_datasets"), "empty")
+        self._empty.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self._content = QStackedWidget()
+        self._content.addWidget(self._empty)
+        self._content.addWidget(self._tree)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self._content)
+
+        self._tree.itemSelectionChanged.connect(self._emit_current)
+
+    def set_datasets(self, datasets: Sequence[DatasetItem]):
+        current_id = self.current_id()
+        expanded = {dataset_id: item.isExpanded() for dataset_id, item in self._items.items()}
+        with QSignalBlocker(self._tree):
+            self._tree.clear()
+            entries = {dataset["id"]: dataset for dataset in datasets}
+            self._items = {}
+            for dataset_id, dataset in entries.items():
+                name = dataset["name"]
+                source = dataset.get("source")
+                item = QTreeWidgetItem([name])
+                item.setData(0, Qt.ItemDataRole.UserRole, dataset_id)
+                item.setToolTip(0, plain_tooltip(f"{name}\n{source}" if source else name))
+                self._items[dataset_id] = item
+
+            for dataset_id, item in self._items.items():
+                parent_id = entries[dataset_id]["parent"]
+                parent = self._items.get(parent_id) if parent_id is not None else None
+                if parent is None:
+                    self._tree.addTopLevelItem(item)
+                else:
+                    parent.addChild(item)
+
+            for dataset_id, item in self._items.items():
+                item.setExpanded(expanded.get(dataset_id, True))
+
+        self._content.setCurrentWidget(self._tree if self._items else self._empty)
+        self.set_current(current_id)
+
+    def set_current(self, dataset_id: int | None):
+        with QSignalBlocker(self._tree):
+            item = self._items.get(dataset_id) if dataset_id is not None else None
+            if item is None:
+                self._tree.setCurrentIndex(self._tree.rootIndex())
+                self._tree.clearSelection()
+            else:
+                self._tree.setCurrentItem(item)
+                self._tree.scrollToItem(item)
+
+    def current_id(self) -> int | None:
+        items = self._tree.selectedItems()
+        return items[0].data(0, Qt.ItemDataRole.UserRole) if items else None
+
+    def _emit_current(self):
+        self.current_changed.emit(self.current_id())
+
+
+# Groups
+
+_MEMBERS_ROLE = Qt.ItemDataRole.UserRole
+_ICONS_ROLE = Qt.ItemDataRole.UserRole + 1
+_STYLE_LABELS = {
+    "color": "common.color", "linestyle": "common.line_style", "marker": "common.marker", "hatch": "common.hatch",
+}
+
+
+class _GroupRow(QStyledItemDelegate):
+    def sizeHint(self, option: QStyleOptionViewItem, index: QModelIndex | QPersistentModelIndex) -> QSize:
+        return QSize(0, 54)
+
+    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex | QPersistentModelIndex):
+        item = QStyleOptionViewItem(option)
+        self.initStyleOption(item, index)
+        item.text = ""
+        style = item.widget.style() if item.widget is not None else QApplication.style()
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, item, painter, item.widget)
+
+        painter.save()
+        try:
+            painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+            painter.setClipRect(option.rect)
+            rect = option.rect.adjusted(8, 6, -8, -6)
+            selected = bool(option.state & QStyle.StateFlag.State_Selected)
+            text_color = QPalette.ColorRole.HighlightedText if selected else QPalette.ColorRole.Text
+            painter.setPen(option.palette.color(text_color))
+            font = QFont(item.font)
+            font.setWeight(QFont.Weight.DemiBold)
+            painter.setFont(font)
+            icons: list[QIcon] = index.data(_ICONS_ROLE)
+            name_width = rect.width() - 24 * len(icons)
+            align = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+            name = painter.fontMetrics().elidedText(index.data(), Qt.TextElideMode.ElideRight, name_width)
+            painter.drawText(QRect(rect.x(), rect.y(), name_width, 20), align, name)
+            for offset, icon in enumerate(reversed(icons)):
+                icon.paint(painter, rect.right() - 19 - 24 * offset, rect.y(), 20, 20)
+
+            font.setWeight(QFont.Weight.Normal)
+            font.setPixelSize(13)
+            painter.setFont(font)
+            if not selected:
+                painter.setPen(option.palette.color(QPalette.ColorRole.PlaceholderText))
+            members = painter.fontMetrics().elidedText(index.data(_MEMBERS_ROLE), Qt.TextElideMode.ElideRight, rect.width())
+            painter.drawText(QRect(rect.x(), rect.y() + 23, rect.width(), 18), align, members)
+        finally:
+            painter.restore()
+
+
+class GroupList(QWidget):
+    add_requested = Signal(int)
+    edit_requested = Signal(int, str)
+    delete_requested = Signal(int, str)
+
+    def __init__(self):
+        super().__init__()
+        self._dataset_id: int | None = None
+
+        self._add = QPushButton(ui_text("groups.new"))
+        self._add.setProperty("variant", "primary")
+        self._edit = QPushButton(ui_text("groups.edit"))
+        self._delete = QPushButton(ui_text("common.delete"))
+        toolbar = QHBoxLayout()
+        toolbar.setSpacing(8)
+        for button in (self._add, self._edit, self._delete):
+            button.setProperty("density", "compact")
+            toolbar.addWidget(button)
+        toolbar.addStretch()
+
+        self._list = QListWidget()
+        self._list.setObjectName("groupList")
+        self._list.setAccessibleName(ui_text("groups.list"))
+        self._list.setUniformItemSizes(True)
+        self._list.setItemDelegate(_GroupRow(self._list))
+        self._list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._empty = make_label("", "empty")
+        self._empty.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self._content = QStackedWidget()
+        self._content.addWidget(self._empty)
+        self._content.addWidget(self._list)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 12, 16, 16)
+        layout.setSpacing(8)
+        layout.addLayout(toolbar)
+        layout.addWidget(self._content, 1)
+
+        self._add.clicked.connect(self._add_group)
+        self._edit.clicked.connect(self._edit_group)
+        self._delete.clicked.connect(self._delete_group)
+        self._list.itemSelectionChanged.connect(self._update_buttons)
+        self.set_groups(None, [])
+
+    def set_groups(self, dataset_id: int | None, groups: Sequence[GroupItem]):
+        current = self._selected_name() if dataset_id == self._dataset_id else None
+        self._dataset_id = dataset_id
+        with QSignalBlocker(self._list):
+            self._list.clear()
+            if dataset_id is not None:
+                for group in groups:
+                    name = group["name"]
+                    samples = ui_text("groups.sample_separator").join(map(str, group["num"]))
+                    members = ui_text("groups.members", samples=samples)
+                    styles = [(field, value) for field in _STYLE_LABELS if (value := group.get(field)) is not None]
+                    details = [f"{ui_text(_STYLE_LABELS[field])} {value}" for field, value in styles]
+                    item = QListWidgetItem(name)
+                    item.setData(_MEMBERS_ROLE, members)
+                    item.setData(_ICONS_ROLE, [style_icon(field, value) for field, value in styles])
+                    item.setToolTip(plain_tooltip("\n".join([name, members, *details])))
+                    accessible_text = ui_text("groups.accessible_separator").join([name, members, *details])
+                    item.setData(Qt.ItemDataRole.AccessibleTextRole, accessible_text)
+                    self._list.addItem(item)
+                    if name == current:
+                        self._list.setCurrentItem(item)
+
+        self._empty.setText(ui_text("common.select_dataset_first") if dataset_id is None else ui_text("groups.empty"))
+        self._content.setCurrentWidget(self._list if self._list.count() else self._empty)
+        self._update_buttons()
+
+    def _selected_name(self) -> str | None:
+        items = self._list.selectedItems()
+        return items[0].text() if items else None
+
+    def _update_buttons(self):
+        self._add.setEnabled(self._dataset_id is not None)
+        selected = self._selected_name() is not None
+        self._edit.setEnabled(selected)
+        self._delete.setEnabled(selected)
+
+    def _add_group(self):
+        if self._dataset_id is not None:
+            self.add_requested.emit(self._dataset_id)
+
+    def _edit_group(self):
+        name = self._selected_name()
+        if self._dataset_id is not None and name is not None:
+            self.edit_requested.emit(self._dataset_id, name)
+
+    def _delete_group(self):
+        name = self._selected_name()
+        if self._dataset_id is not None and name is not None:
+            self.delete_requested.emit(self._dataset_id, name)
+
+
+# Figure results
+
+_ID_ROLE = Qt.ItemDataRole.UserRole
+_WINDOW_STATE_ROLE = _ID_ROLE + 1
+type _RowKey = tuple[int] | tuple[int, FigureKey]
+
+
+def _window_indicator(active: bool | None, *, hidden: bool = False) -> QIcon:
+    icon = QIcon()
+    for mode, color in ((QIcon.Mode.Normal, "#1e40af" if active else "#64748b"), (QIcon.Mode.Selected, "#ffffff")):
+        pixmap = QPixmap(16, 16)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        if active is not None:
+            with QPainter(pixmap) as painter:
+                ink = QColor(color)
+                outline = Qt.PenStyle.DashLine if hidden else Qt.PenStyle.SolidLine
+                painter.setPen(QPen(ink, 1.5, outline))
+                if active:
+                    painter.setBrush(ink)
+                painter.drawRect(3, 4, 10, 8)
+        icon.addPixmap(pixmap, mode)
+    return icon
+
+
+class _ResultView(QTreeWidget):
+    enter_pressed = Signal()
+
+    def keyPressEvent(self, event: QKeyEvent):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            if not event.isAutoRepeat():
+                self.enter_pressed.emit()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
+class ResultTree(QWidget):
+    open_requested = Signal(int, object)
+    hide_requested = Signal(int, object)
+    delete_batch_requested = Signal(int)
+    export_requested = Signal(int, str, object)  # batch ID, export scope, figure key
+
+    def __init__(self):
+        super().__init__()
+        self._rows: dict[_RowKey, QTreeWidgetItem] = {}
+        self._open_icon = _window_indicator(False)
+        self._active_icon = _window_indicator(True)
+        self._hidden_icon = _window_indicator(False, hidden=True)
+        self._closed_icon = _window_indicator(None)
+        self._tree = _ResultView()
+        self._tree.setObjectName("resultTree")
+        self._tree.setAccessibleName(ui_text("result.catalog"))
+        self._tree.setHeaderHidden(True)
+        self._tree.setUniformRowHeights(True)
+        self._tree.setIndentation(16)
+        self._tree.setAllColumnsShowFocus(True)
+        self._tree.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._tree.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self._tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self._tree.customContextMenuRequested.connect(self._context_menu)
+        self._tree.itemDoubleClicked.connect(self._request_open)
+        self._tree.enter_pressed.connect(self._open_selection)
+
+        self._empty = make_label(ui_text("result.empty"), "empty")
+        self._empty.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self._content = QStackedWidget()
+        self._content.addWidget(self._empty)
+        self._content.addWidget(self._tree)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 12, 16, 16)
+        layout.addWidget(self._content)
+
+    def set_results(self, batches: Sequence[ResultItem]):
+        current = self._row_key(self._tree.currentItem())
+        expanded = {key: item.isExpanded() for key, item in self._rows.items() if len(key) == 1}
+        font = self._tree.font()
+        font.setWeight(QFont.Weight.DemiBold)
+        with QSignalBlocker(self._tree):
+            self._tree.clear()
+            self._rows.clear()
+            for batch in batches:
+                batch_id = batch["id"]
+                title = batch["title"]
+                root = QTreeWidgetItem([title])
+                root.setData(0, _ID_ROLE, batch_id)
+                root.setToolTip(0, plain_tooltip(title))
+                root.setFont(0, font)
+                self._tree.addTopLevelItem(root)
+                self._rows[(batch_id,)] = root
+
+                for figure in batch["figures"]:
+                    key = figure["key"]
+                    title = figure["title"]
+                    item = QTreeWidgetItem(root, [title])
+                    item.setData(0, _ID_ROLE, key)
+                    window_state = figure["window_state"]
+                    item.setData(0, _WINDOW_STATE_ROLE, window_state)
+                    if window_state == "closed":
+                        item.setIcon(0, self._closed_icon)
+                        state = ui_text("result.closed")
+                    elif window_state == "hidden":
+                        item.setIcon(0, self._hidden_icon)
+                        state = ui_text("result.hidden")
+                    elif figure["active"]:
+                        item.setIcon(0, self._active_icon)
+                        state = ui_text("result.active")
+                    else:
+                        item.setIcon(0, self._open_icon)
+                        state = ui_text("result.open")
+                    description = f"{title} · {state}"
+                    item.setToolTip(0, plain_tooltip(description))
+                    item.setData(0, Qt.ItemDataRole.AccessibleTextRole, description)
+                    self._rows[(batch_id, key)] = item
+                root.setExpanded(expanded.get((batch_id,), True))
+
+            if current in self._rows:
+                self._tree.setCurrentItem(self._rows[current])
+        self._content.setCurrentWidget(self._tree if batches else self._empty)
+
+    def _row_key(self, item: QTreeWidgetItem | None) -> _RowKey | None:
+        if item is None:
+            return None
+        parent = item.parent()
+        value = item.data(0, _ID_ROLE)
+        if parent is None:
+            return (value,)
+        return parent.data(0, _ID_ROLE), value
+
+    def _request_open(self, item: QTreeWidgetItem):
+        key = self._row_key(item)
+        if key is not None and len(key) == 2:
+            self.open_requested.emit(*key)
+
+    def _open_selection(self):
+        items = self._tree.selectedItems()
+        if items:
+            self._request_open(items[0])
+
+    def _context_menu(self, position: QPoint):
+        item = self._tree.itemAt(position)
+        key = self._row_key(item)
+        if item is None or key is None:
+            return
+        self._tree.setCurrentItem(item)
+        menu = QMenu(self)
+        if len(key) == 2:
+            batch_id, figure_key = key
+            menu.addAction(ui_text("result.reopen"), lambda: self.open_requested.emit(batch_id, figure_key))
+            if item.data(0, _WINDOW_STATE_ROLE) == "visible":
+                menu.addAction(ui_text("result.hide_window"), lambda: self.hide_requested.emit(batch_id, figure_key))
+            menu.addAction(ui_text("result.export_figure"), lambda: self.export_requested.emit(batch_id, "figure", figure_key))
+        else:
+            batch_id = key[0]
+            menu.addAction(ui_text("result.export_batch"), lambda: self.export_requested.emit(batch_id, "batch", None))
+            menu.addSeparator()
+            menu.addAction(ui_text("result.delete_batch"), lambda: self.delete_batch_requested.emit(batch_id))
+        menu.exec(self._tree.viewport().mapToGlobal(position))
+        menu.deleteLater()

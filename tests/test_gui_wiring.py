@@ -1,0 +1,394 @@
+"""接线层（wiring.py）的 offscreen 冒烟测试：面板信号 → Session 动作 → 通知 → 面板刷新，以及两种失败。"""
+
+import gc
+import os
+import sys
+
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+
+import numpy as np
+import pytest
+
+pytest.importorskip('PySide6')
+from PySide6.QtCore import QEvent, Qt
+from PySide6.QtGui import QTextDocument
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import (
+    QApplication, QComboBox, QLabel, QLineEdit, QListWidget, QPlainTextEdit, QPushButton, QTableView, QTreeWidget,
+)
+
+from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
+
+from plotlib_gui import wiring as wiring_module
+from plotlib_gui.forms import bar_request, curve_request
+from plotlib_gui.i18n import ui_count, ui_text
+from plotlib_gui.main_window import MainWindow
+from plotlib_gui.panels.bar_plot_form import BarPlotForm
+from plotlib_gui.panels.curve_plot_form import CurvePlotForm
+from plotlib_gui.panels.data_views import DataPreview
+from plotlib_gui.panels.feedback import ErrorDialog
+from plotlib_gui.panels.group_editor import GroupEditorDialog
+from plotlib_gui.session import Session
+from plotlib_gui.wiring import Wiring, install_error_hook
+from tests.conftest import write_samples_file
+
+
+@pytest.fixture
+def app():
+    application = QApplication.instance() or QApplication([])
+    yield application
+    for widget in QApplication.topLevelWidgets():
+        widget.close()
+        widget.deleteLater()
+    # processEvents 不处理 deleteLater 的待删除事件；不手动处理的话这些对象留到 Python 退出时才拆，
+    # 带 Python 重写方法的 Qt 对象在那时销毁会让测试进程段错误（第三方复核 2026-11-30 复核记录）
+    application.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    application.processEvents()
+
+
+@pytest.fixture
+def workbench(app):
+    session = Session()
+    window = MainWindow()
+    Wiring(session, window)     # 不留引用：Wiring 挂在主窗口下，靠窗口活着
+    gc.collect()
+    window.show()
+    return session, window
+
+
+def data_file(tmp_path, name):
+    t = np.arange(6.0)
+    samples = {f"S{i}": np.column_stack([t, (i + 1) * t, np.cos(t + i)]).tolist() for i in range(3)}
+    return str(write_samples_file(tmp_path / name, ["t(s)", "V(V)", "I(A)"], samples))
+
+
+def open_dialogs(window, cls):
+    """主窗口下还开着（没被删）的某种对话框。"""
+    QApplication.processEvents()
+    return [dialog for dialog in window.findChildren(cls) if dialog.isVisible()]
+
+
+def click(dialog, text):
+    button = next(b for b in dialog.findChildren(QPushButton) if b.text() == text)
+    button.click()
+
+
+def error_text(dialog):
+    return dialog.findChild(QPlainTextEdit).toPlainText()
+
+
+def status_error(window):
+    """状态栏当前的错误文字：点「查看详情」，从它发出的信号里取。"""
+    texts = []
+
+    def collect(text):
+        texts.append(text)
+
+    window.status_strip.error_details_requested.connect(collect)
+    window.status_strip.findChild(QPushButton, "errorDetailsButton").click()
+    window.status_strip.error_details_requested.disconnect(collect)
+    return texts[0] if texts else ""
+
+
+def result_rows(window):
+    tree = window.result_tree.findChild(QTreeWidget)
+    return [tree.topLevelItem(i).childCount() for i in range(tree.topLevelItemCount())]
+
+
+def click_dataset(window, dataset_id):
+    """在数据集目录里用鼠标点一个数据集。
+
+    点击发给顶层窗口（QWindow），像真实鼠标一样经过 Qt 的窗口系统层，模态窗口会在这一层拦住它；
+    直接发给控件会绕过模态拦截，测不出编辑器挡不挡目录。
+    """
+    tree = window.dataset_list.findChild(QTreeWidget)
+    items = (tree.topLevelItem(i) for i in range(tree.topLevelItemCount()))
+    item = next(item for item in items if item.data(0, Qt.ItemDataRole.UserRole) == dataset_id)
+    position = tree.viewport().mapTo(window, tree.visualItemRect(item).center())
+    QTest.mouseClick(window.windowHandle(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, position)
+    QApplication.processEvents()
+
+
+def edit_group_in_editor(window, name=None, check=(), uncheck=()):
+    """在唯一开着的分组编辑器里填组名、勾选成员，然后点确定。"""
+    [editor] = open_dialogs(window, GroupEditorDialog)
+    if name is not None:
+        editor.findChild(QLineEdit).setText(name)
+    members = editor.findChild(QListWidget)
+    for row in range(members.count()):
+        item = members.item(row)
+        sample = item.data(Qt.ItemDataRole.UserRole)
+        if sample in check:
+            item.setCheckState(Qt.CheckState.Checked)
+        if sample in uncheck:
+            item.setCheckState(Qt.CheckState.Unchecked)
+    editor.accept()
+    QApplication.processEvents()
+
+
+def test_import_and_group_flow_refreshes_panels(workbench, tmp_path):
+    """导入 → 目录出现并选中、菜单可用；新建 / 编辑 / 删除分组 → 分组页跟着变。"""
+    session, window = workbench
+    assert not window._actions['plot_line'].isEnabled()
+
+    window.open_data_requested.emit(data_file(tmp_path, "a.csv"), 4)
+    [dataset_id] = session.datasets
+    assert window.dataset_list.current_id() == dataset_id
+    for action in ('data_preview', 'new_group', 'plot_line', 'plot_bar'):
+        assert window._actions[action].isEnabled(), action
+
+    group_view = window.group_list.findChild(QListWidget)
+    steps = [
+        (lambda: window.new_group_requested.emit(), dict(name="对照组", check=(0, 1)), {"对照组": [0, 1]}),
+        (lambda: window.group_list.edit_requested.emit(dataset_id, "对照组"), dict(uncheck=(1,)), {"对照组": [0]}),
+    ]
+    for open_editor, edits, expected in steps:
+        open_editor()
+        edit_group_in_editor(window, **edits)
+        groups = session.entry(dataset_id).groups
+        assert {name: groups.sample_ids(name) for name in groups.names} == expected
+        assert [group_view.item(i).text() for i in range(group_view.count())] == list(expected)
+
+    window.group_list.delete_requested.emit(dataset_id, "对照组")
+    assert session.entry(dataset_id).groups.names == []
+    assert group_view.count() == 0
+
+    window.data_preview_requested.emit()
+    [preview] = open_dialogs(window, DataPreview)
+    model = preview.findChild(QTableView).model()
+    assert (model.rowCount(), model.columnCount()) == (6, 9)
+    assert model.data(model.index(2, 2)) == f"{np.cos(2.0):.12g}"     # 第 2 行、样品 0 通道 2：cos(t + 0)
+
+
+def test_same_name_datasets_are_told_apart(workbench, tmp_path):
+    """导入 A/data.csv 和 B/data.csv：目录行都只显示名称，悬停各自显示完整路径，绘图下拉带上文件夹名。"""
+    session, window = workbench
+    paths = []
+    for folder in ("A", "B"):
+        (tmp_path / folder).mkdir()
+        paths.append(data_file(tmp_path / folder, "data.csv"))
+        window.open_data_requested.emit(paths[-1], 4)
+
+    tree = window.dataset_list.findChild(QTreeWidget)
+    rows = [tree.topLevelItem(i) for i in range(tree.topLevelItemCount())]
+    assert [row.text(0) for row in rows] == ["data.csv", "data.csv"]
+    for row, path in zip(rows, paths):
+        document = QTextDocument()
+        document.setHtml(row.toolTip(0))
+        assert document.toPlainText() == f"data.csv\n{path}"
+
+    window.plot_form_requested.emit('line')
+    [form] = open_dialogs(window, CurvePlotForm)
+    dataset_ids = set(session.datasets)
+    combo = next(c for c in form.findChildren(QComboBox)
+                 if dataset_ids <= {c.itemData(i) for i in range(c.count())})
+    labels = {combo.itemData(i): combo.itemText(i) for i in range(combo.count())}
+    assert [labels[dataset_id] for dataset_id in session.datasets] == ["data.csv · A", "data.csv · B"]
+
+
+def test_group_editor_keeps_its_dataset(workbench, tmp_path):
+    """开着 A 的分组编辑器时用鼠标在目录里点 B（编辑器不挡目录），确定后修改仍落在 A 上，B 不变。新建和编辑两种都看。"""
+    session, window = workbench
+    a = session.load(data_file(tmp_path, "a.csv"), 4)
+    b = session.load(data_file(tmp_path, "b.csv"), 4)
+    for dataset_id in (a, b):
+        session.add_group(dataset_id, {"对照组": {"num": [0]}})
+
+    scenarios = [
+        (lambda: window.group_list.add_requested.emit(a), dict(name="实验组", check=(2,)),
+         lambda groups: groups.sample_ids("实验组") == [2]),
+        (lambda: window.group_list.edit_requested.emit(a, "对照组"), dict(check=(1,)),
+         lambda groups: groups.sample_ids("对照组") == [0, 1]),
+    ]
+    for open_editor, edits, changed in scenarios:
+        click_dataset(window, a)
+        open_editor()
+        click_dataset(window, b)
+        assert window.dataset_list.current_id() == b        # 点击没被编辑器拦住
+        edit_group_in_editor(window, **edits)
+        assert changed(session.entry(a).groups)
+        assert session.entry(b).groups.to_config() == {"对照组": {"num": [0]}}
+
+
+def test_plot_forms_submit_and_refill(workbench, tmp_path):
+    """两种表单：点「绘制」→ 目录出现一批；关掉重开 → 回填上次提交的设置，再转回设置与之相等。"""
+    session, window = workbench
+    window.open_data_requested.emit(data_file(tmp_path, "a.csv"), 4)
+    [dataset_id] = session.datasets
+    session.add_group(dataset_id, {"对照组": {"num": [0, 1]}})
+
+    def adjust_bar(form):
+        values = form.values()
+        values.update(reduce='mean', errors='std')
+        form.set_values(values)
+
+    def adjust_curve(form):
+        values = form.values()
+        values.update(by='group', backend='plotly')
+        form.set_values(values)
+
+    scenarios = [
+        ('line', CurvePlotForm, adjust_curve, lambda: session.last_curve, curve_request),
+        ('bar', BarPlotForm, adjust_bar, lambda: session.last_bar, bar_request),
+    ]
+    for kind, form_type, adjust, last, to_request in scenarios:
+        window.plot_form_requested.emit(kind)
+        [form] = open_dialogs(window, form_type)
+        assert form.values()['dataset'] == dataset_id      # 新表单预选目录里的当前数据集
+        window.plot_form_requested.emit(kind)               # 再点菜单不另开一个
+        assert open_dialogs(window, form_type) == [form]
+
+        adjust(form)
+        if form_type is CurvePlotForm:      # 开着表单时分组变了，表单跟着更新（按分组时显示组数）
+            session.add_group(dataset_id, {"实验组": {"num": [2]}})
+            labels = [label.text() for label in form.findChildren(QLabel)]
+            assert ui_count("curve.groups_count", 2) in labels
+        batches_before = len(session.batches)
+        click(form, ui_text("common.plot"))
+        assert len(session.batches) == batches_before + 1
+        submitted = last()
+        assert submitted is not None and submitted.dataset_id == dataset_id
+
+        form.close()
+        assert open_dialogs(window, form_type) == []
+        window.plot_form_requested.emit(kind)
+        [reopened] = open_dialogs(window, form_type)
+        assert to_request(reopened.values()) == submitted
+        reopened.close()
+
+    # 上次提交的曲线图里没有散点图层：从「散点图…」打开给新表单，只预选数据集
+    window.plot_form_requested.emit('scatter')
+    [scatter] = open_dialogs(window, CurvePlotForm)
+    assert [layer['kind'] for layer in scatter.values()['layers']] == ['scatter']
+    assert scatter.values()['dataset'] == dataset_id
+
+    # 散点表单开着时再点「折线图…」「散点图…」：复用同一个表单、草稿不动，之后添加的图层跟着菜单选的画法
+    add = next(b for b in scatter.layers.findChildren(QPushButton) if b.text() == ui_text("layer.add"))
+    for kind in ('line', 'scatter'):
+        draft = scatter.values()
+        window.plot_form_requested.emit(kind)
+        assert open_dialogs(window, CurvePlotForm) == [scatter] and scatter.values() == draft
+        add.click()
+        assert scatter.values()['layers'][-1]['kind'] == kind
+    assert [layer['kind'] for layer in scatter.values()['layers']] == ['scatter', 'line', 'scatter']
+
+    assert len(result_rows(window)) == 2
+    window.result_tree.delete_batch_requested.emit(min(session.batches))
+    assert len(session.batches) == 1 and len(result_rows(window)) == 1
+
+
+def test_action_failures_are_reported_and_change_nothing(workbench, tmp_path):
+    """动作失败：弹出错误详情、状态栏显示失败，Session 不变。"""
+    session, window = workbench
+    good = data_file(tmp_path, "a.csv")
+    window.open_data_requested.emit(good, 4)
+    [dataset_id] = session.datasets
+    session.add_group(dataset_id, {"对照组": {"num": [0]}})
+
+    window.plot_form_requested.emit('line')
+    [form] = open_dialogs(window, CurvePlotForm)
+
+    def plot_without_dataset():
+        form.plot_requested.emit({**form.values(), 'dataset': None})
+
+    def edit_with_bad_color():
+        window.group_list.edit_requested.emit(dataset_id, "对照组")
+        [editor] = open_dialogs(window, GroupEditorDialog)
+        editor.accepted_edit.emit(dataset_id, "对照组", {"color": "不是颜色"})
+        editor.close()
+
+    failures = [
+        ('error.import_failed', lambda: window.open_data_requested.emit(str(tmp_path / "missing.csv"), 4)),
+        ('error.import_failed', lambda: window.open_data_requested.emit(good, 3)),
+        ('error.plot_failed', plot_without_dataset),
+        ('error.group_failed', lambda: window.group_list.delete_requested.emit(dataset_id, "没有这组")),
+        ('error.group_failed', edit_with_bad_color),
+        ('error.delete_failed', lambda: window.result_tree.delete_batch_requested.emit(99)),
+    ]
+    for message_key, act in failures:
+        before = (dict(session.datasets), dict(session.batches), session.entry(dataset_id).groups.to_config())
+        errors_before = len(open_dialogs(window, ErrorDialog))
+        act()
+        expected = ui_text(message_key, error="")
+        errors = open_dialogs(window, ErrorDialog)
+        assert len(errors) == errors_before + 1, message_key
+        assert error_text(errors[-1]).startswith(expected), message_key
+        assert status_error(window).startswith(expected), message_key
+        after = (dict(session.datasets), dict(session.batches), session.entry(dataset_id).groups.to_config())
+        assert after == before, message_key
+
+
+def test_refresh_errors_go_to_error_hook_not_action(workbench, tmp_path, monkeypatch):
+    """面板刷新出错：动作照样成功（批次已加），不报「绘图失败」，而是交给 excepthook 报「界面出错」。"""
+    session, window = workbench
+    window.open_data_requested.emit(data_file(tmp_path, "a.csv"), 4)
+    seen = []
+    monkeypatch.setattr(sys, 'excepthook', lambda *exc_info: seen.append(exc_info[1]))
+    install_error_hook(window)
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("结果目录坏了")
+
+    monkeypatch.setattr(wiring_module, 'result_items', broken)
+    window.plot_form_requested.emit('line')
+    [form] = open_dialogs(window, CurvePlotForm)
+    click(form, ui_text("common.plot"))
+
+    assert len(session.batches) == 1
+    # 批次通知和开窗口都会刷新目录，每次出错都交给钩子；弹出的都是「界面出错」，没有「绘图失败」
+    assert seen and all(str(exc) == "结果目录坏了" for exc in seen)
+    texts = [error_text(error) for error in open_dialogs(window, ErrorDialog)]
+    assert len(texts) == len(seen)
+    assert all(text.startswith(ui_text('error.unexpected')) and "结果目录坏了" in text for text in texts)
+
+
+def test_plot_opens_windows_and_catalog_follows(workbench, tmp_path):
+    """画完开这批的窗口、目录标出可见与当前；关掉窗口目录变「已关闭」，双击重开；隐藏后目录变「已隐藏」，双击恢复；删批次先关窗口再释放图。"""
+    import matplotlib.pyplot as plt
+
+    session, window = workbench
+    window.open_data_requested.emit(data_file(tmp_path, "a.csv"), 4)
+    window.plot_form_requested.emit('line')
+    [form] = open_dialogs(window, CurvePlotForm)
+    values = form.values()
+    values['by'] = 'sample'
+    form.set_values(values)
+    click(form, ui_text("common.plot"))
+    [batch_id] = session.batches
+    figures = session.batches[batch_id].figures
+    tree = window.result_tree.findChild(QTreeWidget)
+
+    def windows():
+        QApplication.processEvents()
+        return {w.windowTitle(): w for w in window.mdi_area.subWindowList() if w.isVisible()}
+
+    def row_states():
+        root = tree.topLevelItem(0)
+        return [root.child(i).data(0, Qt.ItemDataRole.AccessibleTextRole).rsplit(" · ", 1)[1]
+                for i in range(root.childCount())]
+
+    titles = [ui_text('figure.window_title', id=batch_id, title=f"S{i}") for i in range(3)]
+    assert set(windows()) == set(titles)
+    assert row_states() == [ui_text('result.open'), ui_text('result.open'), ui_text('result.active')]
+    assert windows()[titles[2]].findChild(FigureCanvasQTAgg).figure is figures[2].fig
+
+    windows()[titles[0]].close()
+    assert row_states()[0] == ui_text('result.closed')
+    window.result_tree.open_requested.emit(batch_id, 0)
+    assert titles[0] in windows()
+    assert row_states()[0] == ui_text('result.active')
+
+    hidden = windows()[titles[1]]
+    window.result_tree.hide_requested.emit(batch_id, 1)          # 目录右键「隐藏窗口」
+    assert titles[1] not in windows()
+    assert row_states()[1] == ui_text('result.hidden')
+    window.result_tree.open_requested.emit(batch_id, 1)          # 双击恢复：还是原来那个窗口
+    assert windows().get(titles[1]) is hidden and row_states()[1] == ui_text('result.active')
+
+    session.rename_dataset(session.batches[batch_id].recipe.dataset_id, "改名后.csv")    # 批次标题跟着改名
+    assert "改名后.csv" in tree.topLevelItem(0).text(0)
+
+    open_figures = {id(drawn.fig) for drawn in figures.values()}
+    window.result_tree.delete_batch_requested.emit(batch_id)
+    assert windows() == {} and session.batches == {}
+    assert not open_figures & {id(plt.figure(num)) for num in plt.get_fignums()}     # 图已交还 pyplot 关闭

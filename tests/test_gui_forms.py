@@ -1,0 +1,174 @@
+"""桌面程序写方向（plotlib_gui.forms）的测试：表单字典 ⇄ 绘图设置。不需要 Qt。"""
+
+import inspect
+from dataclasses import fields
+
+import numpy as np
+import pytest
+
+from conftest import write_samples_file
+from plotlib import DataPlotter
+from plotlib.plot_spec import (AxisStyle, BarStyle, ColorbarStyle, FrameStyle, Layer, LegendStyle, LineStyle,
+                               ScatterMap, TickStyle)
+from plotlib_gui import view_types
+from plotlib_gui.forms import bar_request, bar_values, curve_request, curve_values
+from plotlib_gui.requests import BarRequest, CurveRequest, PlotAppearanceSettings
+from plotlib_gui.session import Session
+
+FULL_APPEARANCE = PlotAppearanceSettings(
+    cmap='viridis', font_family='Times New Roman', font_size=18, font_weight='normal',
+    lines=LineStyle(width=2.0, linestyle=(3.0, 5.0), marker='circle', marker_size=6.0),
+    frame=FrameStyle(width=1.5, top=False, right=False),
+    legend=LegendStyle(position='upper left', font_size=12.0, frame=False, draggable=True),
+    ticks=TickStyle(direction='in', length=6.0, minor=True, minor_labels='short', label_font='Arial', label_size=14.0),
+    plotrange=100, figsize=(8.0, 6.0), dpi=150.0)
+
+
+def test_requests_round_trip_through_form_values():
+    """规范化的设置 → 表单值 → 设置完全相等；表单值再走一圈也逐键相等。"""
+    curves = [
+        CurveRequest(dataset_id=1),
+        CurveRequest(dataset_id=2, backend='plotly', legend_title=None, by='group', merge_groups=True,
+                     layers=(Layer(0, 1),
+                             Layer(0, 2, kind='scatter', side='right', neglog_y=True,
+                                   mapping=ScatterMap(color=1, size=None, size_range=(3.0, 9.0)))),
+                     colorbar=ColorbarStyle(cmap='plasma', limits=(None, 5.0), scale='log', title=''),
+                     plot_appearance=FULL_APPEARANCE,
+                     x_axis=AxisStyle(scale='log', limits=(0.1, 10.0), format='{x:.1f}', scaler=1000.0,
+                                      color=(255, 0, 0)),
+                     y_axis=AxisStyle(limits=(None, 3.0), color='blue'),
+                     y2_axis=AxisStyle(limits=(1.0, 2.0))),
+        CurveRequest(dataset_id=3, layers=(Layer(None, None),),                 # 通道用全局默认
+                     colorbar=ColorbarStyle(title=None),                          # 标题 None：用列标题
+                     y2_axis=AxisStyle(scale='log')),                             # 没有右侧图层也保留右轴设置
+    ]
+    bars = [
+        BarRequest(dataset_id=1, reduce='mean'),
+        BarRequest(dataset_id=2, channels=(2, 1), x='group', series='channel', reduce='median', errors='sem',
+                   mode='stack', width=0.5, legend_title='通道',
+                   styles=((2, BarStyle(color=(0, 128, 255), edge_width=0.0, hatch='slash')),
+                           (1, BarStyle(error_color='black', capsize=3.0))),
+                   plot_appearance=FULL_APPEARANCE, y_axis=AxisStyle(limits=(0.0, None))),
+        BarRequest(dataset_id=3, x='sample', series='group', reduce=None, errors=None,
+                   styles=(('A', BarStyle(color='red')), ('B', BarStyle()))),       # 分组用字符串键；空样式
+    ]
+    for request in curves:
+        values = curve_values(request)
+        assert curve_request(values) == request, request
+        assert curve_values(curve_request(values)) == values, request
+    for request in bars:
+        values = bar_values(request)
+        assert bar_request(values) == request, request
+        assert bar_values(bar_request(values)) == values, request
+
+    # 规范形式本身：None 字段省略、tuple 写成 list、颜色条总是四个键
+    values = curve_values(curves[1])
+    assert values['x_axis'] == {'scale': 'log', 'limits': [0.1, 10.0], 'format': '{x:.1f}', 'scaler': 1000.0,
+                                'color': [255, 0, 0]}
+    assert values['colorbar'] == {'cmap': 'plasma', 'limits': [None, 5.0], 'scale': 'log', 'title': ''}
+    assert curve_values(curves[0])['colorbar'] == {'cmap': None, 'limits': [None, None], 'scale': None,
+                                                    'title': None}
+    assert curve_values(curves[0])['plot_appearance'].get('lines') == {}       # 嵌套样式总是给出，可能为空
+    assert bar_values(bars[1])['styles'][0] == (2, {'color': [0, 128, 255], 'edge_width': 0.0, 'hatch': 'slash'})
+
+
+def test_panel_values_in_other_forms_convert_the_same():
+    """面板发来的值不一定是规范形式：省略的键、显式 None、两端都空的范围、tuple，都转成同一个设置。"""
+    loose: view_types.CurveFormValues = {
+        'dataset': 1, 'backend': 'matplotlib', 'legend_title': 'auto', 'by': 'all', 'merge_groups': False,
+        'layers': [{'x': 0, 'y': 1, 'kind': 'line', 'side': 'left', 'neglog_x': False, 'neglog_y': False,
+                    'mapping': None}],
+        'colorbar': {'cmap': None, 'limits': [None, None], 'scale': None, 'title': None},
+        'plot_appearance': {'font_size': None, 'cmap': None, 'figsize': [None, None], 'lines': {'width': None},
+                            'frame': {}},
+        'x_axis': {'scale': None, 'limits': [None, None], 'color': (255, 0, 0)},
+        'y_axis': {'limits': None},
+        'y2_axis': {},
+    }
+    assert curve_request(loose) == CurveRequest(dataset_id=1, x_axis=AxisStyle(color=(255, 0, 0)))
+
+
+def test_converted_requests_plot(tmp_path):
+    """表单值转出的设置能直接交给 Session 画图。"""
+    session = Session()
+    t = np.arange(5.0)
+    samples = {f"S{i}": np.column_stack([t, (i + 1) * t, np.sin(t + i)]).tolist() for i in range(2)}
+    dataset_id = session.load(write_samples_file(tmp_path / "a.csv", ["t(s)", "V(V)", "I(A)"], samples), 4)
+    requests = [
+        CurveRequest(dataset_id=dataset_id, by='sample', plot_appearance=FULL_APPEARANCE,
+                     layers=(Layer(0, 1), Layer(0, 2, kind='scatter', side='right',
+                                                mapping=ScatterMap(color=1, size_range=(3.0, 9.0))))),
+        BarRequest(dataset_id=dataset_id, channels=(1, 2), reduce='mean', errors='std',
+                   styles=((1, BarStyle(color=(0, 128, 255))),)),
+    ]
+    for request in requests:
+        converted = (curve_request(curve_values(request)) if isinstance(request, CurveRequest)
+                     else bar_request(bar_values(request)))
+        batch_id = session.plot(converted)
+        assert session.batches[batch_id].recipe.request == request
+        session.delete_batch(batch_id)
+
+
+def test_invalid_values_raise_value_error():
+    """转成设置时：没选数据集、图尺寸只填一边、选项不在库的范围、系列键混用；转回表单时：表单表达不了的设置。"""
+    base = curve_values(CurveRequest(dataset_id=1))
+    bar = bar_values(BarRequest(dataset_id=1, reduce='mean'))
+    to_request = [
+        (curve_request, {**base, 'dataset': None}, '还没有选择数据集'),
+        (curve_request, {**base, 'plot_appearance': {'figsize': [8.0, None]}}, '图尺寸'),
+        (curve_request, {**base, 'by': 'everything'}, 'CurveRequest.by'),
+        (curve_request, {**base, 'backend': 'bokeh'}, 'CurveRequest.backend'),
+        (curve_request, {**base, 'layers': [{**base['layers'][0], 'kind': 'bar'}]}, 'Layer.kind'),
+        (curve_request, {**base, 'x_axis': {'scale': 'loglog'}}, 'AxisStyle.scale'),
+        (curve_request, {**base, 'colorbar': {**base['colorbar'], 'scale': 'sqrt'}}, 'ColorbarStyle.scale'),
+        (curve_request, {**base, 'plot_appearance': {'ticks': {'direction': 'up'}}}, 'TickStyle.direction'),
+        (bar_request, {**bar, 'reduce': 'avg'}, 'BarRequest.reduce'),
+        (bar_request, {**bar, 'errors': 'var'}, 'BarRequest.errors'),
+        (bar_request, {**bar, 'mode': 'overlay'}, 'BarRequest.mode'),
+        (bar_request, {**bar, 'styles': [(1, {}), ('A', {})]}, '系列键'),
+        (bar_request, {**bar, 'styles': [(True, {})]}, '系列键'),
+    ]
+    for convert, values, message in to_request:
+        with pytest.raises(ValueError, match=message):
+            convert(values)
+
+    to_values = [
+        (curve_values, CurveRequest(dataset_id=1, plot_appearance=PlotAppearanceSettings(
+            lines=LineStyle(color='red'))), 'LineStyle.color'),
+        (bar_values, BarRequest(dataset_id=1, reduce=np.mean), 'Python 函数'),
+    ]
+    for convert, request, message in to_values:
+        with pytest.raises(ValueError, match=message):
+            convert(request)
+
+
+def test_form_types_match_library_fields():
+    """防漂移：表单字典的键 = 库的字段 − 界面不开放的字段；库加了或改了字段，这里当场失败，由前后端决定是否开放。"""
+    pairs = [
+        (view_types.AxisValues, AxisStyle, set()),
+        (view_types.LineValues, LineStyle, {'color'}),            # 界面按样品、分组配色，不给单条线指定颜色
+        (view_types.FrameValues, FrameStyle, set()),
+        (view_types.LegendValues, LegendStyle, set()),
+        (view_types.TickValues, TickStyle, set()),
+        (view_types.BarStyleValues, BarStyle, set()),
+        (view_types.ColorbarValues, ColorbarStyle, set()),
+        (view_types.ScatterMapValues, ScatterMap, set()),
+        (view_types.LayerValues, Layer, set()),
+        (view_types.AppearanceValues, PlotAppearanceSettings, set()),
+    ]
+    for values_type, cls, excluded in pairs:
+        assert keys(values_type) == {f.name for f in fields(cls)} - excluded, values_type.__name__
+
+    # 表单顶层：dataset 对应 dataset_id，其余同名
+    for values_type, cls in [(view_types.CurveFormValues, CurveRequest), (view_types.BarFormValues, BarRequest)]:
+        renamed = {'dataset_id' if key == 'dataset' else key for key in keys(values_type)}
+        assert renamed == {f.name for f in fields(cls)}, values_type.__name__
+
+    # 外观设置 = DataPlotter 的构造参数 − 数据集、分组、两个默认通道、后端
+    params = set(inspect.signature(DataPlotter).parameters) - {'dataset', 'groups', 'channel_x', 'channel_y', 'backend'}
+    assert {f.name for f in fields(PlotAppearanceSettings)} == params
+
+
+def keys(typed_dict: type) -> set[str]:
+    """TypedDict 的全部键（必填和可省，含继承来的）。"""
+    return set(typed_dict.__required_keys__) | set(typed_dict.__optional_keys__)

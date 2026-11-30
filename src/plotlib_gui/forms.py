@@ -1,0 +1,283 @@
+"""写方向：表单字典（`view_types` 里的 ``…Values``）⇄ 绘图设置（``CurveRequest`` / ``BarRequest``）。不导入 Qt。
+
+两个方向：
+
+- ``curve_request`` / ``bar_request``：用户点「绘制」时，把表单的值转成设置，交给 ``Session.plot``；
+- ``curve_values`` / ``bar_values``：重开设置窗口时，把设置转回表单的值，交给表单的 ``set_values`` 回填。
+
+嵌套样式（坐标轴、线、边框、图例、刻度、柱样式）的键与库样式类的字段同名，用一对通用函数按字段名转换
+（``_style`` / ``_style_values``），只有几处特例手写。字段名是否一致由 ``tests/test_gui_forms.py`` 的防漂移测试保证。
+
+规范形式（``…_values`` 产出的样子）：
+
+- 嵌套样式里为 None 的字段省略；颜色、线型、范围等 tuple 写成 list；
+- 颜色条总是四个键，范围为 None 时写成 ``[None, None]``；
+- 反过来转成设置时，省略和 None 同样处理，list 转回 tuple，两端都空的范围视为没填。
+
+所以「规范化的设置 → 表单值 → 设置」完全相等。表单表达不了的设置（如线的单独颜色、回调型汇总）转回表单值时报错，
+不悄悄丢掉。
+
+Raises
+------
+ValueError
+    转成设置时：没选数据集、图尺寸只填一边、选项不在库允许的范围、柱样式的系列键混用整数和字符串；
+    转回表单值时：设置里有表单表达不了的内容。
+"""
+
+from collections.abc import Mapping
+from dataclasses import fields
+from types import UnionType
+from typing import Any, Literal, TypeAliasType, Union, cast, get_args, get_origin, get_type_hints
+
+from plotlib.plot_spec import (AxisStyle, BarStyle, ColorbarStyle, FrameStyle, Layer, LegendStyle, LineStyle,
+                               ScatterMap, TickStyle)
+
+from .requests import BarRequest, CurveRequest, PlotAppearanceSettings
+from .view_types import (AppearanceValues, AxisValues, BarFormValues, BarSeriesStyleEntry, BarStyleValues,
+                         ColorbarValues, CurveFormValues, LayerValues, ScatterMapValues)
+
+# 表单不开放的字段：设置里有值时转不回表单（界面按样品和分组配色，不给单条线指定颜色）
+_EXCLUDED: dict[type, frozenset[str]] = {LineStyle: frozenset({'color'})}
+
+
+# ============================================================================
+# 曲线图
+# ============================================================================
+
+def curve_request(values: CurveFormValues) -> CurveRequest:
+    """曲线图表单的值 → 曲线图设置。"""
+    return _build(CurveRequest, {
+        'dataset_id': _dataset_id(values['dataset']),
+        'backend': values['backend'],
+        'legend_title': values['legend_title'],
+        'by': values['by'],
+        'merge_groups': values['merge_groups'],
+        'layers': tuple(_layer(layer) for layer in values['layers']),
+        'colorbar': _colorbar(values['colorbar']),
+        'plot_appearance': _appearance(values['plot_appearance']),
+        'x_axis': _style(AxisStyle, values['x_axis']),
+        'y_axis': _style(AxisStyle, values['y_axis']),
+        'y2_axis': _style(AxisStyle, values['y2_axis']),
+    })
+
+
+def curve_values(request: CurveRequest) -> CurveFormValues:
+    """曲线图设置 → 曲线图表单的值（规范形式）。"""
+    return {
+        'dataset': request.dataset_id,
+        'backend': request.backend,
+        'legend_title': request.legend_title,
+        'by': request.by,
+        'merge_groups': request.merge_groups,
+        'layers': [_layer_values(layer) for layer in request.layers],
+        'colorbar': _colorbar_values(request.colorbar),
+        'plot_appearance': _appearance_values(request.plot_appearance),
+        'x_axis': cast(AxisValues, _style_values(request.x_axis)),
+        'y_axis': cast(AxisValues, _style_values(request.y_axis)),
+        'y2_axis': cast(AxisValues, _style_values(request.y2_axis)),
+    }
+
+
+def _layer(values: LayerValues) -> Layer:
+    mapping = values['mapping']
+    return _build(Layer, {
+        'x': values['x'], 'y': values['y'], 'kind': values['kind'], 'side': values['side'],
+        'neglog_x': values['neglog_x'], 'neglog_y': values['neglog_y'],
+        'mapping': None if mapping is None else _build(ScatterMap, {
+            'color': mapping['color'], 'size': mapping['size'], 'size_range': tuple(mapping['size_range'])}),
+    })
+
+
+def _layer_values(layer: Layer) -> LayerValues:
+    mapping: ScatterMapValues | None = None
+    if layer.mapping is not None:
+        mapping = {'color': layer.mapping.color, 'size': layer.mapping.size,
+                   'size_range': list(layer.mapping.size_range)}
+    return {'x': layer.x, 'y': layer.y, 'kind': layer.kind, 'side': layer.side,
+            'neglog_x': layer.neglog_x, 'neglog_y': layer.neglog_y, 'mapping': mapping}
+
+
+def _colorbar(values: ColorbarValues) -> ColorbarStyle:
+    # 不走通用的 _style：title 的 None（用列标题）和 ''（隐藏）含义不同，两个都要原样保留
+    return _build(ColorbarStyle, {'cmap': values['cmap'], 'limits': _pair(values['limits']),
+                                  'scale': values['scale'], 'title': values['title']})
+
+
+def _colorbar_values(colorbar: ColorbarStyle) -> ColorbarValues:
+    return {'cmap': colorbar.cmap, 'limits': list(colorbar.limits) if colorbar.limits else [None, None],
+            'scale': colorbar.scale, 'title': colorbar.title}
+
+
+# ============================================================================
+# 柱状图
+# ============================================================================
+
+def bar_request(values: BarFormValues) -> BarRequest:
+    """柱状图表单的值 → 柱状图设置。"""
+    return _build(BarRequest, {
+        'dataset_id': _dataset_id(values['dataset']),
+        'backend': values['backend'],
+        'legend_title': values['legend_title'],
+        'channels': tuple(values['channels']),
+        'x': values['x'],
+        'series': values['series'],
+        'reduce': values['reduce'],
+        'errors': values['errors'],
+        'mode': values['mode'],
+        'width': values['width'],
+        'styles': _bar_styles(values['styles']),
+        'plot_appearance': _appearance(values['plot_appearance']),
+        'y_axis': _style(AxisStyle, values['y_axis']),
+    })
+
+
+def bar_values(request: BarRequest) -> BarFormValues:
+    """柱状图设置 → 柱状图表单的值（规范形式）。"""
+    if callable(request.reduce):
+        raise ValueError("汇总方式是 Python 函数，表单只能表达库的字符串选项（如 'mean'）")
+    styles: list[BarSeriesStyleEntry] = [(key, cast(BarStyleValues, _style_values(style)))
+                                         for key, style in request.styles]
+    return {
+        'dataset': request.dataset_id,
+        'backend': request.backend,
+        'legend_title': request.legend_title,
+        'channels': list(request.channels),
+        'x': request.x,
+        'series': request.series,
+        'reduce': request.reduce,
+        'errors': request.errors,
+        'mode': request.mode,
+        'width': request.width,
+        'styles': styles,
+        'plot_appearance': _appearance_values(request.plot_appearance),
+        'y_axis': cast(AxisValues, _style_values(request.y_axis)),
+    }
+
+
+def _bar_styles(entries: list[BarSeriesStyleEntry]) -> tuple[tuple[int, BarStyle], ...] | tuple[tuple[str, BarStyle], ...]:
+    pairs = tuple((key, _style(BarStyle, style)) for key, style in entries)
+    keys = [key for key, _ in pairs]
+    # bool 是 int 的子类，单独排除
+    if all(isinstance(key, int) and not isinstance(key, bool) for key in keys):
+        return cast(tuple[tuple[int, BarStyle], ...], pairs)
+    if all(isinstance(key, str) for key in keys):
+        return cast(tuple[tuple[str, BarStyle], ...], pairs)
+    raise ValueError(f"柱样式的系列键要么全是整数（样品、通道），要么全是字符串（分组），不能混用：{keys}")
+
+
+# ============================================================================
+# 外观（两种图共用）
+# ============================================================================
+
+_NESTED_APPEARANCE: dict[str, type] = {'lines': LineStyle, 'frame': FrameStyle, 'legend': LegendStyle,
+                                       'ticks': TickStyle}
+
+
+def _appearance(values: AppearanceValues) -> PlotAppearanceSettings:
+    """省略或 None 的数值字段取 `PlotAppearanceSettings` 的默认值（即库的默认值）；四个嵌套样式按通用规则转换。"""
+    data = cast(Mapping[str, Any], values)
+    kwargs: dict[str, Any] = {}
+    for name, value in data.items():
+        if name in _NESTED_APPEARANCE:
+            kwargs[name] = _style(_NESTED_APPEARANCE[name], value)
+        elif name == 'figsize':
+            kwargs[name] = _figsize(value)
+        elif value is not None:
+            kwargs[name] = value
+    return _build(PlotAppearanceSettings, {k: v for k, v in kwargs.items() if v is not None})
+
+
+def _appearance_values(appearance: PlotAppearanceSettings) -> AppearanceValues:
+    """数值字段为 None 的省略；四个嵌套样式总是给出（可能是空字典）。"""
+    result: dict[str, Any] = {}
+    for f in fields(appearance):
+        value = getattr(appearance, f.name)
+        if f.name in _NESTED_APPEARANCE:
+            result[f.name] = _style_values(value)
+        elif value is not None:
+            result[f.name] = _listify(value)
+    return cast(AppearanceValues, result)
+
+
+def _figsize(value: list[float | None] | None) -> tuple[float, float] | None:
+    pair = _pair(value)
+    if pair is not None and (len(pair) != 2 or None in pair):
+        raise ValueError(f"图尺寸要同时填宽和高：{value}")
+    return cast(tuple[float, float] | None, pair)
+
+
+# ============================================================================
+# 通用部分：按字段名转换嵌套样式、检查选项
+# ============================================================================
+
+def _style[S](cls: type[S], values: Mapping[str, Any]) -> S:
+    """
+    表单字典 → 样式对象：省略和 None 都表示不设（样式类的默认值就是 None），list 转成 tuple，两端都空的范围视为没填。
+
+    键必须是样式类的字段，多出的键由样式类的构造函数报 TypeError（属于程序错误，不是用户输入错误）。
+    """
+    kwargs = {name: _tuplify(value) for name, value in values.items()}
+    return _build(cls, {name: value for name, value in kwargs.items() if value is not None})
+
+
+def _style_values(style: object) -> dict[str, Any]:
+    """样式对象 → 表单字典（规范形式）：只写值不为 None 的字段，tuple 写成 list。表单不开放的字段有值时报错。"""
+    excluded = _EXCLUDED.get(type(style), frozenset())
+    result: dict[str, Any] = {}
+    for f in fields(cast(Any, style)):
+        value = getattr(style, f.name)
+        if value is None:
+            continue
+        if f.name in excluded:
+            raise ValueError(f"{type(style).__name__}.{f.name} 在界面上不开放，设置里的值 {value!r} 无法回填到表单")
+        result[f.name] = _listify(value)
+    return result
+
+
+def _build[T](cls: type[T], kwargs: dict[str, Any]) -> T:
+    """检查选项字段的值在库允许的范围内，再构造对象；不在范围内时报 ValueError，说明可选的值。"""
+    hints = get_type_hints(cls)
+    for name, value in kwargs.items():
+        allowed = _options(hints[name])
+        if allowed is not None and value is not None and not callable(value) and value not in allowed:
+            raise ValueError(f"{cls.__name__}.{name} 不能是 {value!r}，可选：{', '.join(map(repr, allowed))}")
+    return cls(**kwargs)
+
+
+def _options(tp: Any) -> tuple | None:
+    """
+    类型里允许的字符串选项；不是选项类型时返回 None。
+
+    解开 ``type X = Literal[...]`` 别名（``.__value__``）和 ``X | None``；``Reduction`` 这种
+    「Literal | Callable」只取 Literal 分支，Callable 分支（Python 函数）不在这里检查。
+    """
+    if isinstance(tp, TypeAliasType):
+        return _options(tp.__value__)
+    if get_origin(tp) is Literal:
+        return get_args(tp)
+    if isinstance(tp, UnionType) or get_origin(tp) is Union:
+        found = [options for arg in get_args(tp) if (options := _options(arg)) is not None]
+        return tuple(option for options in found for option in options) if found else None
+    return None
+
+
+def _dataset_id(dataset: int | None) -> int:
+    if dataset is None:
+        raise ValueError("还没有选择数据集")
+    return dataset
+
+
+def _pair(value: list | tuple | None) -> tuple | None:
+    """范围类的两个值：None 或两端都空 → None（没填）；否则转成 tuple。"""
+    if value is None or all(item is None for item in value):
+        return None
+    return tuple(value)
+
+
+def _tuplify(value: Any) -> Any:
+    """表单里的 list（颜色、虚线、范围）→ 设置里的 tuple；两端都空的范围 → None。"""
+    return _pair(value) if isinstance(value, list) else value
+
+
+def _listify(value: Any) -> Any:
+    return list(value) if isinstance(value, tuple) else value

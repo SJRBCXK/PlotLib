@@ -1,5 +1,6 @@
 """运行 python -m plotlib_gui.theme.preview_theme 预览 PlotLib Qt 模板。"""
 
+import argparse
 import sys
 from pathlib import Path
 
@@ -13,7 +14,10 @@ from matplotlib import font_manager
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
 
-from plotlib_gui.theme.qt_theme import apply_theme, configure_fonts, make_label, make_panel, user_inter_fonts
+from plotlib_gui.i18n import DEFAULT_LANGUAGE, LANGUAGES, set_language, ui_count, ui_text
+from plotlib_gui.theme.qt_theme import (
+    apply_theme, configure_fonts, make_label, make_panel, qt_application_args, user_inter_fonts,
+)
 
 INK = "#0f172a"
 BLUE = "#1e40af"
@@ -25,7 +29,7 @@ SURFACE = "#f8fafc"
 class MainWindow(QMainWindow):
     def __init__(self, latin_family="sans-serif"):
         super().__init__()
-        self.setWindowTitle("PlotLib GUI 样式预览")
+        self.setWindowTitle(ui_text("theme_preview.title"))
         self.resize(1240, 800)
         self.setMinimumSize(860, 620)
 
@@ -54,7 +58,7 @@ class MainWindow(QMainWindow):
         heading.setSpacing(24)
         heading.addWidget(make_label("PlotLib", "display"))
         heading.addStretch()
-        export_button = QPushButton("导出预览图")
+        export_button = QPushButton(ui_text("theme_preview.export"))
         export_button.setProperty("variant", "primary")
         export_button.clicked.connect(self.export_plot)
         heading.addWidget(export_button, alignment=Qt.AlignmentFlag.AlignVCenter)
@@ -74,12 +78,12 @@ class MainWindow(QMainWindow):
         controls = QVBoxLayout(settings)
         controls.setContentsMargins(32, 32, 32, 32)
         controls.setSpacing(16)
-        controls.addWidget(make_label("显示设置", "heading"))
+        controls.addWidget(make_label(ui_text("theme_preview.display"), "heading"))
         controls.addSpacing(16)
-        mode_label = make_label("显示方式", "label")
+        mode_label = make_label(ui_text("theme_preview.mode"), "label")
         self.mode = QComboBox()
-        self.mode.addItems(["累积显示", "仅当前样品"])
-        self.mode.setAccessibleName("显示方式")
+        self.mode.addItems([ui_text("theme_preview.cumulative"), ui_text("theme_preview.selected_only")])
+        self.mode.setAccessibleName(ui_text("theme_preview.mode"))
         mode_label.setBuddy(self.mode)
         mode_column = QVBoxLayout()
         mode_column.setSpacing(0)
@@ -89,7 +93,7 @@ class MainWindow(QMainWindow):
 
         controls.addSpacing(8)
         sample_row = QHBoxLayout()
-        sample_label = make_label("当前样品", "label")
+        sample_label = make_label(ui_text("theme_preview.current_sample"), "label")
         self.sample_value = make_label("", "value")
         sample_row.addWidget(sample_label)
         sample_row.addStretch()
@@ -98,7 +102,7 @@ class MainWindow(QMainWindow):
         self.slider = QSlider(Qt.Orientation.Horizontal)
         self.slider.setRange(1, 3)
         self.slider.setValue(3)
-        self.slider.setAccessibleName("当前样品")
+        self.slider.setAccessibleName(ui_text("theme_preview.current_sample"))
         sample_label.setBuddy(self.slider)
         controls.addWidget(self.slider)
         body.addWidget(settings, 3, Qt.AlignmentFlag.AlignTop)
@@ -107,7 +111,7 @@ class MainWindow(QMainWindow):
         plot_layout = QVBoxLayout(plot_panel)
         plot_layout.setContentsMargins(32, 32, 32, 32)
         plot_layout.setSpacing(16)
-        plot_layout.addWidget(make_label("应力–应变曲线", "heading"))
+        plot_layout.addWidget(make_label(ui_text("theme_preview.stress_strain"), "heading"))
         self.figure = Figure(facecolor=SURFACE, layout="constrained")
         self.canvas = FigureCanvasQTAgg(self.figure)
         plot_layout.addWidget(self.canvas, 1)
@@ -165,7 +169,7 @@ class MainWindow(QMainWindow):
             line.set_linewidth(2.2 if active else 1.5)
 
         self.sample_value.setText(f"{current:02d} / {len(self.lines):02d}")
-        self.status.setText(f"演示数据  ·  显示 {len(visible_lines)} 条曲线")
+        self.status.setText(ui_count("theme_preview.count", len(visible_lines)))
         self.axes.legend(
             handles=visible_lines, loc="upper left", frameon=False,
             labelcolor=INK, prop=self.legend_font,
@@ -173,9 +177,9 @@ class MainWindow(QMainWindow):
         self.canvas.draw_idle()
 
     def export_plot(self):
-        dialog = QFileDialog(self, "导出预览图")
+        dialog = QFileDialog(self, ui_text("theme_preview.export"))
         dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
-        dialog.setNameFilter("PNG 图像 (*.png)")
+        dialog.setNameFilter(ui_text("filters.png"))
         dialog.setDefaultSuffix("png")
         dialog.selectFile("stress-strain.png")
         if not dialog.exec():
@@ -185,13 +189,17 @@ class MainWindow(QMainWindow):
         try:
             self.figure.savefig(path, format="png", dpi=150, facecolor="#ffffff")
         except OSError as error:
-            QMessageBox.warning(self, "导出失败", str(error))
+            QMessageBox.warning(self, ui_text("theme_preview.export_failed"), str(error))
             return
-        self.status.setText(f"已导出 {path.name}")
+        self.status.setText(ui_text("theme_preview.exported", filename=path.name))
 
 
 def main():
-    app = QApplication(sys.argv)
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("--language", choices=LANGUAGES, default=DEFAULT_LANGUAGE)
+    args, qt_args = parser.parse_known_args()
+    set_language(args.language)
+    app = QApplication(qt_application_args([sys.argv[0], *qt_args]))
     app.setStyle("Fusion")
     latin_family = configure_fonts(app)
     # Matplotlib can miss fonts installed only for the current Windows user.

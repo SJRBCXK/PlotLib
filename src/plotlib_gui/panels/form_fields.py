@@ -1,0 +1,186 @@
+"""Reusable form fields and their visual style samples."""
+
+from collections.abc import Iterable
+
+from PySide6.QtCore import QLocale, QRect, QRegularExpression, QSignalBlocker, Qt, Signal
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QDoubleValidator,
+    QIcon,
+    QPainter,
+    QPen,
+    QPixmap,
+    QRegularExpressionValidator,
+    QStandardItemModel,
+)
+from PySide6.QtWidgets import QColorDialog, QComboBox, QLineEdit, QMenu, QPushButton
+
+from plotlib_gui.i18n import ui_text
+from plotlib_gui.theme.qt_theme import plain_tooltip
+from plotlib_gui.view_types import ColorValue
+
+
+# Choice and number fields
+
+class ChoiceField(QComboBox):
+    def __init__(self, choices: Iterable[tuple[str, object]] = ()):
+        super().__init__()
+        self.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.setMinimumContentsLength(8)
+        for label, value in choices:
+            self.addItem(label, value)
+
+    def set_value(self, value):
+        self.setCurrentIndex(self.findData(value))
+
+    def has_enabled_selection(self) -> bool:
+        model = self.model()
+        index = model.index(self.currentIndex(), self.modelColumn(), self.rootModelIndex())
+        return index.isValid() and bool(model.flags(index) & Qt.ItemFlag.ItemIsEnabled)
+
+    def set_choices(self, choices: Iterable[tuple[str, object]], value, missing_label: str | None = None):
+        with QSignalBlocker(self):
+            self.clear()
+            for label, option in choices:
+                self.addItem(label, option)
+            index = self.findData(value)
+            if index < 0 and missing_label is not None:
+                index = self.count()
+                self.addItem(missing_label, value)
+                model = self.model()
+                if isinstance(model, QStandardItemModel):
+                    model.item(index).setEnabled(False)
+            self.setCurrentIndex(index)
+
+
+class NumberField(QLineEdit):
+    def __init__(self, placeholder: str):
+        super().__init__()
+        self.setPlaceholderText(placeholder)
+        validator = QDoubleValidator(self)
+        validator.setNotation(QDoubleValidator.Notation.ScientificNotation)
+        locale = QLocale.c()
+        locale.setNumberOptions(QLocale.NumberOption.RejectGroupSeparator)
+        validator.setLocale(locale)
+        self.setValidator(validator)
+
+    def number(self) -> float | None:
+        return float(self.text()) if self.text() and self.hasAcceptableInput() else None
+
+    def set_number(self, value: float | None):
+        self.setText("" if value is None else str(value))
+
+    def input_complete(self) -> bool:
+        return not self.text() or self.hasAcceptableInput()
+
+
+class IntegerField(QLineEdit):
+    def __init__(self, placeholder: str):
+        super().__init__()
+        self.setPlaceholderText(placeholder)
+        self.setValidator(QRegularExpressionValidator(QRegularExpression(r"[0-9]+"), self))
+
+    def number(self) -> int | None:
+        return int(self.text()) if self.text() and self.hasAcceptableInput() else None
+
+    def set_number(self, value: int | None):
+        self.setText("" if value is None else str(value))
+
+    def input_complete(self) -> bool:
+        return not self.text() or self.hasAcceptableInput()
+
+
+# Style samples
+
+_LINE_STYLES = {
+    "solid": Qt.PenStyle.SolidLine, "dash": Qt.PenStyle.DashLine,
+    "dot": Qt.PenStyle.DotLine, "dashdot": Qt.PenStyle.DashDotLine,
+}
+_MARKERS = {
+    "circle": "●", "square": "■", "triangle-up": "▲", "triangle-down": "▼",
+    "diamond": "◆", "cross": "+", "x": "×",
+}
+_HATCHES = {
+    "slash": Qt.BrushStyle.BDiagPattern, "backslash": Qt.BrushStyle.FDiagPattern,
+    "vertical": Qt.BrushStyle.VerPattern, "horizontal": Qt.BrushStyle.HorPattern,
+    "cross": Qt.BrushStyle.CrossPattern, "x": Qt.BrushStyle.DiagCrossPattern,
+    "dot": Qt.BrushStyle.Dense7Pattern, "none": Qt.BrushStyle.NoBrush,
+}
+
+
+def preview_color(value) -> QColor:
+    if isinstance(value, str):
+        return QColor(value)
+    if isinstance(value, (list, tuple)) and len(value) == 3:
+        return QColor(*value)
+    return QColor()
+
+
+def style_icon(field: str, value) -> QIcon:
+    pixmap = QPixmap(20, 20)
+    pixmap.fill(QColor("#f8fafc"))
+    ink = QColor("#0f172a")
+    with QPainter(pixmap) as painter:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(ink)
+        rect = QRect(3, 3, 13, 13)
+        if field == "color" and (color := preview_color(value)).isValid():
+            painter.setBrush(color)
+            painter.drawRect(rect)
+        elif field == "linestyle":
+            pen = QPen(ink, 1.5)
+            if isinstance(value, (list, tuple)):
+                pen.setDashPattern([float(length) for length in value])
+            else:
+                pen.setStyle(_LINE_STYLES.get(value, Qt.PenStyle.DashLine))
+            painter.setPen(pen)
+            painter.drawLine(2, 10, 18, 10)
+        elif field == "marker":
+            painter.drawText(pixmap.rect(), Qt.AlignmentFlag.AlignCenter, _MARKERS.get(value, "…"))
+        elif field == "hatch":
+            painter.setBrush(QBrush(ink, _HATCHES.get(value, Qt.BrushStyle.NoBrush)))
+            painter.drawRect(rect)
+        else:
+            painter.drawText(pixmap.rect(), Qt.AlignmentFlag.AlignCenter, "…")
+    return QIcon(pixmap)
+
+
+# Color field
+
+class ColorField(QPushButton):
+    changed = Signal(object)
+
+    def __init__(self):
+        super().__init__()
+        self._value: ColorValue | None = None
+        self.setProperty("density", "compact")
+        menu = QMenu(self)
+        menu.addAction(ui_text("common.default"), lambda: self._change(None))
+        menu.addAction(ui_text("common.color_picker"), self._choose)
+        self.setMenu(menu)
+        self.set_value(None)
+
+    def value(self) -> ColorValue | None:
+        return self._value
+
+    def set_value(self, value: ColorValue | None):
+        self._value = value
+        if value is None:
+            self.setText(ui_text("common.default"))
+            self.setIcon(QIcon())
+            self.setToolTip("")
+        else:
+            color = preview_color(value)
+            self.setText(color.name() if color.isValid() else ui_text("common.custom"))
+            self.setIcon(style_icon("color", value))
+            self.setToolTip(plain_tooltip(str(value)))
+
+    def _choose(self):
+        color = QColorDialog.getColor(preview_color(self._value), self, ui_text("common.choose_color"))
+        if color.isValid():
+            self._change(color.name())
+
+    def _change(self, value: ColorValue | None):
+        self.set_value(value)
+        self.changed.emit(value)

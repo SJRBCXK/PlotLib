@@ -1,0 +1,488 @@
+"""Run the component preview with ``python -m plotlib_gui.panels.gallery``."""
+
+import argparse
+import sys
+from collections.abc import Callable
+from math import sin
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import QApplication
+
+from plotlib_gui.i18n import DEFAULT_LANGUAGE, LANGUAGES, set_language, ui_count, ui_text
+from plotlib_gui.main_window import MainWindow
+from plotlib_gui.panels.bar_plot_form import BarPlotForm
+from plotlib_gui.panels.curve_plot_form import CurvePlotForm, default_layer
+from plotlib_gui.panels.data_views import DataPreview
+from plotlib_gui.panels.figure_window import FigureWindow
+from plotlib_gui.panels.file_dialogs import ExportDialog
+from plotlib_gui.panels.group_editor import GroupEditorDialog
+from plotlib_gui.theme.qt_theme import configure_fonts, make_label, qt_application_args
+from plotlib_gui.view_types import (
+    BarFormValues,
+    BarSeriesStyleEntry,
+    ChannelItem,
+    CurveFormValues,
+    DatasetItem,
+    ExportScope,
+    FigureKey,
+    GroupConfigValues,
+    GroupItem,
+    PreviewColumnItem,
+    ResultFigureItem,
+    ResultItem,
+)
+
+_DEMO_DATASETS: list[DatasetItem] = [
+    {"id": 1, "name": "piezo.csv", "parent": None, "source": "G:/data/piezo.csv"},
+    {"id": 5, "name": "归一化结果", "parent": 1, "source": "piezo.csv"},
+    {"id": 7, "name": "relaxation.xlsx", "parent": None},
+]
+_DEMO_CHANNELS: dict[int, list[ChannelItem]] = {
+    1: [
+        {"id": 0, "unit": "Time (s)"}, {"id": 1, "unit": "Voltage (V)"},
+        {"id": 3, "unit": "Frequency (Hz)"}, {"id": 4, "unit": "Force (N)"},
+    ],
+    5: [{"id": 0, "unit": "Time (s)"}, {"id": 4, "unit": "Amplitude"}],
+    7: [{"id": 0, "unit": "Time (s)"}, {"id": 2, "unit": "Stress (kPa)"}],
+}
+_DEMO_GROUP_CONFIGS: dict[int, GroupConfigValues] = {
+    1: {
+        "对照组": {"num": [3, 0], "color": "#1e40af", "linestyle": "dash", "marker": "circle", "hatch": "slash"},
+        "实验组": {"num": [8, 4], "color": "darkcyan", "linestyle": [6, 2], "marker": "diamond"},
+        "基准样品": {"num": [0]},
+    },
+    7: {"重复试验": {"num": [2, 6], "marker": "circle"}},
+}
+_DEMO_GROUPS: dict[int, list[GroupItem]] = {
+    dataset_id: [{"name": name, **options} for name, options in config.items()]
+    for dataset_id, config in _DEMO_GROUP_CONFIGS.items()
+}
+_DEMO_SAMPLE_IDS = {1: [0, 3, 4, 8, 11], 5: [0, 4, 8], 7: [2, 6]}
+
+
+def populate_dataset_preview(window: MainWindow):
+    window.dataset_list.set_datasets(_DEMO_DATASETS)
+    window.dataset_list.set_current(1)
+    window.status_strip.set_summary(ui_text("demo.datasets"))
+    window.open_data_requested.connect(
+        lambda path, columns: window.status_strip.show_message(ui_text("demo.loaded", path=path, columns=columns))
+    )
+
+
+def populate_data_preview(window: MainWindow):
+    def read_demo(row: int, sample: int, channel: int) -> float | int | None:
+        if (row + sample + channel) % 17 == 6:
+            return float("nan") if channel % 2 else None
+        if channel == 0:
+            return row * 0.02
+        if channel == 3:
+            return 20 + row % 800
+        return (sample + 1) * 0.15 + sin(row / 8 + channel) * 0.07
+
+    def open_preview():
+        dialog = DataPreview(window)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dataset_id = window.dataset_list.current_id()
+        if dataset_id is not None:
+            dataset = next(entry for entry in _DEMO_DATASETS if entry["id"] == dataset_id)
+            dialog.set_dataset(dataset_id, dataset["name"])
+            columns: list[PreviewColumnItem] = [
+                {
+                    "sample": sample, "channel": channel["id"], "sample_name": f"S{sample}",
+                    "unit": channel["unit"], "title": f"S{sample} · {channel['unit']}",
+                }
+                for sample in _DEMO_SAMPLE_IDS[dataset_id] for channel in _DEMO_CHANNELS[dataset_id]
+            ]
+            dialog.set_columns(columns)
+            dialog.set_source(50_000 if dataset_id == 1 else 8_000, read_demo)
+        dialog.show()
+
+    window.set_action_enabled("data_preview", True)
+    window.data_preview_requested.connect(open_preview)
+    QTimer.singleShot(0, open_preview)
+
+
+def populate_group_preview(window: MainWindow, state: str):
+    populate_dataset_preview(window)
+
+    def refresh(dataset_id: int | None):
+        groups = _DEMO_GROUPS.get(dataset_id, []) if dataset_id is not None else []
+        window.group_list.set_groups(dataset_id, groups)
+        window.set_action_enabled("new_group", dataset_id is not None)
+
+    def open_editor(dataset_id: int, name: str | None = None):
+        dialog = GroupEditorDialog(window)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.set_dataset(dataset_id)
+        dialog.set_samples([{"id": sample_id, "name": f"S{sample_id}"} for sample_id in _DEMO_SAMPLE_IDS[dataset_id]])
+        if name is not None:
+            dialog.set_values(name, _DEMO_GROUP_CONFIGS[dataset_id][name])
+        dialog.accepted_config.connect(
+            lambda bound_id, config: window.status_strip.show_message(ui_text("demo.add_group", dataset=bound_id, group=next(iter(config))))
+        )
+        dialog.accepted_edit.connect(
+            lambda bound_id, group, changes: window.status_strip.show_message(
+                ui_count("demo.edit_group", len(changes), dataset=bound_id, group=group)
+            )
+        )
+        dialog.show()
+
+    def open_new_from_menu():
+        dataset_id = window.dataset_list.current_id()
+        if dataset_id is not None:
+            open_editor(dataset_id)
+
+    window.dataset_list.current_changed.connect(refresh)
+    window.group_list.add_requested.connect(open_editor)
+    window.group_list.edit_requested.connect(open_editor)
+    window.group_list.delete_requested.connect(
+        lambda dataset_id, name: window.status_strip.show_message(ui_text("demo.delete_group", dataset=dataset_id, group=name))
+    )
+    window.new_group_requested.connect(open_new_from_menu)
+    window.catalog_tabs.setCurrentWidget(window.group_list)
+    refresh(window.dataset_list.current_id())
+    if state == "group-new":
+        QTimer.singleShot(0, open_new_from_menu)
+    elif state == "group-edit":
+        QTimer.singleShot(0, lambda: open_editor(1, "实验组"))
+
+
+def populate_curve_preview(
+    window: MainWindow, kind: str | None = None, *,
+    on_plot: Callable[[CurveFormValues], None] | None = None, preview_appearance: bool = False,
+):
+    def open_curve(default_kind: str):
+        if default_kind not in ("line", "scatter"):
+            return
+        dialog = CurvePlotForm(window, default_kind=default_kind)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.set_datasets(_DEMO_DATASETS)
+
+        def refresh(dataset_id: int | None):
+            dialog.set_channels(_DEMO_CHANNELS.get(dataset_id, []) if dataset_id is not None else [])
+            dialog.set_groups(_DEMO_GROUPS.get(dataset_id, []) if dataset_id is not None else [])
+
+        dataset_id = window.dataset_list.current_id()
+        refresh(dataset_id)
+        first = default_layer(default_kind)
+        first.update(x=0, y=1)
+        second = default_layer("line")
+        second.update(x=0, y=4, side="right")
+        options = dialog.values()
+        options.update(dataset=dataset_id, by="sample", legend_title="{name}", layers=[first, second])
+        if default_kind == "scatter":
+            first["mapping"] = {"color": 3, "size": 4, "size_range": [4, 16]}
+            options["colorbar"] = {
+                "cmap": "viridis", "limits": [None, None], "scale": "log", "title": "Frequency (Hz)",
+            }
+        if preview_appearance:
+            options.update({
+                "plot_appearance": {
+                    "font_family": "Arial", "font_size": 22, "cmap": "plasma",
+                    "figsize": [10, 7], "dpi": 120,
+                    "lines": {"width": 2, "linestyle": "dash"},
+                    "frame": {"top": True},
+                    "legend": {"position": "outside right"},
+                    "ticks": {"direction": "out", "minor": True, "minor_labels": "short"},
+                },
+                "x_axis": {"scale": "linear", "limits": [0, None], "format": "{x:.1f}"},
+                "y_axis": {"scale": "log", "limits": [0.01, None], "format": "{y:.1e}", "color": "#1e40af"},
+            })
+        dialog.set_values(options)
+        dialog.dataset_changed.connect(refresh)
+        if on_plot is None:
+            dialog.plot_requested.connect(
+                lambda values: window.status_strip.show_message(
+                    ui_count("demo.plot_request", len(values['layers']), dataset=values['dataset'])
+                )
+            )
+        else:
+            dialog.plot_requested.connect(on_plot)
+        dialog.show()
+        if preview_appearance:
+            dialog.plot_style.open_editor()
+
+    window.set_action_enabled("plot_line", True)
+    window.set_action_enabled("plot_scatter", True)
+    window.plot_form_requested.connect(open_curve)
+    if kind is not None:
+        QTimer.singleShot(0, lambda: open_curve(kind))
+
+
+def populate_bar_preview(
+    window: MainWindow, *, show_on_start: bool = False, on_plot: Callable[[BarFormValues], None] | None = None,
+):
+    def open_bars(kind: str):
+        if kind != "bar":
+            return
+        dialog = BarPlotForm(window)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.set_datasets(_DEMO_DATASETS)
+
+        def refresh(dataset_id: int | None):
+            dialog.set_channels(_DEMO_CHANNELS.get(dataset_id, []) if dataset_id is not None else [])
+            dialog.set_groups(_DEMO_GROUPS.get(dataset_id, []) if dataset_id is not None else [])
+            samples = _DEMO_SAMPLE_IDS.get(dataset_id, []) if dataset_id is not None else []
+            dialog.set_samples([{"id": sample, "name": f"S{sample}"} for sample in samples])
+
+        dataset_id = window.dataset_list.current_id()
+        channels = {1: [1, 4], 5: [4], 7: [2]}.get(dataset_id, []) if dataset_id is not None else []
+        styles: list[BarSeriesStyleEntry] = [(channels[0], {
+            "color": "#1e40af", "edge_color": "#0f172a", "edge_width": 1, "hatch": "slash", "capsize": 2,
+        })] if channels else []
+        options = dialog.values()
+        options.update(dataset=dataset_id, channels=channels, reduce="mean", errors="sem", styles=styles)
+        dialog.set_values(options)
+        refresh(dataset_id)
+        dialog.dataset_changed.connect(refresh)
+        if on_plot is None:
+            dialog.plot_requested.connect(
+                lambda values: window.status_strip.show_message(
+                    ui_count("demo.bar_request", len(values['channels']), dataset=values['dataset'])
+                )
+            )
+        else:
+            dialog.plot_requested.connect(on_plot)
+        dialog.show()
+
+    window.set_action_enabled("plot_bar", True)
+    window.plot_form_requested.connect(open_bars)
+    if show_on_start:
+        QTimer.singleShot(0, lambda: open_bars("bar"))
+
+
+def populate_results_preview(window: MainWindow, export_preview: str | None = None):
+    populate_group_preview(window, "groups")
+    batches: dict[int, ResultItem] = {
+        1: {
+            "id": 1, "title": f"#1 piezo.csv · {ui_count('demo.figure_count', 2)}", "dataset": 1,
+            "figures": [
+                {
+                    "key": key, "title": ui_text("common.sample_no", sample=f"S{key}"),
+                    "window_state": "closed", "active": False,
+                }
+                for key in (0, 3)
+            ],
+        },
+        2: {
+            "id": 2, "title": "#2 piezo.csv · Plotly", "dataset": 1,
+            "figures": [{"key": None, "title": ui_text("demo.all_pages"), "window_state": "closed", "active": False}],
+        },
+    }
+    open_windows: dict[tuple[int, FigureKey], FigureWindow] = {}
+    next_batch_id = 3
+    next_window_id = 1
+
+    def refresh():
+        active_window = window.mdi_area.activeSubWindow()
+        window.set_action_enabled("export", active_window is not None)
+        rows: list[ResultItem] = []
+        for batch_id, batch in batches.items():
+            figures: list[ResultFigureItem] = []
+            for entry in batch["figures"]:
+                subwindow = open_windows.get((batch_id, entry["key"]))
+                visible = subwindow is not None and subwindow.isVisible()
+                figures.append({
+                    **entry,
+                    "window_state": "closed" if subwindow is None else "visible" if visible else "hidden",
+                    "active": visible and subwindow is active_window,
+                })
+            rows.append({**batch, "figures": figures})
+        window.result_tree.set_results(rows)
+
+    def open_figure(batch_id: int, key: FigureKey):
+        nonlocal next_window_id
+        token = (batch_id, key)
+        if token in open_windows:
+            figure_window = open_windows[token]
+            if figure_window.isMinimized():
+                figure_window.showNormal()
+            elif figure_window.isHidden():
+                figure_window.show()
+            window.mdi_area.setActiveSubWindow(figure_window)
+            refresh()
+            return
+
+        entry = next(figure for figure in batches[batch_id]["figures"] if figure["key"] == key)
+        figure_window = FigureWindow(f"{entry['title']} · #{batch_id}")
+        figure_window.set_window_id(next_window_id)
+        next_window_id += 1
+        canvas = make_label(ui_text("demo.plotly_placeholder") if key is None else ui_text("demo.mpl_placeholder"), "canvasPlaceholder")
+        canvas.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        figure_window.set_content(canvas)
+        if key is not None:
+            toolbar = make_label(ui_text("demo.toolbar_placeholder"), "status")
+            toolbar.setContentsMargins(8, 4, 8, 4)
+            figure_window.set_toolbar(toolbar)
+
+        def forget(_window_id):
+            open_windows.pop(token, None)
+            refresh()
+
+        figure_window.closed.connect(forget)
+        open_windows[token] = figure_window
+        window.mdi_area.addSubWindow(figure_window)
+        figure_window.resize(420, 270)
+        figure_window.show()
+        window.mdi_area.setActiveSubWindow(figure_window)
+        refresh()
+
+    def hide_figure(batch_id: int, key: FigureKey):
+        open_windows[(batch_id, key)].hide()
+        refresh()
+
+    def delete_batch(batch_id: int):
+        for token, figure_window in list(open_windows.items()):
+            if token[0] == batch_id:
+                figure_window.close()
+        batches.pop(batch_id)
+        refresh()
+
+    def append_result(values: CurveFormValues | BarFormValues):
+        nonlocal next_batch_id
+        dataset = next(dataset for dataset in _DEMO_DATASETS if dataset["id"] == values["dataset"])
+        batch_id = next_batch_id
+        next_batch_id += 1
+        plotly = values["backend"] == "plotly"
+        key = None if plotly else "main"
+        title = ui_text("demo.bar_chart") if "channels" in values else ui_text("demo.figure")
+        count_label = "Plotly" if plotly else ui_count("demo.figure_count", 1)
+        batches[batch_id] = {
+            "id": batch_id,
+            "title": f"#{batch_id} {dataset['name']} · {count_label}",
+            "dataset": dataset["id"],
+            "figures": [{
+                "key": key, "title": ui_text("demo.all_pages") if plotly else title,
+                "window_state": "closed", "active": False,
+            }],
+        }
+        window.catalog_tabs.setCurrentWidget(window.result_tree)
+        open_figure(batch_id, key)
+        window.status_strip.show_message(ui_text("demo.add_batch", batch=batch_id), "success")
+
+    def open_examples():
+        open_figure(1, 0)
+        open_figure(2, None)
+        window.mdi_area.tileSubWindows()
+        if export_preview == "export":
+            open_export(1, "figure", 0).set_path("G:/exports/piezo-S0.png")
+        elif export_preview == "export-plotly":
+            dialog = open_export(2, "batch", None)
+            dialog.set_format("html")
+            dialog.set_path("G:/exports")
+        elif export_preview == "results-hidden":
+            hide_figure(1, 0)
+
+    def open_export(batch_id: int, scope: ExportScope, key: FigureKey) -> ExportDialog:
+        batch = batches[batch_id]
+        plotly = any(figure["key"] is None for figure in batch["figures"])
+        has_figure = scope == "figure"
+        title = batch["title"]
+        if has_figure:
+            figure_title = next(figure["title"] for figure in batch["figures"] if figure["key"] == key)
+            title = f"{title} · {figure_title}"
+        dialog = ExportDialog(window)
+        dialog.set_target(title, "plotly" if plotly else "matplotlib", has_figure=has_figure, scope=scope)
+        dialog.export_requested.connect(
+            lambda values: window.status_strip.show_message(ui_text("demo.export_request", format=values['format'].upper(), path=values['path']))
+        )
+        dialog.open()
+        return dialog
+
+    def export_active():
+        active = window.mdi_area.activeSubWindow()
+        for (batch_id, key), figure in open_windows.items():
+            if figure is active:
+                open_export(batch_id, "figure", key)
+                break
+
+    window.result_tree.open_requested.connect(open_figure)
+    window.result_tree.hide_requested.connect(hide_figure)
+    window.result_tree.delete_batch_requested.connect(delete_batch)
+    window.result_tree.export_requested.connect(open_export)
+    window.export_requested.connect(export_active)
+    window.mdi_area.subWindowActivated.connect(refresh)
+    populate_curve_preview(window, on_plot=append_result)
+    populate_bar_preview(window, on_plot=append_result)
+    window.catalog_tabs.setCurrentWidget(window.result_tree)
+    refresh()
+    QTimer.singleShot(0, open_examples)
+
+
+def build_preview(state: str) -> MainWindow:
+    window = MainWindow()
+    if state == "empty":
+        return window
+
+    if state in ("dataset", "import"):
+        populate_dataset_preview(window)
+        return window
+
+    if state == "data-preview":
+        populate_dataset_preview(window)
+        populate_data_preview(window)
+        return window
+
+    if state in ("groups", "group-new", "group-edit"):
+        populate_group_preview(window, state)
+        return window
+
+    if state in ("curve-line", "curve-scatter"):
+        populate_dataset_preview(window)
+        populate_curve_preview(window, "scatter" if state == "curve-scatter" else "line")
+        return window
+
+    if state == "appearance":
+        populate_dataset_preview(window)
+        populate_curve_preview(window, "line", preview_appearance=True)
+        return window
+
+    if state == "bar":
+        populate_dataset_preview(window)
+        populate_bar_preview(window, show_on_start=True)
+        return window
+
+    if state in ("results", "results-hidden", "windows", "export", "export-plotly"):
+        populate_results_preview(window, state)
+        return window
+
+    window.status_strip.set_summary(ui_text("demo.status_summary"))
+    if state == "busy":
+        window.status_strip.set_busy(True)
+    elif state in ("error", "error-details"):
+        message = ui_text("demo.error")
+        window.status_strip.show_message(message, "error")
+        if state == "error-details":
+            QTimer.singleShot(0, lambda: window.status_strip.error_details_requested.emit(message))
+    return window
+
+
+def main():
+    parser = argparse.ArgumentParser(description=ui_text("demo.title_preview"))
+    parser.add_argument("--language", choices=LANGUAGES, default=DEFAULT_LANGUAGE)
+    parser.add_argument(
+        "--state",
+        choices=(
+            "empty", "busy", "error", "windows", "dataset", "import", "groups", "group-new", "group-edit",
+            "curve-line", "curve-scatter", "results", "results-hidden", "bar", "appearance", "data-preview",
+            "export", "export-plotly", "error-details",
+        ),
+        default="empty",
+    )
+    args = parser.parse_args()
+
+    set_language(args.language)
+    app = QApplication(qt_application_args(sys.argv[:1]))
+    app.setStyle("Fusion")
+    configure_fonts(app)
+    window = build_preview(args.state)
+    window.show()
+    if args.state == "import":
+        window.import_dialog.set_path("G:/data/piezo.csv")
+        window.import_dialog.set_columns_per_sample(4)
+        window.import_requested.emit()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

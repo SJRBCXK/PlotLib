@@ -3,14 +3,13 @@
 """
 import copy
 from collections.abc import Callable
-from numbers import Integral
 from collections import Counter
 from typing import overload
 
 
 
 import numpy as np
-from .dataset import DataSet
+from .dataset import DataSet, _is_index
 from .processor import DataProcessLayer, Reduction, check_reduction, reduce_values
 from .style import check_color, check_hatch, check_linestyle, check_marker
 
@@ -26,17 +25,17 @@ def _resolve_num(num) -> list[int]:
     """
     将 `_check_group` 校验后的 ``num`` 统一转换为 ``list[int]``。
     """
-    if isinstance(num, Integral):
+    if _is_index(num):
         return [int(num)]
     return [int(i) for i in num]
 
 
-def _check_group(group_name, group_config, available: set[int]) -> dict:
+def _check_group(group_name, group_config, available: set[int]) -> list[int]:
     """
-    校验一个分组的配置，原地把 ``'num'`` 整理成 ``list[int]``，返回 ``{分组名: 该配置}``。
+    校验一个分组的配置，返回整理成 ``list[int]`` 的 ``num``；不修改 *group_config*。
 
     校验配置结构、样品号和样式字段。*available* 为数据集中的有效样品号。
-    校验成功后将配置中的 ``num`` 原地转换为 ``list[int]``。
+    整理好的 ``num`` 等全部分组都通过后，由 `Group` 一次写回（见 `Group._write_back`）。
 
     Raises
     ------
@@ -55,13 +54,13 @@ def _check_group(group_name, group_config, available: set[int]) -> dict:
         raise ValueError(f"数据分组配置错误：'{group_name}' 缺少 'num' 键。")
 
     raw = group_config['num']
-    if not isinstance(raw, (Integral, *_NUM_CONTAINERS)):
+    if not (_is_index(raw) or isinstance(raw, _NUM_CONTAINERS)):
         raise TypeError(
             f"数据分组配置错误：'{group_name}' 的 'num' 类型不支持：{type(raw).__name__}"
         )
-    if not isinstance(raw, Integral):
-        # 转换为 int 前校验元素类型，避免截断或隐式转换。
-        bad = [i for i in raw if not isinstance(i, Integral)]
+    if not _is_index(raw):
+        # 转换为 int 前校验元素类型，避免截断或隐式转换；bool 不算整数（True 会被当成样品 1）。
+        bad = [i for i in raw if not _is_index(i)]
         if bad:
             raise TypeError(
                 f"数据分组配置错误：'{group_name}' 的 'num' 含非整数元素：{bad[0]!r}"
@@ -92,9 +91,7 @@ def _check_group(group_name, group_config, available: set[int]) -> dict:
                 # 保留异常类型，并补充分组名和字段名。
                 raise type(error)(f"数据分组配置错误：'{group_name}' 的 '{field}'：{error}") from error
 
-    group_config['num'] = num
-    
-    return dict({group_name: group_config})
+    return num
     
 
 
@@ -114,13 +111,13 @@ class Group():
     配置采用 ``{分组名: {'num': [样品号, ...], 其他字段...}}`` 的形式。
 
     - ``num`` 接受单个整数、列表、元组、``range`` 或 NumPy 数组。每组至少包含一个样品，
-      且样品号必须存在于数据集中并且互不重复。样品号顺序决定 `apply` 的参数顺序。
+      且样品号必须存在于数据集中并且互不重复。样品号顺序决定 `apply` 的参数顺序。``True``、``False`` 不算样品号。
     - ``linestyle``、``marker``、``color`` 和 ``hatch`` （柱状图纹理）采用 `plotlib.style` 中定义的通用取值。
       ``hatch`` 是保留字段。请使用标准纹理名称，例如用 ``'slash'`` 表示斜线。后端专用符号（如 ``'///'``）会在校验时被拒绝。
     - 其余字段作为自定义选项保留，可通过 `options` 读取。
 
     `Group` 持有独立的外层字典，与传入的配置共享各分组的内层字典。
-    创建时会原地将内层字典的 ``num`` 转为 ``list[int]``。
+    创建（以及 `add`、`set`）全部检查通过后，原地将内层字典的 ``num`` 转为 ``list[int]``；任何一步失败，传入的配置原样不动。
     后续应通过 `set` 更新已有分组，以便校验配置。
 
     Examples
@@ -150,17 +147,17 @@ class Group():
         Raises
         ------
         TypeError, ValueError
-            配置写法不对，信息里带分组名（详见 `_check_group`）。
+            配置写法不对，信息里带分组名（详见 `_check_group`）。此时 *group_config* 原样不动。
         """
         self.dataset = dataset
         # 校验并格式化后的配置：{分组名: {'num': list[int], 其余字段...}}
-        self._config: dict[str, dict] = self._validated(group_config)
+        self._config: dict[str, dict] = self._write_back(group_config, self._validated(group_config))
 
     # ── 内部工具 ───────────────────────────────────────────────
 
-    def _validated(self, group_config: dict) -> dict[str, dict]:
+    def _validated(self, group_config: dict) -> dict[str, list[int]]:
         """
-        逐个校验 *group_config* 中的分组，全部通过才返回 ``{分组名: 整理后的配置}``。
+        逐个校验 *group_config* 中的分组，全部通过才返回 ``{分组名: 整理成 list[int] 的 num}``；不修改 *group_config*。
         ``__init__``、`add`、`set` 共用，保证三处规则完全一致。样品号每次现查数据集，不存快照。
         """
         if not isinstance(group_config, dict):
@@ -170,10 +167,17 @@ class Group():
             )
         # 使用数据集当前的样品号，支持创建分组后继续扩展数据集。
         available = set(self.dataset.ensure_updated().sample_idx)
-        validated: dict[str, dict] = {}
-        for name, config in group_config.items():
-            validated.update(_check_group(name, config, available))
-        return validated
+        return {name: _check_group(name, config, available) for name, config in group_config.items()}
+
+    @staticmethod
+    def _write_back(group_config: dict, nums: dict[str, list[int]]) -> dict[str, dict]:
+        """
+        全部检查（配置和分组名）都通过以后调用：把整理好的 ``num`` 一次写回调用方的配置（原地整理，3.1 的约定），
+        返回要放进 `Group` 的 ``{分组名: 配置}``。之前任何一步失败，调用方的配置都原样不动。
+        """
+        for name, num in nums.items():
+            group_config[name]['num'] = num
+        return {name: group_config[name] for name in nums}
 
     def _require(self, group_name: str) -> dict:
         """取出已有分组的内部配置（不是副本），供读接口和 `delete` 共用；分组不存在时报 `ValueError`。"""
@@ -257,15 +261,15 @@ class Group():
         Raises
         ------
         ValueError
-            分组名已存在或配置无效。校验失败时整批添加取消。替换已有分组使用 `set`。
+            分组名已存在或配置无效。校验失败时整批添加取消，*group_config* 原样不动。替换已有分组使用 `set`。
         """
-        validated = self._validated(group_config)
-        existing = [name for name in validated if name in self._config]
+        nums = self._validated(group_config)
+        existing = [name for name in nums if name in self._config]
         if existing:
             raise ValueError(
                 f"数据分组配置错误：分组 {self._quoted(existing)} 已存在；替换已有分组请用 set。"
             )
-        self._config.update(validated)
+        self._config.update(self._write_back(group_config, nums))
         return self
 
     def set(self, group_config: dict) -> Group:
@@ -285,15 +289,15 @@ class Group():
         Raises
         ------
         ValueError
-            有分组名不存在（新增请用 `add`）；或配置写法不对。此时一个分组都不改。
+            有分组名不存在（新增请用 `add`）；或配置写法不对。此时一个分组都不改，*group_config* 也原样不动。
         """
-        validated = self._validated(group_config)
-        missing = [name for name in validated if name not in self._config]
+        nums = self._validated(group_config)
+        missing = [name for name in nums if name not in self._config]
         if missing:
             raise ValueError(
                 f"数据分组配置错误：分组 {self._quoted(missing)} 不存在；新增分组请用 add。"
             )
-        self._config.update(validated)
+        self._config.update(self._write_back(group_config, nums))
         return self
 
     def delete(self, group_name: str) -> Group:
@@ -347,7 +351,7 @@ class Group():
         Raises
         ------
         ValueError
-            某个样品在 *select* 筛选后没有列；同一组的几个样品列数不同。
+            某个样品在 *select* 筛选后没有列；同一组的几个样品列数不同；结果列比输入列多却没有提供 *naming*。
         RuntimeError
             命名的个数与结果列数不一致；或结果违反数据集约定（如同一通道单位不同）。
 
@@ -538,8 +542,14 @@ class Group():
     def _auto_naming(self, slices, n_cols, group_name, callback):
         """
         生成默认的结果列名和单位。各列均使用 ``组名_函数名``，单位取自第一个样品的对应通道。
+
+        结果列比输入列多时，多出的列没有单位可取，报 `ValueError` 提示提供 *naming*。
         """
         cb_name = getattr(callback, '__name__', 'calc')
+        available = len(slices[0].units)
+        if n_cols > available:
+            raise ValueError(f"分组 '{group_name}' 的计算结果有 {n_cols} 列，比输入的 {available} 列多，"
+                             "默认命名取不到多出那几列的单位；请提供 naming(slices, result_data) -> (names, units)")
 
         names = [f"{group_name}_{cb_name}"] * n_cols
 

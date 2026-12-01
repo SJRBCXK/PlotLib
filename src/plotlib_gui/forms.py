@@ -3,16 +3,17 @@
 两个方向：
 
 - ``curve_request`` / ``bar_request``：用户点「绘制」时，把表单的值转成设置，交给 ``Session.plot``；
-- ``curve_values`` / ``bar_values``：重开设置窗口时，把设置转回表单的值，交给表单的 ``set_values`` 回填。
+- ``curve_values`` / ``bar_values``：重开设置窗口时，把设置转回表单的值，交给表单的 ``set_values`` 回填；
+- ``initial_curve_values`` / ``initial_bar_values``：首次打开、没有设置可以回填时，按库的默认值和数据集的通道给出完整的值。
 
 嵌套样式（坐标轴、线、边框、图例、刻度、柱样式）的键与库样式类的字段同名，用一对通用函数按字段名转换
-（``_style`` / ``_style_values``），只有几处特例手写。字段名是否一致由 ``tests/test_gui_forms.py`` 的防漂移测试保证。
+（``_style`` / ``_style_values``），只有几处特例手写。字段名是否一致由 ``tests/gui/test_gui_forms.py`` 的防漂移测试保证。
 
 规范形式（``…_values`` 产出的样子）：
 
 - 嵌套样式里为 None 的字段省略；颜色、线型、范围等 tuple 写成 list；
-- 颜色条总是四个键，范围为 None 时写成 ``[None, None]``；
-- 反过来转成设置时，省略和 None 同样处理，list 转回 tuple，两端都空的范围视为没填。
+- 颜色条总是四个键，范围为 None 时写成 ``[None, None]``；顶层可省的 ``accumulate`` 也总是写出；
+- 反过来转成设置时，省略和 None 同样处理，list 转回 tuple，两端都空的范围视为没填；省略 ``accumulate`` 按关闭处理。
 
 所以「规范化的设置 → 表单值 → 设置」完全相等。表单表达不了的设置（如线的单独颜色、回调型汇总）转回表单值时报错，
 不悄悄丢掉。
@@ -24,13 +25,13 @@ ValueError
     转回表单值时：设置里有表单表达不了的内容。
 """
 
-from collections.abc import Mapping
-from dataclasses import fields
+from collections.abc import Mapping, Sequence
+from dataclasses import fields, replace
 from types import UnionType
 from typing import Any, Literal, TypeAliasType, Union, cast, get_args, get_origin, get_type_hints
 
-from plotlib.plot_spec import (AxisStyle, BarStyle, ColorbarStyle, FrameStyle, Layer, LegendStyle, LineStyle,
-                               ScatterMap, TickStyle)
+from plotlib.plot_spec import (AxisStyle, BarStyle, ColorbarStyle, CurveKind, FrameStyle, Layer, LegendStyle,
+                               LineStyle, ScatterMap, TickStyle)
 
 from .requests import BarRequest, CurveRequest, PlotAppearanceSettings
 from .view_types import (AppearanceValues, AxisValues, BarFormValues, BarSeriesStyleEntry, BarStyleValues,
@@ -52,6 +53,7 @@ def curve_request(values: CurveFormValues) -> CurveRequest:
         'legend_title': values['legend_title'],
         'by': values['by'],
         'merge_groups': values['merge_groups'],
+        'accumulate': values.get('accumulate', False),      # 可省：旧表单值没有这个键，按关闭处理
         'layers': tuple(_layer(layer) for layer in values['layers']),
         'colorbar': _colorbar(values['colorbar']),
         'plot_appearance': _appearance(values['plot_appearance']),
@@ -69,6 +71,7 @@ def curve_values(request: CurveRequest) -> CurveFormValues:
         'legend_title': request.legend_title,
         'by': request.by,
         'merge_groups': request.merge_groups,
+        'accumulate': request.accumulate,
         'layers': [_layer_values(layer) for layer in request.layers],
         'colorbar': _colorbar_values(request.colorbar),
         'plot_appearance': _appearance_values(request.plot_appearance),
@@ -163,6 +166,43 @@ def _bar_styles(entries: list[BarSeriesStyleEntry]) -> tuple[tuple[int, BarStyle
     if all(isinstance(key, str) for key in keys):
         return cast(tuple[tuple[str, BarStyle], ...], pairs)
     raise ValueError(f"柱样式的系列键要么全是整数（样品、通道），要么全是字符串（分组），不能混用：{keys}")
+
+
+# ============================================================================
+# 首次打开的初值
+# ============================================================================
+
+def initial_curve_values(dataset_id: int | None, channels: Sequence[int], kind: CurveKind) -> CurveFormValues:
+    """
+    首次打开曲线图表单（没有上次的设置可以回填）时的值。
+
+    全部字段取 `CurveRequest` 的默认值，也就是库的默认值；只按数据集换掉首个图层的通道，画法跟着入口（*kind*）。
+    库的默认通道不在 *channels* 里时取第一个存在的通道；Y 尽量和 X 不同，只有一个通道时两者相同。
+    *channels* 为空（没有选中数据集）时用库的默认通道。
+    """
+    default = CurveRequest(dataset_id=0).layers[0]
+    x = _available(default.x, channels)
+    y = _available(default.y, [channel for channel in channels if channel != x] or channels)
+    values = curve_values(CurveRequest(dataset_id=0, layers=(Layer(x, y, kind=kind),)))
+    values['dataset'] = dataset_id      # 设置必须写明数据集编号，先用占位的 0 建，转成表单值后再换成真实的（可能是 None）
+    return values
+
+
+def initial_bar_values(dataset_id: int | None, channels: Sequence[int]) -> BarFormValues:
+    """
+    首次打开柱状图表单时的值。
+
+    全部字段取 `BarRequest` 的默认值；库的默认通道不在 *channels* 里时取第一个存在的通道，*channels* 为空时照用。
+    """
+    default = BarRequest(dataset_id=0)
+    values = bar_values(replace(default, channels=tuple(_available(channel, channels) for channel in default.channels)))
+    values['dataset'] = dataset_id
+    return values
+
+
+def _available(preferred: int | None, channels: Sequence[int]) -> int | None:
+    """*preferred* 在 *channels* 里（或 *channels* 为空）时照用，否则取 *channels* 的第一个。"""
+    return preferred if not channels or preferred in channels else channels[0]
 
 
 # ============================================================================

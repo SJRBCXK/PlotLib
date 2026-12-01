@@ -11,6 +11,29 @@ import numpy as np
 _META_FIELDS = ('names', 'units', 'sample_idx', 'channel_idx', 'local_idx', 'father_idx', 'initial_idx')
 
 
+def _is_index(value) -> bool:
+    """
+    *value* 能不能当编号（样品号、列位置）：Python 整数和 NumPy 整数算，``bool``、``np.bool_`` 不算。
+
+    bool 是 int 的子类，``True`` 会被当成 1；各编号入口（`Column`、`Group`、`DataProcessLayer`、`DataTransformer`）共用这条规则。
+    """
+    return isinstance(value, (int, np.integer)) and not isinstance(value, (bool, np.bool_))
+
+
+def _require_str(field: str, value) -> str:
+    """`Column` 的名字、单位只收字符串。"""
+    if not isinstance(value, str):
+        raise TypeError(f"列的 {field} 只收字符串，实际是 {value!r}（{type(value).__name__}）")
+    return value
+
+
+def _require_sample_idx(value) -> int:
+    """`Column` 的样品号只收整数（规则见 `_is_index`），NumPy 整数转成 ``int``。"""
+    if not _is_index(value):
+        raise TypeError(f"列的 sample_idx 只收整数，实际是 {value!r}（{type(value).__name__}）")
+    return int(value)
+
+
 class Column:
     """
     `DataSet` 中单列数据和元数据的可写视图。
@@ -49,50 +72,51 @@ class Column:
 
     @property
     def name(self) -> str:
-        """列名，一般是样品名（可写）。"""
+        """列名，一般是样品名（可写，只收字符串，否则报 `TypeError`）。"""
         return self._dataset.names[self._idx]
 
     @name.setter
     def name(self, value: str):
-        self._dataset.names[self._idx] = value
+        self._dataset.names[self._idx] = _require_str('name', value)
 
     @property
     def unit(self) -> str:
         """
         该列的单位，用作绘图时的轴标题。
 
-        赋值后校验同一通道在各样品中的单位。校验失败时恢复原值。
+        只收字符串，否则报 `TypeError`。赋值后校验同一通道在各样品中的单位。校验失败时恢复原值。
         若要统一修改一个通道的单位，可批量更新 ``dataset.units``，再调用 `DataSet.update_attributes`。
         """
         return self._dataset.units[self._idx]
 
     @unit.setter
     def unit(self, value: str):
-        self._set_checked('units', value)
+        self._set_checked('units', _require_str('unit', value))
 
     @property
     def sample_idx(self) -> int:
         """
         该列所属的样品号。
 
+        只收整数（含 NumPy 整数，存成 ``int``），``bool``、``None``、小数、字符串报 `TypeError`。
         赋值后重新计算样品数、通道号和列位置索引。校验失败时恢复原值。
         """
         return self._dataset.sample_idx[self._idx]
 
     @sample_idx.setter
-    def sample_idx(self, value: int):
-        self._set_checked('sample_idx', value)
+    def sample_idx(self, value: int | np.integer):
+        self._set_checked('sample_idx', _require_sample_idx(value))
 
     def _set_checked(self, field: str, value) -> None:
         """
-        更新单列元数据并校验数据集。失败时恢复原值、派生属性和数据集状态。
+        更新单列元数据并校验数据集。校验抛出任何异常都恢复原值、派生属性和数据集状态，再把异常原样抛出。
         """
         values = getattr(self._dataset, field)
         old, status = values[self._idx], self._dataset.status
         values[self._idx] = value
         try:
             self._dataset.update_attributes()
-        except RuntimeError:
+        except Exception:
             values[self._idx] = old
             self._dataset.update_attributes()
             self._dataset.status = status
@@ -550,7 +574,7 @@ class DataSet():
         Parameters
         ----------
         columns : list of Column
-            要添加的列，可来自其他数据集。添加时复制列数据。
+            要添加的列，可来自其他数据集。添加时复制列数据；行数不同时和 `expandata` 一样，在较短的列末尾补 NaN。
         extended : bool, default: True
             True：把这些列拼接到本数据集右边并返回 ``self``；False：返回只含这些列的新数据集，本数据集不变。
 
@@ -559,9 +583,24 @@ class DataSet():
         DataSet
             拼接后的 ``self`` 或新数据集。每列的 ``father_idx`` 记录列在其所在数据集中的位置，
             ``initial_idx`` 沿用该列的原始来源位置。
+
+        Raises
+        ------
+        RuntimeError
+            列所在的数据集或拼接结果违反数据集约定（如同一通道单位不同）。
         """
+        # 先校验各列所在的数据集（同一个只校验一次），读到的是当前、合法的数据
+        for source in {id(col._dataset): col._dataset for col in columns}.values():
+            source.ensure_updated()
         local_dataset = DataSet()
-        local_dataset.data = np.column_stack([col.data for col in columns]) if columns else np.empty((self.data.shape[0], 0))
+        if columns:
+            rows = max(len(col.data) for col in columns)
+            # 只给短的列补 NaN：行数一样时不拼接，整数列不会因此变成浮点
+            local_dataset.data = np.column_stack([
+                col.data if len(col.data) == rows else np.concatenate([col.data, np.full(rows - len(col.data), np.nan)])
+                for col in columns])
+        else:
+            local_dataset.data = np.empty((self.data.shape[0], 0))
         local_dataset.names = [col.name for col in columns]
         local_dataset.units = [col.unit for col in columns]
         local_dataset.sample_idx = [col.sample_idx for col in columns]

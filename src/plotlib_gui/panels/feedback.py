@@ -4,7 +4,6 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
-    QHBoxLayout,
     QPlainTextEdit,
     QPushButton,
     QStatusBar,
@@ -13,7 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from plotlib_gui.i18n import ui_text
-from plotlib_gui.theme.qt_theme import ElidedLabel, make_label, plain_tooltip
+from plotlib_gui.theme.qt_theme import ElidedLabel, make_dialog_footer, make_label, plain_tooltip
 
 
 # Status bar
@@ -37,6 +36,7 @@ class StatusStrip(QStatusBar):
         self._error_text = ""
         self._details = QPushButton(ui_text("status.details"))
         self._details.setObjectName("errorDetailsButton")
+        self._details.setProperty("variant", "neutral")
         self._details.clicked.connect(self._show_details)
         self.addWidget(self._details)
 
@@ -53,10 +53,16 @@ class StatusStrip(QStatusBar):
         self.show_message(ui_text("status.ready"))
         self.set_summary(ui_text("status.no_dataset"))
 
-    def show_message(self, text: str, level: str = "info"):
+    def show_message(self, text: str, level: str = "info", details: str = ""):
         key = {"info": None, "success": "status.success", "error": "status.error"}[level]
+        if self._message.property("level") != level:
+            self._message.setProperty("level", level)
+            style = self._message.style()
+            style.unpolish(self._message)
+            style.polish(self._message)
+            self._message.update()
         self._message.set_full_text(ui_text(key, message=text) if text and key else text)
-        self._error_text = text if level == "error" else ""
+        self._error_text = (details or text) if level == "error" else ""
         self._details.setVisible(bool(self._error_text))
 
     def _show_details(self):
@@ -90,13 +96,13 @@ class ErrorDialog(QDialog):
         self._text.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
 
         self._copy = QPushButton(ui_text("error.copy"))
+        self._copy.setProperty("variant", "neutral")
         self._copy.clicked.connect(self._copy_text)
         self._copy.setEnabled(False)
         close = QPushButton(ui_text("common.close"))
         close.setProperty("variant", "primary")
         close.clicked.connect(self.reject)
-        buttons = QHBoxLayout()
-        buttons.setSpacing(8)
+        footer, buttons = make_dialog_footer()
         buttons.addStretch()
         buttons.addWidget(self._copy)
         buttons.addWidget(close)
@@ -106,7 +112,7 @@ class ErrorDialog(QDialog):
         layout.setSpacing(16)
         layout.addWidget(make_label(ui_text("error.title"), "heading"))
         layout.addWidget(self._text, 1)
-        layout.addLayout(buttons)
+        layout.addWidget(footer)
 
     def set_text(self, text: str):
         self._full_text = text

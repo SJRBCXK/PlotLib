@@ -435,6 +435,31 @@ def test_neglog_ticks_render_numbers(eis_dataset, draw, axis):
     assert texts and all(re.fullmatch(NEGATIVE_NUMBER, t) for t in texts), texts
 
 
+def test_neglog_log_axis_has_no_lone_minus():
+    """
+    对数轴上的负对数（审阅 II 的 K1）：内层格式器给空标签时，包装后仍是空的，不出现孤立的 '-'；有数值的标签只带一个负号。
+    次刻度用 Matplotlib 默认的 LogFormatterSciNotation：跨 8 个数量级时它把多数次刻度写成空字符串。
+    """
+    from matplotlib.ticker import LogFormatterSciNotation
+
+    from plotlib.dataset import DataSet
+
+    data = np.column_stack([np.arange(9.0), -np.logspace(-2, 6, 9)])
+    dataset = DataSet().form_array(data, ['S', 'S'], ['t(s)', 'V(V)'], 0, repeat_times=2)
+
+    def log_y(ax, _fig):
+        ax.set_yscale('log')
+        ax.yaxis.set_minor_formatter(LogFormatterSciNotation())
+
+    drawn = next(iter(DataPlotter(dataset).plot(Layer(0, 1, neglog_y=True),
+                                                formatters=AxesFormatter(axes=log_y)).figures.values()))
+    drawn.fig.canvas.draw()
+    texts = [label.get_text() for label in drawn.axes['left'].get_yticklabels(which='both')]
+    assert '' in texts and '-' not in texts, texts          # 确实有空标签，并且没被补成孤立的负号
+    numbers = [text for text in texts if text]
+    assert numbers and all(text.startswith('-') and not text.startswith('--') for text in numbers), numbers
+
+
 # ══════════════════════════════════════════════
 # matplotlib 后端（6.6）：DataPlotter 只管「生成计划 → 交给后端 → 存结果」，画图全在后端
 # ══════════════════════════════════════════════

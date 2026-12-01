@@ -142,14 +142,20 @@ def test_scatter_map_backends():
         warnings.simplefilter('error')
         np.testing.assert_allclose(mpl_faces(points), viridis([0, 0.5, 1]))
 
+    # 悬停的标签放在 trace 的 meta 里，模板只写 %{meta[0]}（审阅 II 的 K10）：单位里的模板标记不会被 Plotly 当成模板替换掉
     # 颜色条标题写 '' 时，悬停仍用颜色通道的列标题标明数值（复审：曾显示无标签的「: 数值」）
     trace = plotter('plotly').plot(BOTH, colorbar=ColorbarStyle(title='')).figures['main'].fig.data[0]
-    assert 'T(K): %{customdata' in trace.hovertemplate
+    assert '<br>%{meta[0]}: %{customdata' in trace.hovertemplate and list(trace.meta) == ['T(K)']
+    marked = map_data()
+    marked.units = ['x(mm)', 'y(mm)', 'E(%)', 'T %{y} K'] * 2
+    trace = plotter('plotly', marked).plot(BOTH).figures['main'].fig.data[0]
+    assert 'T %{y} K' not in trace.hovertemplate and list(trace.meta) == ['T %{y} K']
     # 列标题和颜色条标题都是空的：只显示数值，不留一个孤零零的冒号
     untitled = map_data()
     untitled.units = ['x(mm)', 'y(mm)', 'E(%)', ''] * 2
     trace = plotter('plotly', untitled).plot(BOTH, colorbar=ColorbarStyle(title='')).figures['main'].fig.data[0]
     assert '<br>%{customdata' in trace.hovertemplate and ': %{customdata' not in trace.hovertemplate
+    assert trace.meta is None
 
 
 def test_scatter_map_colorbar_placement():

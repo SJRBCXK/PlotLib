@@ -13,10 +13,10 @@ import pytest
 
 pytest.importorskip("plotly")
 
-from plotlib.formatters import (combine_formatters, make_axes_formatter, make_legend_formatter,
-                                make_lines_formatter)
+from plotlib.formatters import (combine_formatters, make_axes_formatter, make_bar_formatter, make_legend_formatter,
+                                make_lines_formatter, make_scatter_formatter)
 from plotlib.group import Group
-from plotlib.plot_spec import AxesFormatter, AxisStyle, Layer, LegendStyle, LineStyle
+from plotlib.plot_spec import AxesFormatter, AxisStyle, BarStyle, Layer, LegendStyle, LineStyle, ScatterStyle
 from plotlib.plotter import DataPlotter
 
 from conftest import EIS_UNITS
@@ -154,25 +154,46 @@ def test_right_formatters_only_touch_right_axis(eis_dataset, backend):
 def test_formatters_checked_before_drawing(eis_dataset, backend):
     """
     渲染前校验回调配置：轴名写错、给不存在的右轴配回调、给右轴配图例回调（一张图只有一个图例，归左轴），
-    都明确报错，而且任何回调都还没执行、没有留下图窗。
-    回归：轴名写错或单轴图配了右侧时曾静默忽略；右侧图例曾在左侧回调执行之后才报错。
+    库的工厂函数为另一个后端造的回调（含和自定义函数合并过的，审阅 II 的 M1），都明确报错，
+    而且任何回调都还没执行、没有留下图窗。用户自己写的原生回调不查后端。
+    回归：轴名写错或单轴图配了右侧时曾静默忽略；右侧图例曾在左侧回调执行之后才报错；后端不一致曾在渲染中途才崩。
     """
     import matplotlib.pyplot as plt
 
     calls = []
     left = AxesFormatter(axes=lambda *_args: calls.append('left axes'))
     single, dual = [Layer(0, 1)], [Layer(0, 1), Layer(FREQ, ZS_IM, side='right')]
+    other = 'plotly' if backend == 'matplotlib' else 'matplotlib'
     cases = [
         (single, {'left': left, 'rigth': AxesFormatter()}, "'left'、'right'"),
         (single, {'left': left, 'right': AxesFormatter(axes=lambda *_args: None)}, '右侧图层'),
         (dual, {'left': left, 'right': AxesFormatter(legend=make_legend_formatter(LegendStyle(font_size=8),
                                                                                   backend=backend))}, '左侧'),
     ]
+    mismatched = [   # 另一个后端的工厂造的回调
+        AxesFormatter(axes=make_axes_formatter(x=AxisStyle(scale='log'), backend=other)),
+        AxesFormatter(lines=make_lines_formatter(LineStyle(width=2), backend=other)),
+        AxesFormatter(scatter=make_scatter_formatter(ScatterStyle(size=3), backend=other)),
+        AxesFormatter(legend=make_legend_formatter(LegendStyle(font_size=8), backend=other)),
+        AxesFormatter(axes=combine_formatters(make_axes_formatter(x=AxisStyle(scale='log'), backend=other),
+                                              lambda *_args: calls.append('custom'))),
+    ]
+    cases += [(single, {'left': fm}, f"'{other}'.*'{backend}'.*后端不一致") for fm in mismatched]
     before = plt.get_fignums()
     for layers, formatters, message in cases:
         with pytest.raises(ValueError, match=message):
             DataPlotter(eis_dataset, backend=backend).plot(layers, by='sample', formatters=formatters)
+    bars = AxesFormatter(bars=make_bar_formatter(BarStyle(color='red'), backend=other))
+    with pytest.raises(ValueError, match='后端不一致'):
+        DataPlotter(eis_dataset, backend=backend).plot_bars([1], reduce='mean', formatters=bars)
     assert calls == [] and plt.get_fignums() == before
+
+    # 同一后端的工厂回调、和自定义函数合并后，照常画出来
+    fm = AxesFormatter(axes=combine_formatters(make_axes_formatter(x=AxisStyle(scale='log'), backend=backend),
+                                               lambda *_args: calls.append('custom')))
+    DataPlotter(eis_dataset, backend=backend).plot(single, formatters=fm)
+    assert calls == ['custom']
+    plt.close('all')
 
 
 @BACKENDS

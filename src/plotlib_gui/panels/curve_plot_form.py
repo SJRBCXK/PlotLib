@@ -1,6 +1,7 @@
 """Curve plot settings, layer editing and colorbar controls."""
 
 from collections.abc import Sequence
+from inspect import signature
 from typing import cast
 
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
@@ -20,11 +21,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from plotlib.plot_spec import CurveKind, Layer, ScatterMap
+from plotlib.plotter import DataPlotter
 from plotlib.style import COLORMAPS, COLOR_SCALES
 from plotlib_gui.i18n import ui_choices, ui_count, ui_text
-from plotlib_gui.panels.form_fields import ChoiceField, NumberField
+from plotlib_gui.panels.form_fields import ChoiceField, NumberField, blocked_signals
 from plotlib_gui.panels.plot_style_dialog import PlotStyleButton
-from plotlib_gui.theme.qt_theme import make_label, plain_tooltip
+from plotlib_gui.theme.qt_theme import make_dialog_footer, make_label, make_panel, plain_tooltip
 from plotlib_gui.view_types import (
     ChannelItem,
     ColorbarValues,
@@ -41,13 +44,17 @@ from plotlib_gui.view_types import (
 
 _KINDS = (("layer.line", "line"), ("layer.scatter", "scatter"))
 _SIDES = (("layer.left", "left"), ("layer.right", "right"))
-_SIZE_DEFAULTS = (4, 16)
+_SIZE_DEFAULTS = ScatterMap().size_range
+_PLOTTER_PARAMETERS = signature(DataPlotter).parameters
+_DEFAULT_X = int(_PLOTTER_PARAMETERS["channel_x"].default)
+_DEFAULT_Y = int(_PLOTTER_PARAMETERS["channel_y"].default)
 
 
 def default_layer(kind: str) -> LayerValues:
+    layer = Layer(kind=cast(CurveKind, kind))
     return {
-        "x": None, "y": None, "kind": kind, "side": "left",
-        "neglog_x": False, "neglog_y": False, "mapping": None,
+        "x": layer.x, "y": layer.y, "kind": layer.kind, "side": layer.side,
+        "neglog_x": layer.neglog_x, "neglog_y": layer.neglog_y, "mapping": None,
     }
 
 
@@ -85,8 +92,14 @@ class _LayerEditor(QWidget):
 
         self._color = ChoiceField()
         self._size = ChoiceField()
-        self._small = NumberField("4")
-        self._large = NumberField("16")
+        self._channel_fields = (
+            (self._x, ui_text("common.default"), _DEFAULT_X),
+            (self._y, ui_text("common.default"), _DEFAULT_Y),
+            (self._color, ui_text("layer.no_mapping"), None),
+            (self._size, ui_text("layer.no_mapping"), None),
+        )
+        self._small = NumberField(format(_SIZE_DEFAULTS[0], "g"))
+        self._large = NumberField(format(_SIZE_DEFAULTS[1], "g"))
         self._small.setAccessibleName(ui_text("layer.size_min"))
         self._large.setAccessibleName(ui_text("layer.size_max"))
         size_range = QHBoxLayout()
@@ -108,25 +121,23 @@ class _LayerEditor(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
         layout.addLayout(coordinates)
-        layout.addWidget(make_label(ui_text("layer.scatter_map"), "formHeading"))
+        self._mapping_heading = make_label(ui_text("layer.scatter_map"), "formHeading")
+        layout.addWidget(self._mapping_heading)
         layout.addWidget(self._mapping)
         layout.addStretch()
 
-        mapping = values.get("mapping")
-        self._kind.set_value(values.get("kind", "line"))
-        self._side.set_value(values.get("side", "left"))
-        self._neg_x.setChecked(values.get("neglog_x", False))
-        self._neg_y.setChecked(values.get("neglog_y", False))
-        smallest, largest = mapping.get("size_range", _SIZE_DEFAULTS) if mapping else _SIZE_DEFAULTS
+        mapping = values["mapping"]
+        self._kind.set_value(values["kind"])
+        self._side.set_value(values["side"])
+        self._neg_x.setChecked(values["neglog_x"])
+        self._neg_y.setChecked(values["neglog_y"])
+        smallest, largest = mapping["size_range"] if mapping else _SIZE_DEFAULTS
         self._small.set_number(smallest)
         self._large.set_number(largest)
-        for combo, value, default in (
-            (self._x, values.get("x"), ui_text("common.default")),
-            (self._y, values.get("y"), ui_text("common.default")),
-            (self._color, mapping.get("color") if mapping else None, ui_text("layer.no_mapping")),
-            (self._size, mapping.get("size") if mapping else None, ui_text("layer.no_mapping")),
-        ):
-            self._set_channel_options(combo, value, default)
+        selected = (values["x"], values["y"], mapping["color"] if mapping else None,
+                    mapping["size"] if mapping else None)
+        for (combo, default, implicit), value in zip(self._channel_fields, selected):
+            self._set_channel_options(combo, value, default, implicit)
             combo.currentIndexChanged.connect(self._on_change)
         self._kind.currentIndexChanged.connect(self._on_change)
         self._side.currentIndexChanged.connect(self._on_change)
@@ -138,10 +149,8 @@ class _LayerEditor(QWidget):
 
     def set_channels(self, channels: Sequence[ChannelItem]):
         self._channels = channels
-        for combo, default in (
-            (self._x, ui_text("common.default")), (self._y, ui_text("common.default")), (self._color, ui_text("layer.no_mapping")), (self._size, ui_text("layer.no_mapping")),
-        ):
-            self._set_channel_options(combo, combo.currentData(), default)
+        for combo, default, implicit in self._channel_fields:
+            self._set_channel_options(combo, combo.currentData(), default, implicit)
 
     def values(self) -> LayerValues:
         kind = self._kind.currentData()
@@ -176,20 +185,29 @@ class _LayerEditor(QWidget):
             return True
         return self._small.input_complete() and self._large.input_complete()
 
-    def _set_channel_options(self, combo: ChoiceField, value: int | None, default: str):
-        choices: list[tuple[str, object]] = [(default, None)]
+    def channels_available(self) -> bool:
+        controls = (self._x, self._y, self._color, self._size) if self._kind.currentData() == "scatter" else (self._x, self._y)
+        return all(combo.has_enabled_selection() for combo in controls)
+
+    def _set_channel_options(self, combo: ChoiceField, value: int | None, default: str, implicit: int | None):
+        default_available = implicit is None or any(channel["id"] == implicit for channel in self._channels)
+        choices: list[tuple[str, object]] = [(default, None)] if default_available else []
         choices.extend(
             (f"{channel['id']}  {channel['unit']}" if channel["unit"] else str(channel["id"]), channel["id"])
             for channel in self._channels
         )
         missing = ui_text("common.channel_missing", channel=value) if value is not None else None
+        if value is None and not default_available:
+            missing = ui_text("common.default_channel_missing", channel=implicit)
         combo.set_choices(choices, value, missing)
         if combo.currentText() == missing:
-            combo.setItemData(combo.currentIndex(), ui_text("common.channel_missing_hint", channel=value), Qt.ItemDataRole.ToolTipRole)
+            channel = implicit if value is None else value
+            combo.setItemData(combo.currentIndex(), ui_text("common.channel_missing_hint", channel=channel), Qt.ItemDataRole.ToolTipRole)
         combo.setToolTip(plain_tooltip(combo.currentData(Qt.ItemDataRole.ToolTipRole) or combo.currentText()))
 
     def _sync_enabled(self):
         scatter = self._kind.currentData() == "scatter"
+        self._mapping_heading.setEnabled(scatter)
         self._mapping.setEnabled(scatter)
         use_size = scatter and self._size.currentData() is not None
         self._small.setEnabled(use_size)
@@ -214,7 +232,7 @@ class LayerList(QWidget):
         self._rows = QListWidget()
         self._rows.setObjectName("layerOrder")
         self._rows.setAccessibleName(ui_text("layer.order"))
-        self._rows.setFixedHeight(86)
+        self._rows.setFixedHeight(89)
         self._rows.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._rows.currentRowChanged.connect(self._select_layer)
 
@@ -235,6 +253,7 @@ class LayerList(QWidget):
         actions.setSpacing(8)
         for button in (add, self._remove, self._up, self._down):
             button.setProperty("density", "compact")
+            button.setProperty("variant", "neutral")
             actions.addWidget(button)
         actions.addStretch()
 
@@ -273,6 +292,9 @@ class LayerList(QWidget):
 
     def input_complete(self) -> bool:
         return all(editor.input_complete() for editor in self._editors)
+
+    def channels_available(self) -> bool:
+        return all(editor.channels_available() for editor in self._editors)
 
     def _append_editor(self, value: LayerValues):
         editor = _LayerEditor(self._channels, value)
@@ -381,7 +403,7 @@ class _ColorbarFields(QWidget):
         }
 
     def set_values(self, values: ColorbarValues):
-        with QSignalBlocker(self):
+        with blocked_signals(self._cmap, self._scale, self._lower, self._upper, self._title_mode, self._title):
             self._cmap.set_value(values.get("cmap"))
             self._scale.set_value(values.get("scale"))
             lower, upper = values.get("limits") or (None, None)
@@ -414,23 +436,28 @@ class CurvePlotForm(QDialog):
         self.setObjectName("curvePlotForm")
         self.setProperty("role", "formDialog")
         self.setMinimumWidth(800)
-        self.resize(860, 662)
-        self._initial_kind = default_kind
+        self.resize(860, 690)
         self._datasets: list[DatasetOption] = []
         self._group_count = 0
 
         self._dataset = ChoiceField([(ui_text("common.select_dataset"), None)])
         self._backend = ChoiceField(_BACKENDS)
+        self._accumulate = QCheckBox(ui_text("curve.accumulate"))
+        self._accumulate.setToolTip(ui_text("curve.accumulate_hint"))
         dataset_form = QFormLayout()
         dataset_form.setHorizontalSpacing(12)
         dataset_form.addRow(ui_text("common.dataset"), self._dataset)
+        backend_controls = QHBoxLayout()
+        backend_controls.setSpacing(12)
+        backend_controls.addWidget(self._backend, 1)
+        backend_controls.addWidget(self._accumulate)
         backend_form = QFormLayout()
         backend_form.setHorizontalSpacing(12)
-        backend_form.addRow(ui_text("common.plot_backend"), self._backend)
+        backend_form.addRow(ui_text("common.plot_backend"), backend_controls)
         top = QHBoxLayout()
         top.setSpacing(24)
-        top.addLayout(dataset_form, 3)
-        top.addLayout(backend_form, 2)
+        top.addLayout(dataset_form, 1)
+        top.addLayout(backend_form, 1)
 
         self.layers = LayerList(default_kind)
         self._by = ChoiceField(ui_choices(_BY))
@@ -470,8 +497,11 @@ class CurvePlotForm(QDialog):
         body_widget.setObjectName("curveOptionsBody")
         body = QHBoxLayout(body_widget)
         body.setContentsMargins(0, 0, 0, 0)
-        body.setSpacing(24)
+        body.setSpacing(12)
+        column_divider = make_panel("curveColumnDivider")
+        column_divider.setFixedWidth(1)
         body.addWidget(self.layers, 3)
+        body.addWidget(column_divider)
         body.addLayout(settings, 2)
         scroll = QScrollArea()
         scroll.setObjectName("curveOptions")
@@ -486,9 +516,9 @@ class CurvePlotForm(QDialog):
         self._plot.setDefault(True)
         self._plot.clicked.connect(self._submit)
         close = QPushButton(ui_text("common.close"))
+        close.setProperty("variant", "neutral")
         close.clicked.connect(self.reject)
-        buttons = QHBoxLayout()
-        buttons.setSpacing(8)
+        footer, buttons = make_dialog_footer()
         buttons.addWidget(self.plot_style)
         buttons.addWidget(self._input_status)
         buttons.addStretch()
@@ -500,11 +530,15 @@ class CurvePlotForm(QDialog):
         layout.setSpacing(16)
         layout.addWidget(make_label(ui_text("curve.title"), "heading"))
         layout.addLayout(top)
+        header_divider = make_panel("curveHeaderDivider")
+        header_divider.setFixedHeight(1)
+        layout.addWidget(header_divider)
         layout.addWidget(scroll, 1)
-        layout.addLayout(buttons)
+        layout.addWidget(footer)
 
         self._dataset.currentIndexChanged.connect(self._on_dataset_changed)
         self._backend.currentIndexChanged.connect(self._on_change)
+        self._accumulate.toggled.connect(self._on_change)
         self._by.currentIndexChanged.connect(self._on_change)
         self._merge_groups.toggled.connect(self._on_change)
         self._legend_mode.currentIndexChanged.connect(self._on_change)
@@ -525,6 +559,7 @@ class CurvePlotForm(QDialog):
 
     def set_channels(self, channels: Sequence[ChannelItem]):
         self.layers.set_channels(channels)
+        self._refresh_controls()
 
     def set_groups(self, groups: Sequence[GroupItem]):
         self._group_count = len(groups)
@@ -541,22 +576,23 @@ class CurvePlotForm(QDialog):
             "legend_title": self._legend_title.text() if mode == _CUSTOM else mode,
             "layers": self.layers.values(), "colorbar": self._colorbar.values(),
             "backend": self._backend.currentData(),
+            "accumulate": self._accumulate.isChecked(),
             **style,
         }
 
     def set_values(self, values: CurveFormValues):
-        with QSignalBlocker(self):
-            self._select_dataset(values.get("dataset"))
-            self._by.set_value(values.get("by", "all"))
-            self._merge_groups.setChecked(values.get("merge_groups", False))
-            legend_title = values.get("legend_title", "auto")
+        with blocked_signals(self._by, self._merge_groups, self._legend_mode, self._legend_title,
+                             self._backend, self._accumulate):
+            self._select_dataset(values["dataset"])
+            self._by.set_value(values["by"])
+            self._merge_groups.setChecked(values["merge_groups"])
+            legend_title = values["legend_title"]
             self._legend_mode.set_value(legend_title if legend_title in ("auto", None) else _CUSTOM)
             self._legend_title.setText(legend_title if legend_title not in ("auto", None) else "")
-            self._backend.set_value(values.get("backend", "matplotlib"))
-            self.layers.set_values(values.get("layers", [default_layer(self._initial_kind)]))
-            self._colorbar.set_values(values.get("colorbar") or {
-                "cmap": None, "limits": [None, None], "scale": None, "title": None,
-            })
+            self._backend.set_value(values["backend"])
+            self._accumulate.setChecked(values.get("accumulate", False))
+            self.layers.set_values(values["layers"])
+            self._colorbar.set_values(values["colorbar"])
             self.plot_style.set_values(values)
         self._refresh_controls()
 
@@ -569,6 +605,7 @@ class CurvePlotForm(QDialog):
 
     def _on_dataset_changed(self):
         self._dataset.setToolTip(plain_tooltip(self._dataset.currentText()))
+        self.layers.set_channels(())
         self.dataset_changed.emit(self._dataset.currentData())
         self._on_change()
 
@@ -578,15 +615,19 @@ class CurvePlotForm(QDialog):
 
     def _refresh_controls(self):
         by = self._by.currentData()
+        backend = self._backend.currentData()
+        self._accumulate.setEnabled(backend == "plotly")
         self._merge_groups.setEnabled(by == "group")
         self._legend_title.setVisible(self._legend_mode.currentData() == _CUSTOM)
         layers = self.layers.values()
-        self.plot_style.set_context(
-            self._backend.currentData(), has_right_axis=any(layer["side"] == "right" for layer in layers),
-        )
+        self.plot_style.set_context(backend, has_right_axis=any(layer["side"] == "right" for layer in layers))
         layers_compatible = len(layers) <= 1 or by == "sample"
         groups_available = by != "group" or self._group_count > 0
-        if not layers_compatible:
+        dataset_available = self._dataset.currentData() is not None and self._dataset.has_enabled_selection()
+        channels_available = self.layers.channels_available()
+        if dataset_available and not channels_available:
+            self._group_status.setText(ui_text("common.channels_missing"))
+        elif not layers_compatible:
             self._group_status.setText(ui_text("curve.layers_unavailable"))
         elif by == "group":
             self._group_status.setText(ui_count("curve.groups_count", self._group_count) if self._group_count else ui_text("curve.no_groups"))
@@ -603,8 +644,8 @@ class CurvePlotForm(QDialog):
             and (not color_mapped or self._colorbar.input_complete())
         )
         self._input_status.setVisible(not ready)
-        dataset_available = self._dataset.currentData() is not None and self._dataset.has_enabled_selection()
-        self._plot.setEnabled(ready and bool(layers) and layers_compatible and groups_available and dataset_available)
+        self._plot.setEnabled(ready and bool(layers) and layers_compatible and groups_available and dataset_available
+                              and channels_available)
 
     def _submit(self):
         if self._plot.isEnabled():

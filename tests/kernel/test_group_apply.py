@@ -86,6 +86,10 @@ def test_custom_naming_with_extra_result_column(eis_dataset):
     assert result.names == ['a', 'b', 'c']
     assert result.units == ['u1', 'u2', 'u3']
 
+    # 不给 naming：默认命名没有第 3 列的单位可取，报错并提示提供 naming（审阅 II 的 K11：曾是 IndexError）
+    with pytest.raises(ValueError, match=r"'A'.*3 列.*2 列.*naming"):
+        Group(eis_dataset, {'A': {'num': [0, 1]}}).apply(diff_and_flag, select=ZS)
+
 
 def test_input_dataset_is_not_modified(eis_dataset):
     """apply 只产生新数据集，不改原始数据。"""

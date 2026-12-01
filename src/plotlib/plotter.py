@@ -13,8 +13,8 @@ from .dataset import DataSet
 from .group import Group
 from .layouts import NO_LEGEND_MESSAGE
 from .plan import BarErrors, plan_bars, plan_figures, resolve_groups
-from .plot_spec import (Appearance, AxesFormatter, BarDimension, BarMode, BarStyle, ColorbarStyle, DrawnFigure,
-                        FigureSpec,
+from .plot_spec import (_FORMATTER_BACKEND_ATTR, Appearance, AxesFormatter, BarDimension, BarMode, BarStyle,
+                        ColorbarStyle, DrawnFigure, FigureSpec,
                         FrameStyle, Layer, LegendStyle, LineStyle, Members, TickStyle)
 from .processor import Reduction
 
@@ -330,7 +330,9 @@ class DataPlotter:
             按轴的回调。一个 `~plotlib.plot_spec.AxesFormatter` 作用于左轴；
             可用 ``{'left': AxesFormatter(...), 'right': AxesFormatter(...)}`` 分别配置左右轴。
             回调签名见类说明。左右两侧共享 X 轴，任一侧的坐标轴回调都可调整该轴。
-            画图前检查：轴名只能是 ``'left'``、``'right'``，没有右侧图层时不能给 ``'right'``，图例回调只能放在左侧。
+            画图前检查：轴名只能是 ``'left'``、``'right'``，没有右侧图层时不能给 ``'right'``，图例回调只能放在左侧；
+            `plotlib.formatters` 的工厂造的回调（含 `~plotlib.formatters.combine_formatters` 合并后的），
+            其 ``backend`` 必须和这里的后端一致。自己写的原生回调不查后端。
         figure_formatter : callable, optional
             在各轴回调之后调用一次 ``figure_formatter(fig, axes)``。颜色映射图可通过 ``axes['colorbar']`` 访问颜色条。
         legend_title : str or None, default: 'auto'
@@ -399,7 +401,8 @@ class DataPlotter:
             formatters = {}
         elif isinstance(formatters, AxesFormatter):
             formatters = {'left': formatters}
-        _check_formatters(formatters, has_right=any(layer.side == 'right' for layer in layers))
+        _check_formatters(formatters, has_right=any(layer.side == 'right' for layer in layers),
+                          backend=self.backend.name)
         figsize = self.figsize or self._DEFAULT_FIGSIZE[by]
         return self._render(specs, figsize, formatters, figure_formatter)
 
@@ -463,7 +466,7 @@ class DataPlotter:
         Raises
         ------
         ValueError
-            维度、通道、柱宽、汇总、误差、样式或回调配置无效，或数据不符合汇总要求。
+            维度、通道、柱宽、汇总、误差、样式或回调配置无效（含工厂造的回调和所选后端不一致），或数据不符合汇总要求。
             具体规则见 `~plotlib.plan.plan_bars`。校验参数和汇总结果后才开始渲染。
 
         Notes
@@ -492,7 +495,7 @@ class DataPlotter:
             formatters = {}
         elif isinstance(formatters, AxesFormatter):
             formatters = {'left': formatters}
-        _check_formatters(formatters, has_right=False, bars=True)      # 先校验回调配置，再汇总数据。
+        _check_formatters(formatters, has_right=False, backend=self.backend.name, bars=True)   # 先校验回调，再汇总数据。
         spec = plan_bars(self.dataset, self.groups if 'group' in (x, series) else None,
                          self.channel_y if channels is None else channels, x=x, series=series, reduce=reduce,
                          errors=errors, mode=mode, width=width, styles=styles, plotrange=self.plotrange,
@@ -500,8 +503,13 @@ class DataPlotter:
         return self._render([spec], self.figsize or (10, 8), formatters, figure_formatter)
 
 
-def _check_formatters(formatters: dict[str, AxesFormatter], has_right: bool, bars: bool = False) -> None:
-    """在渲染前校验回调配置的轴名、轴是否存在、图例归属及画法。"""
+def _check_formatters(formatters: dict[str, AxesFormatter], has_right: bool, backend: str,
+                      bars: bool = False) -> None:
+    """
+    在渲染前校验回调配置的轴名、轴是否存在、图例归属、画法，以及工厂造的回调和所选后端是否一致。
+
+    `plotlib.formatters` 的工厂在回调上记了后端（`plot_spec._FORMATTER_BACKEND_ATTR`）；用户自己写的原生回调没有记，不查。
+    """
     if unknown := sorted(set(formatters) - {'left', 'right'}):
         raise ValueError(f"formatters 的轴名只能是 'left'、'right'，实际有 {unknown}")
     if 'right' in formatters and bars:
@@ -519,3 +527,9 @@ def _check_formatters(formatters: dict[str, AxesFormatter], has_right: bool, bar
             hint = "bars 回调只用于 plot_bars"
         if wrong:
             raise ValueError(f"formatters['{side}'] 写了 {', '.join(wrong)} 回调，这张图里没有对应的对象：{hint}")
+        for name in ('axes', 'lines', 'legend', 'scatter', 'bars'):
+            made_for = getattr(getattr(fm, name), _FORMATTER_BACKEND_ATTR, None)
+            if made_for is not None and made_for != backend:
+                raise ValueError(f"formatters['{side}'] 的 {name} 回调是为 {made_for!r} 后端造的"
+                                 f"（make_*_formatter(backend={made_for!r})），而 DataPlotter 的后端是 {backend!r}："
+                                 f"两边的后端不一致，请把工厂的 backend 改成 {backend!r}")

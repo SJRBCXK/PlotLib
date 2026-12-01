@@ -183,6 +183,7 @@ class CurveFormValues(CurvePlotStyleValues):
     legend_title: str | None  # "auto" 表示自动，None 表示无标题，其余为自定义文字。
     by: str
     merge_groups: bool
+    accumulate: NotRequired[bool]  # Plotly 滑块累积；省略时按关闭处理。
     layers: list[LayerValues]
     colorbar: ColorbarValues
 

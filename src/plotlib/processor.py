@@ -12,11 +12,25 @@ from collections.abc import Callable
 from typing import Any, Literal, TypedDict
 
 import numpy as np
-from .dataset import Column, ColumnList, DataSet
+from .dataset import Column, ColumnList, DataSet, _is_index
 
 
+def _index_list(indicies) -> list[int]:
+    """
+    `DataTransformer` 的 *indicies*（一个列位置，或列位置的 list / tuple / range / NumPy 数组）→ ``list[int]``。
 
+    bool 不算编号（规则见 `plotlib.dataset._is_index`）：``True`` 会被当成第 1 列，``[True, False]`` 会被 NumPy 当成布尔掩码。
 
+    Raises
+    ------
+    TypeError
+        不是整数或整数序列，或序列里有 bool。
+    """
+    if _is_index(indicies):
+        return [int(indicies)]
+    if isinstance(indicies, (list, tuple, range, np.ndarray)) and all(_is_index(i) for i in indicies):
+        return [int(i) for i in indicies]
+    raise TypeError(f"indicies 只收整数列位置或整数序列（不收 bool），实际是 {indicies!r}")
 
 
 class TransformMetadata(TypedDict, total=False):
@@ -105,6 +119,7 @@ class DataProcessLayer:
         ----------
         *args : str, int, list or tuple
             选择条件，写法见类说明。多个条件按顺序依次选出，结果也按这个顺序排列。
+            列位置和样品号写整数（NumPy 整数也行）；``True``、``False`` 不算编号。
         dataset_for_select : DataSet, optional
             待筛选的数据集。默认使用 ``self.dataset``；`by` 使用上一次的筛选结果。
         extended : bool, default: True
@@ -120,9 +135,9 @@ class DataProcessLayer:
         Raises
         ------
         ValueError
-            ``'samples'`` 后面不是整数列表，或其中有数据集里没有的样品号；找不到名字或单位。
+            ``'samples'`` 后面不是整数列表（含 bool 也算不是），或其中有数据集里没有的样品号；找不到名字或单位。
         TypeError
-            不支持的条件类型。
+            不支持的条件类型（包括把 ``True``、``False`` 当编号）。
         RuntimeError
             没有给任何条件，什么都没选出来；或选出的列违反数据集约定（如同一通道单位不同）。
 
@@ -159,8 +174,8 @@ class DataProcessLayer:
                 elif var == 'samples':
                     if len(select_rc) > i+1 and \
                     isinstance(select_rc[i+1], list) and\
-                    all(isinstance(x, int) for x in select_rc[i+1]):
-                        sample_idx_list = list(select_rc[i+1])
+                    all(_is_index(x) for x in select_rc[i+1]):
+                        sample_idx_list = [int(x) for x in select_rc[i+1]]
                         # 在筛选前校验所有请求的样品号。
                         missing = set(sample_idx_list).difference(dataset_for_select.sample_idx)
                         if missing:
@@ -195,14 +210,14 @@ class DataProcessLayer:
                     # 无效条件必须中止当前选择，以免重复追加前一条件的结果。
                     raise ValueError(f"找不到名称或单位：'{var}'")
 
-            elif isinstance(var, int):
-                Selected_data = self.getdata(varlist_idx=[var],
+            elif _is_index(var):        # bool 不算编号（True 会被当成第 1 列），落到最后报类型错误
+                Selected_data = self.getdata(varlist_idx=[int(var)],
                 father_dataset = dataset_for_select,
                 ) #type: ignore
-            
 
-            elif isinstance(var, (tuple, list)) and all(isinstance(x, int) for x in var):
-                Selected_data = self.getdata(varlist_idx=list(var),
+
+            elif isinstance(var, (tuple, list)) and all(_is_index(x) for x in var):
+                Selected_data = self.getdata(varlist_idx=[int(x) for x in var],
                 father_dataset = dataset_for_select,
                 ) #type: ignore
 
@@ -660,7 +675,7 @@ class DataTransformer:
         input_name : str or list of str, optional
             结果的名字：字符串表示每列同名，列表逐列指定。
         indicies : int or list of int, optional
-            参与计算的列的位置（支持负数）；None 表示全部列。
+            参与计算的列的位置（支持负数，NumPy 整数也行）；None 表示全部列。``True``、``False`` 不算位置，报 `TypeError`。
         column : list of Column, optional
             参与计算的列，优先于 *indicies*。
         input_unit : str, optional
@@ -670,7 +685,8 @@ class DataTransformer:
         input_sample_idx : int, optional
             直接指定结果的样品号，优先于 *new_sample*。
         extended : bool, default: True
-            True：结果累加到 ``result_dataset`` 并返回它；False：返回只含这次结果的新数据集。
+            True：结果累加到 ``result_dataset`` 并返回它；False：``result_dataset`` 换成只含这次结果的数据集并返回它，
+            之前累加的结果不再保留。
 
         Returns
         -------
@@ -699,7 +715,7 @@ class DataTransformer:
 
  
 
-        local_dataset = self._cal_pipe(
+        local_dataset, new_sample_idx = self._cal_pipe(
             naming_func = naming_func,
             col_num = colnum_of_result,
             column = column,
@@ -709,15 +725,8 @@ class DataTransformer:
             input_unit = input_unit,
             input_sample_idx = input_sample_idx,
             new_sample = new_sample
-        )   
-
-        if extended:
-            self.result_dataset.expandata(local_dataset)
-        else:
-            self.result_dataset = copy.deepcopy(local_dataset)
-        
-        
-        return self.result_dataset
+        )
+        return self._commit(local_dataset, extended, new_sample_idx)
 
 
         
@@ -725,7 +734,7 @@ class DataTransformer:
 
     def Norm(
         self,
-        order: int = 2,
+        order: int | np.integer = 2,
         indicies: list[int] | int | None = None,
         column: list[Column] | None = None,
         norm_unit: str | None = None,
@@ -741,9 +750,9 @@ class DataTransformer:
         Parameters
         ----------
         order : int, default: 2
-            非零整数阶数。2 对应欧几里得范数。
+            非零整数阶数（NumPy 整数也行），可以为负。2 对应欧几里得范数。
         indicies : int or list of int, optional
-            参与计算的列的位置；None 表示全部列。
+            参与计算的列的位置（NumPy 整数也行）；None 表示全部列。``True``、``False`` 不算位置，报 `TypeError`。
         column : list of Column, optional
             参与计算的列，优先于 *indicies*。
         norm_unit : str, optional
@@ -753,12 +762,20 @@ class DataTransformer:
         norm_sample_idx : int, optional
             直接指定结果的样品号，优先于 *new_sample*。
         extended : bool, default: True
-            True：结果累加到 ``result_dataset`` 并返回它；False：返回只含这次结果的新数据集。
+            True：结果累加到 ``result_dataset`` 并返回它；False：``result_dataset`` 换成只含这次结果的数据集并返回它，
+            之前累加的结果不再保留。
 
         Returns
         -------
         DataSet
             每行的范数构成一列。启用累加时，结果包含同一变换器的历史计算列。
+
+        Raises
+        ------
+        TypeError
+            *order* 不是整数（小数、``bool``、字符串都不算）。
+        ValueError
+            *order* 为 0。
 
         Examples
         --------
@@ -766,10 +783,15 @@ class DataTransformer:
         >>> for sample in zs:
         ...     print(DataTransformer(sample).Norm(norm_unit='|Z|(ohm)').data[:3])
         """
+        # 先查阶数再取数，失败时什么都不动；整数的判断和编号共用一条规则（bool 不算）
+        if not _is_index(order):
+            raise TypeError(f"Norm 的 order 要写非零整数，实际是 {order!r}（{type(order).__name__}）")
+        if order == 0:
+            raise ValueError("Norm 的 order 不能为 0：(Σ|x|^0)^(1/0) 没有定义；常用 2（欧几里得范数）或 1")
         col_data, _, _, _ = self._resolve_input_data(column, indicies)
-        norm_value = _row_norm(col_data, order)
+        norm_value = _row_norm(col_data, int(order))
 
-        local_dataset = self._cal_pipe(
+        local_dataset, new_sample_idx = self._cal_pipe(
             column = column,
             indicies = indicies,
             input_data = norm_value,
@@ -777,14 +799,7 @@ class DataTransformer:
             input_sample_idx = norm_sample_idx,
             new_sample = new_sample
         )
-
-        if extended:
-            self.result_dataset.expandata(local_dataset)
-        else:
-            self.result_dataset = copy.deepcopy(local_dataset)
-
-
-        return self.result_dataset
+        return self._commit(local_dataset, extended, new_sample_idx)
 
     def Reduce(
         self,
@@ -810,12 +825,13 @@ class DataTransformer:
             - 函数 ``f(values) -> 数``：*values* 是去掉 NaN 的一维数组；
             - None：每列至多一个有效值，原样取出；多于一个时报错。
         indicies : int or list of int, optional
-            参与计算的列的位置（支持负数）；None 表示全部列。
+            参与计算的列的位置（支持负数，NumPy 整数也行）；None 表示全部列。``True``、``False`` 不算位置，报 `TypeError`。
         column : list of Column, optional
             参与计算的列，优先于 *indicies*。
         extended : bool, default: True
             True：结果累加到 ``result_dataset`` 并返回它（之前累加过多行的结果时，返回的数据集仍有多行，
-            本次新增的列只有第一行有值）；False：返回只含这次结果的新数据集。
+            本次新增的列只有第一行有值）；False：``result_dataset`` 换成只含这次结果的数据集并返回它，
+            之前累加的结果不再保留。
 
         Returns
         -------
@@ -872,7 +888,7 @@ class DataTransformer:
         self.dataset.ensure_updated()
         if indicies is None:
             return list(self.column)
-        idx = [indicies] if isinstance(indicies, int) else list(indicies)
+        idx = _index_list(indicies)
         return [self.column[i] for i in idx]
 
 
@@ -888,9 +904,10 @@ class DataTransformer:
         new_sample: bool = False
         ):
         """
-        合并计算结果的元数据并构建数据集。
+        合并计算结果的元数据并构建数据集，返回 ``(数据集, 自动分配的新样品号或 None)``。
 
         元数据优先采用 ``naming_func`` 的返回值，其次采用显式参数，最后使用自动生成的值。
+        ``naming_func`` 改写了样品号时，自动分配的号照样交回，提交成功后同样推进计数（和改写前的行为一致）。
         """
         _, names, units, sample_idx = self._resolve_input_data(column, indicies)
 
@@ -906,11 +923,12 @@ class DataTransformer:
             col_num=col_num
         )
 
-        data_sample_idx = self._auto_sample_idx(
+        data_sample_idx, allocated = self._auto_sample_idx(
             sample_idx_extracted=sample_idx,
             sample_idx_input=input_sample_idx,
             new_sample=new_sample
         )
+        new_sample_idx = data_sample_idx if allocated else None
 
         if naming_func is not None:
             meta = naming_func()
@@ -939,9 +957,23 @@ class DataTransformer:
             repeat_times = col_num
         )
 
-        return local_dataset
+        return local_dataset, new_sample_idx
 
-    
+    def _commit(self, local_dataset: DataSet, extended: bool, new_sample_idx: int | None) -> DataSet:
+        """把这次的结果交给 ``result_dataset``（累加或替换），成功后才推进自动样品号的计数。
+
+        累加违反数据集约定时 `DataSet.expandata` 报错并恢复原状，这里的计数也不动，失败的计算不占样品号。
+        """
+        if extended:
+            self.result_dataset.expandata(local_dataset)
+        else:
+            self.result_dataset = copy.deepcopy(local_dataset)
+        if new_sample_idx is not None:
+            self._next_new_sample = new_sample_idx + 1
+            self.num_samples += 1
+        return self.result_dataset
+
+
 
 
 
@@ -956,6 +988,11 @@ class DataTransformer:
             # 同一源数据集只需校验一次。
             for source in {id(col._dataset): col._dataset for col in column}.values():
                 source.ensure_updated()
+            # 逐行计算要求各列行数相同；来自不同数据集时可能不同，补 NaN 会悄悄改变计算结果，所以报错
+            if len({len(col.data) for col in column}) > 1:
+                rows = '、'.join(f"{col.name}（样品 {col.sample_idx}，{col.unit}）{len(col.data)} 行" for col in column)
+                raise ValueError(f"参与逐行计算的列行数不同：{rows}。逐列汇总请用 Reduce；"
+                                 f"需要拼在一起时可用 DataSet.columns_to_dataset（短列末尾补 NaN）")
             col_data = np.array([col.data for col in column]).T
             names = [col.name for col in column]
             units = [col.unit for col in column]
@@ -968,7 +1005,7 @@ class DataTransformer:
 
         # 允许 int / list[int] / tuple[int] / np.ndarray；int 也按列表处理：
         # 花式索引返回副本（不是视图），且负索引与 Python 一致（-1 = 最后一列）
-        idx = [indicies] if isinstance(indicies, int) else list(indicies)
+        idx = _index_list(indicies)
         col_data = self.data[:, idx]
         names = [self.names[i] for i in idx]
         units = [self.units[i] for i in idx]
@@ -1028,24 +1065,22 @@ class DataTransformer:
         sample_idx_extracted:list[int],
         sample_idx_input:int| None = None,
         new_sample: bool = False,
-            ):
+            ) -> tuple[int, bool]:
         """
-        确定本次计算的结果样品号。
+        确定本次计算的结果样品号，返回 ``(样品号, 是否自动分配的新号)``。
 
         优先使用显式指定的 *sample_idx_input*。输入仅涉及一个样品且 *new_sample* 为假时，
         沿用输入的样品号。自动分配的新样品号避开当前源数据集、输入列、累计结果及本变换器已分配的样品号。
+        这里只算出候选号、不推进计数；结果提交成功后由 `_commit` 推进，计算失败时不占号。
         """
 
         if sample_idx_input is not None:
-            return sample_idx_input
+            return sample_idx_input, False
         if not new_sample and len(set(sample_idx_extracted)) == 1:
-            return sample_idx_extracted[0]
+            return sample_idx_extracted[0], False
         taken = [idx for idx in (*self.sample_idx, *sample_idx_extracted, *self.result_dataset.sample_idx)
                  if idx is not None]
-        data_sample_idx = max(self._next_new_sample, max(taken, default=-1) + 1)
-        self._next_new_sample = data_sample_idx + 1
-        self.num_samples += 1
-        return data_sample_idx
+        return max(self._next_new_sample, max(taken, default=-1) + 1), True
     
     
     

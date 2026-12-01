@@ -16,7 +16,8 @@ import plotly.graph_objects as go  # noqa: E402
 from matplotlib.backends.backend_qt import NavigationToolbar2QT  # noqa: E402
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg  # noqa: E402
 from PySide6.QtWebEngineWidgets import QWebEngineView  # noqa: E402
-from PySide6.QtCore import QEvent  # noqa: E402
+from PySide6.QtCore import QEvent, QSize  # noqa: E402
+from PySide6.QtGui import QResizeEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMdiArea  # noqa: E402
 
 
@@ -74,6 +75,12 @@ def test_states_limit_and_active_window(area):
             assert figures.active() != (1, 'b')
         assert len(changes) > before                                  # 每一步都通知了目录刷新
         assert set(live_windows(area)) == {name for name, state in expected.items() if state == 'visible'}
+
+    # 最小化的窗口从目录再打开：还原并成为当前图窗（审阅 II 的 G3）
+    window = live_windows(area)['e']
+    window.showMinimized()
+    show('e')
+    assert not window.isMinimized() and figures.active() == (1, 'e')
 
 
 def test_close_batch_closes_visible_and_hidden(area):
@@ -137,6 +144,12 @@ def test_matplotlib_window_scales_figure_without_resizing_it(area):
         label_fractions.append(label.width / fig.bbox.width)
     # 文字随图等比缩放：轴标题占图宽的比例在各尺寸下相同（取宽度，受像素取整影响小；小 dpi 下字形取整，留 10%）
     assert label_fractions == pytest.approx([label_fractions[0]] * len(label_fractions), rel=0.1)
+
+    # 画布被压成零宽：跳过这次换算，不除零；恢复正常尺寸后 dpi 照常跟着宽度（审阅 II 的 G2）
+    canvas.resizeEvent(QResizeEvent(QSize(0, canvas.height()), canvas.size()))
+    window.resize(700, 560)
+    QApplication.processEvents()
+    assert fig.dpi == pytest.approx(canvas.width() / 8 * canvas.device_pixel_ratio)
 
     window.close()
     QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)      # 让 Qt 真正销毁窗口和画布

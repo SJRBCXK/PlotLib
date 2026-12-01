@@ -55,6 +55,9 @@ class ScaledCanvas(FigureCanvasQTAgg):
         super().__init__(figure)
 
     def resizeEvent(self, event: QResizeEvent) -> None:
+        if event.size().width() <= 0 or event.size().height() <= 0:
+            # 窗口被压成一条线时跳过：dpi 不能是 0（matplotlib 会除零）；恢复尺寸后下一次 resize 照常换算
+            return
         # matplotlib 处理高分屏倍率时以 _original_dpi（逻辑像素下的 dpi）为准，所以两处一起改；
         # 只改 dpi 的话，换到倍率不同的屏幕时会被重置回原 dpi
         logical_dpi = event.size().width() / self._inches[0]
@@ -147,12 +150,14 @@ class FigureWindows(QObject):
     # ------------------------------------------------------------------
 
     def show(self, key: WindowKey, title: str, figure: PlotFigure) -> None:
-        """显示一张图并设为当前图窗：没有窗口就新建；隐藏着就恢复；已经可见就提到最前。"""
+        """显示一张图并设为当前图窗：没有窗口就新建；隐藏着就恢复；最小化了就还原；已经可见就提到最前。"""
         window = self._windows.get(key)
         if window is None:
             window = self._create(key, title, figure)
         elif window.isHidden():
             window.show()
+        if window.isMinimized():
+            window.showNormal()
         if key not in self._queue:
             self._queue.append(key)
             self._evict()

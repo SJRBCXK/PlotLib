@@ -104,6 +104,31 @@ def test_empty_sample_name_raises(tmp_path):
         load_file(path, columns_per_sample=3)
 
 
+def test_empty_tables(tmp_path):
+    """
+    空表（审阅 II 的 K9）：0 列（空的 CSV、TXT、Excel）和 0 行但有列，都报明确的中文 ValueError，不再崩出 pandas / NumPy 的原始错误；
+    只有表头的文件合法，得到 0 行数据，样品名和单位照读。
+    """
+    import openpyxl
+    import pandas as pd
+
+    from plotlib.dataloader import _to_dataset
+
+    (tmp_path / 'empty.csv').write_text('', encoding='utf-8')
+    (tmp_path / 'empty.txt').write_text('', encoding='utf-8')
+    openpyxl.Workbook().save(tmp_path / 'empty.xlsx')
+    for name in ('empty.csv', 'empty.txt', 'empty.xlsx'):
+        with pytest.raises(ValueError, match='是空的'):
+            load_file(tmp_path / name, columns_per_sample=3)
+    with pytest.raises(ValueError, match='没有表头'):
+        _to_dataset(pd.DataFrame(columns=range(3)), 3)     # 文件读不出这种形状，直接给拆表的函数
+
+    (tmp_path / 'header.csv').write_text('S0,x,y,S1,x,y\n', encoding='utf-8')
+    ds = load_file(tmp_path / 'header.csv', columns_per_sample=3)
+    assert ds.data.shape == (0, 4)
+    assert (ds.names, ds.units, ds.sample_idx) == (['S0', 'S0', 'S1', 'S1'], ['x', 'y'] * 2, [0, 0, 1, 1])
+
+
 @pytest.mark.parametrize("fmt", ALL_FORMATS)
 def test_empty_cell_becomes_nan(make_dataset, fmt):
     """数据缺一格，读进来应是 NaN，其余数值不受影响。"""

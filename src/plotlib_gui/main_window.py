@@ -54,6 +54,7 @@ class MainWindow(QMainWindow):
         self.import_dialog.open_requested.connect(self.open_data_requested.emit)
         self.build_menu_bar()
         self.build_workspace()
+        self.dataset_list.manage_groups_requested.connect(self._show_groups)
         self.setStatusBar(self.status_strip)
         self.setWindowTitle("PlotLib")
         apply_theme(self)
@@ -63,6 +64,10 @@ class MainWindow(QMainWindow):
 
     def set_action_enabled(self, name: str, enabled: bool):
         self._actions[name].setEnabled(enabled)
+
+    def _show_groups(self, dataset_id: int):
+        if self.dataset_list.current_id() == dataset_id:
+            self.catalog_tabs.setCurrentWidget(self.group_list)
 
     def _show_error_details(self, text: str):
         dialog = ErrorDialog(self)
@@ -153,18 +158,9 @@ class MainWindow(QMainWindow):
         workspace.setObjectName("workspace")
         self.setCentralWidget(workspace)
 
-        stage = QWidget()
-        stage.setMaximumWidth(1280)
-        centered = QHBoxLayout(workspace)
-        centered.setContentsMargins(0, 0, 0, 0)
-        centered.setSpacing(0)
-        centered.addStretch()
-        centered.addWidget(stage, 1)
-        centered.addStretch()
-
-        stage_layout = QVBoxLayout(stage)
-        stage_layout.setContentsMargins(24, 8, 24, 12)
-        stage_layout.setSpacing(8)
+        workspace_layout = QVBoxLayout(workspace)
+        workspace_layout.setContentsMargins(24, 8, 24, 12)
+        workspace_layout.setSpacing(8)
 
         self.quick_toolbar = QToolBar()
         self.quick_toolbar.setObjectName("workspaceToolbar")
@@ -174,11 +170,11 @@ class MainWindow(QMainWindow):
         self.quick_toolbar.addActions([self._actions[name] for name in ("import_data", "data_preview", "new_group")])
         self.quick_toolbar.addSeparator()
         self.quick_toolbar.addActions([self._actions[name] for name in ("plot_line", "plot_scatter", "plot_bar")])
-        stage_layout.addWidget(self.quick_toolbar)
+        workspace_layout.addWidget(self.quick_toolbar)
 
         body = QHBoxLayout()
         body.setSpacing(24)
-        stage_layout.addLayout(body, 1)
+        workspace_layout.addLayout(body, 1)
 
         body.addWidget(self.build_settings_panel(), 3)
         body.addWidget(self.build_plot_panel(), 9)
@@ -195,6 +191,7 @@ class MainWindow(QMainWindow):
     def build_settings_panel(self):
         settings = make_panel("settingsPanel")
         settings.setMinimumWidth(276)
+        settings.setMaximumWidth(360)
         settings_layout = QVBoxLayout(settings)
         settings_layout.setContentsMargins(0, 0, 0, 0)
         settings_layout.setSpacing(0)

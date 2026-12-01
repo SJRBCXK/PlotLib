@@ -22,7 +22,7 @@ from ..style import (colorbar_values, mark_mapped, remember_fill, translate_bar_
                      translate_colorbar, translate_figsize, translate_frame, translate_legend_style,
                      translate_line_style, translate_points, translate_scatter_style, translate_ticks)
 from .bar_layout import stack_bottoms
-from .plotly_styles import apply_axis, apply_frame, apply_log_format
+from .plotly_styles import _ERRORS_TRACE_ATTR, apply_axis, apply_frame, apply_log_format
 
 # 滑块模式：single 每档只显示一条曲线；cumulative 每档累加显示到当前曲线
 type SliderMode = Literal['single', 'cumulative']
@@ -236,7 +236,8 @@ class PlotlyBackend:
           （matplotlib 不需要这一步）。线和点都写上颜色，否则点会用 Plotly 默认配色。
         - `ScatterSpec`：``mode='markers'`` 的 ``go.Scatter``。大小映射：``marker.size`` 是每个点的直径换成像素；
           颜色映射：填充和描边都按逐点数值指向共享的 ``coloraxis`` （对数色标用 log10 值），
-          ``customdata`` 存原值，悬停显示它。颜色映射后一个点也不剩时放一个位置为 NaN 的占位点，
+          ``customdata`` 存原值，悬停显示它；悬停的标签（颜色通道的单位或颜色条标题）放在 ``meta`` 里，
+          模板只引用 ``%{meta[0]}``，单位里的 ``%{...}`` 原样显示。颜色映射后一个点也不剩时放一个位置为 NaN 的占位点，
           图例条目和颜色条才不会消失。
 
         Raises
@@ -275,8 +276,12 @@ class PlotlyBackend:
                     native.update(marker_color=values, marker_coloraxis=_COLORAXIS,
                                   marker_line_color=values, marker_line_coloraxis=_COLORAXIS,
                                   customdata=colors,
-                                  hovertemplate=f'(%{{x}}, %{{y}})<br>{f"{label}: " if label else ""}%{{customdata}}'
+                                  hovertemplate=f'(%{{x}}, %{{y}})<br>{"%{meta[0]}: " if label else ""}%{{customdata}}'
                                                 '<extra>%{fullData.name}</extra>')
+                    if label:
+                        # 标签经 meta 传入，不直接拼进模板：单位里的 %{...} 不会被当成模板替换掉；
+                        # 标签、实体仍按 Plotly 的格式规则解释，和颜色条、坐标轴标题一致
+                        native['meta'] = [label]
                 trace = go.Scatter(x=x, y=y, name=curve.label, mode='markers', **placement, **native)
                 fig.add_trace(trace)
                 remember_fill(fig.data[-1], color)      # add_trace 会复制，要记在 Figure 里那一个上
@@ -328,7 +333,7 @@ class PlotlyBackend:
                 x=list(range(len(bar.heights))), y=bottoms[id(bar)] + np.asarray(bar.heights, dtype=float),
                 mode='markers', marker=dict(opacity=0), name=bar.label, showlegend=False, hoverinfo='skip',
                 error_y=dict(type='data', array=bar.errors, visible=True, **error_y)))
-            trace._plotlib_errors = fig.data[-1]        # add_trace 会复制对象，保留图中副本的引用。
+            setattr(trace, _ERRORS_TRACE_ATTR, fig.data[-1])     # add_trace 会复制对象，保留图中副本的引用。
 
     # ========================================================================
     # 曲线颜色和样式
@@ -644,13 +649,13 @@ class PlotlyBackend:
         """
         估算滑块档位标签是否有足够空间。
 
-        以最长标签的字符数和字号估算所需宽度，并与相邻档位间距比较。
+        用 `_text_width` 估算最长标签的宽度（中日韩等全角字符按一个字号宽），并与相邻档位间距比较。
         """
         if len(labels) <= 1:
             return True
         width = cast(float, cast(go.Layout, fig.layout).width or 700)
         spacing = width * 0.9 / (len(labels) - 1)
-        return self._SLIDER_FONT_SIZE * 0.65 * max(len(label) for label in labels) <= spacing
+        return max(_text_width(label, self._SLIDER_FONT_SIZE) for label in labels) <= spacing
 
     def _apply_slider_format(self, slider: go.layout.Slider, prefix: str, show_labels: bool = True):
         """

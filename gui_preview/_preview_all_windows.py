@@ -1,6 +1,6 @@
 """Render all implemented PlotLib views with demo data.
 
-Run `python -m plotlib_gui._preview_all_windows` from the project directory.
+Run `python -m gui_preview._preview_all_windows` from the project directory.
 Add `--language en` for English or `--compact` for a minimum-size workbench.
 Find the PNGs under `output/plotlib-gui-all-windows/` or a sibling directory
 with a language or compact-size suffix.
@@ -8,8 +8,10 @@ with a language or compact-size suffix.
 
 import argparse
 import os
+import re
 from collections.abc import Callable
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from PySide6.QtCore import QCoreApplication, QEvent
 from PySide6.QtGui import QImage
@@ -22,6 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from gui_preview.gallery import build_preview
 from plotlib_gui.i18n import DEFAULT_LANGUAGE, LANGUAGES, set_language, ui_count, ui_text
 from plotlib_gui.main_window import MainWindow
 from plotlib_gui.panels.bar_plot_form import BarPlotForm
@@ -29,12 +32,12 @@ from plotlib_gui.panels.curve_plot_form import CurvePlotForm
 from plotlib_gui.panels.data_views import DataPreview, SampleTable
 from plotlib_gui.panels.feedback import ErrorDialog
 from plotlib_gui.panels.file_dialogs import ExportDialog, ImportDialog
-from plotlib_gui.panels.gallery import build_preview
 from plotlib_gui.panels.group_editor import GroupEditorDialog
 from plotlib_gui.panels.plot_style_dialog import PlotStyleDialog
 from plotlib_gui.theme.qt_theme import configure_fonts, make_label, qt_application_args
 
 _PREVIEW_SCALE = 2
+_PREVIEW_FILENAME = re.compile(r"[0-9]{2,}-[a-z0-9]+(?:-[a-z0-9]+)*\.png")
 _PREVIEWS = (
     ("empty", "workspace", None),
     ("busy", "workspace-busy", None),
@@ -46,6 +49,7 @@ _PREVIEWS = (
     ("group-edit", "group-edit", GroupEditorDialog),
     ("curve-line", "curve-line", CurvePlotForm),
     ("curve-scatter", "curve-scatter", CurvePlotForm),
+    ("curve-plotly", "curve-plotly-accumulate", CurvePlotForm),
     ("results", "results-and-figures", None),
     ("bar", "bar", BarPlotForm),
     ("appearance", "appearance", PlotStyleDialog),
@@ -85,6 +89,17 @@ def _sample_table(window: MainWindow) -> QDialog:
 
 def _capture_variants(window: MainWindow, state: str, capture: Callable[[str, QWidget], None]):
     if state == "dataset":
+        dataset_id = window.dataset_list.current_id()
+        if dataset_id is not None:
+            menu = window.dataset_list._dataset_menu(dataset_id)
+            menu.show()
+            capture("dataset-context-menu", menu)
+            menu.close()
+            menu.deleteLater()
+            confirmation = window.dataset_list._delete_confirmation(dataset_id)
+            confirmation.show()
+            capture("dataset-delete-confirmation", confirmation)
+            confirmation.reject()
         capture("sample-table", _sample_table(window))
     elif state == "results":
         window.mdi_area.subWindowList()[0].showMinimized()
@@ -109,22 +124,7 @@ def _capture_variants(window: MainWindow, state: str, capture: Callable[[str, QW
         capture("data-preview-filtered", dialog)
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--language", choices=LANGUAGES, default=DEFAULT_LANGUAGE)
-    parser.add_argument("--compact", action="store_true")
-    args = parser.parse_args()
-    set_language(args.language)
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    app = QApplication(qt_application_args([__file__]))
-    app.setStyle("Fusion")
-    app.setQuitOnLastWindowClosed(False)
-    configure_fonts(app)
-    suffix = "" if args.language == DEFAULT_LANGUAGE else f"-{args.language}"
-    if args.compact:
-        suffix += "-compact"
-    output = Path(f"output/plotlib-gui-all-windows{suffix}").resolve()
-    output.mkdir(parents=True, exist_ok=True)
+def _render_previews(app: QApplication, output: Path, *, compact: bool) -> list[Path]:
     saved: list[Path] = []
 
     def capture(name: str, widget: QWidget):
@@ -144,7 +144,7 @@ def main() -> int:
 
     for state, name, dialog_type in _PREVIEWS:
         window = build_preview(state)
-        if args.compact:
+        if compact:
             window.resize(window.minimumSize())
         window.show()
         try:
@@ -166,6 +166,36 @@ def main() -> int:
             window.deleteLater()
             QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
             app.processEvents()
+
+    return saved
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--language", choices=LANGUAGES, default=DEFAULT_LANGUAGE)
+    parser.add_argument("--compact", action="store_true")
+    args = parser.parse_args()
+    set_language(args.language)
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication(qt_application_args([__file__]))
+    app.setStyle("Fusion")
+    app.setQuitOnLastWindowClosed(False)
+    configure_fonts(app)
+    suffix = "" if args.language == DEFAULT_LANGUAGE else f"-{args.language}"
+    if args.compact:
+        suffix += "-compact"
+    output = Path(f"output/plotlib-gui-all-windows{suffix}").resolve()
+    output.mkdir(parents=True, exist_ok=True)
+
+    # 先完成整批渲染，避免中途出错时留下新旧截图混用。
+    with TemporaryDirectory(prefix=".previews-", dir=output) as temporary:
+        saved = _render_previews(app, Path(temporary), compact=args.compact)
+        names = {path.name for path in saved}
+        for path in saved:
+            path.replace(output / path.name)
+        for old in output.iterdir():
+            if old.is_file() and _PREVIEW_FILENAME.fullmatch(old.name) and old.name not in names:
+                old.unlink()
 
     print(ui_count("preview.generated", len(saved), path=output))
     return 0

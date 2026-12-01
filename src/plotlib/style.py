@@ -123,7 +123,7 @@ def check_linestyle(value) -> None:
     TypeError
         类型不对，或自定义虚线里有非数字。
     ValueError
-        不认识的线型词；自定义虚线不是正偶数个，或有段长不大于 0。
+        不认识的线型词；自定义虚线不是正偶数个，有段长不是有限的数字（``inf``、``nan``），或有段长不大于 0。
     """
     if isinstance(value, str):
         if value not in LINESTYLES:
@@ -135,6 +135,8 @@ def check_linestyle(value) -> None:
             raise TypeError(f"自定义虚线 {value!r} 的元素必须是数字，如 (3, 5)")
         if len(value) == 0 or len(value) % 2 != 0:
             raise ValueError(f"自定义虚线 {value!r} 必须是成对的 (实线长, 空白长, ...)，个数为正偶数")
+        if not all(math.isfinite(x) for x in value):   # inf 大于 0、nan 比较都是 False，下面的检查拦不住
+            raise ValueError(f"自定义虚线 {value!r} 的每段长度必须是有限的数字")
         if not all(x > 0 for x in value):
             raise ValueError(f"自定义虚线 {value!r} 的每段长度必须大于 0")
         return
@@ -834,7 +836,8 @@ def check_axis_style(style: AxisStyle, backend: Backend) -> None:
     TypeError
         ``limits`` 不是两个数字（或 None），``scaler`` 不是数字，颜色类型不对。
     ValueError
-        轴类型或格式无效，对数轴边界非正，或目标后端不支持相应设置。
+        轴类型或格式无效，``limits`` 的端点或 ``scaler`` 不是有限的数字（``inf``、``nan``），对数轴边界非正，
+        或目标后端不支持相应设置。
     """
     check_backend(backend)
     if style.scale is not None and style.scale not in _SCALES:
@@ -845,12 +848,16 @@ def check_axis_style(style: AxisStyle, backend: Backend) -> None:
         for value in style.limits:
             if value is not None and not _is_number(value):
                 raise TypeError(f"limits 里要写数字或 None，实际是 {value!r}")
+            if value is not None and not math.isfinite(value):
+                raise ValueError(f"limits 要写有限的数字，某一侧不限写 None，实际是 {style.limits!r}")
         if style.scale == 'log' and any(v is not None and v <= 0 for v in style.limits):
             raise ValueError("对数轴边界必须大于 0")
     if style.format is not None:
         translate_tick_format(style.format, 'matplotlib')
     if style.scaler is not None and not _is_number(style.scaler):
         raise TypeError(f"scaler 要写数字，实际是 {style.scaler!r}")
+    if style.scaler is not None and not math.isfinite(style.scaler):
+        raise ValueError(f"scaler 要写有限的数字，实际是 {style.scaler!r}")
     if style.color is not None:
         check_color(style.color)
     if backend == 'plotly':

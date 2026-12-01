@@ -71,11 +71,13 @@ class CurveRequest(_PlotRequest):
 
     坐标轴存样式对象，回调在翻译时才用 ``make_axes_formatter`` 生成。
     ``colorbar`` 总是保留，翻译时只在有图层用了颜色映射时才传给库。
+    ``accumulate`` 是 Plotly 滑块的累积开关（库里不是 ``plot`` 的参数，没有默认值可读），Matplotlib 忽略它。
     """
 
     layers: tuple[Layer, ...] = (Layer(_lib_default(_INIT, 'channel_x'), _lib_default(_INIT, 'channel_y')),)
     by: Members = _lib_default(_PLOT, 'by')
     merge_groups: bool = _lib_default(_PLOT, 'merge_groups')
+    accumulate: bool = False    # 多页：翻页滑块累积到当前页；单页、多条曲线：加累积的曲线滑块
     colorbar: ColorbarStyle = ColorbarStyle()
     x_axis: AxisStyle = AxisStyle()
     y_axis: AxisStyle = AxisStyle()     # 左 Y 轴

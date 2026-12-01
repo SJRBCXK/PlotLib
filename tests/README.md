@@ -3,7 +3,7 @@
 这份文档告诉你**测试保证了什么**，不用逐行读测试代码。
 想看某条行为具体怎么测的，再按测试名去对应文件里找。
 
-当前状态：**663 个全部通过**（2026-12-01，含桌面程序的 Session、转换、接线和图窗测试）。曾记录的 bug 已全部修复（见文末「已修复的 bug」）。
+**当前状态（2026-12-02）**：全量 677 项通过。第三方复验后新增曲线窗默认布局回归。`tests/gui/test_gui_wiring.py` 的偶发收尾段错误见 [GUI Plan](../docs/gui/gui_plan.md#7-待办与遗留问题) 第 11 条。曾记录的 bug 见文末「已修复的 bug」。
 
 > 覆盖率高 ≠ 测得好。一次外部审查发现：有测试只检查了对象类型、只检查了各样品都相同的单位，
 > 或者两侧用了同一列数据，这样即使代码选错了、画错了也照样通过。
@@ -17,7 +17,8 @@
 |---|---|
 | `python -m pytest` | 跑全部测试 |
 | `python -m pytest -v` | 逐条列出测试名和结果 |
-| `python -m pytest tests/test_plotter.py` | 只跑一个文件 |
+| `python -m pytest tests/kernel/test_plotter.py` | 只跑一个文件 |
+| `python -m pytest tests/gui` | 只跑桌面程序的测试（`tests/kernel`、`tests/tools` 同理） |
 | `python -m pytest -k merge` | 只跑名字里含 `merge` 的测试 |
 | `python -m pytest -x` | 遇到第一个失败就停 |
 | `python -m pytest -rx` | 额外列出每个 xfail（已知 bug）的原因 |
@@ -35,36 +36,43 @@ VS Code：侧边栏烧杯图标 → 顶部 ▶ 跑全部；列表不全时点 �
 
 ## 文件与被测模块
 
+测试按被测代码分三个目录（2026-12-01）：
+
+- `kernel/`：库 `src/plotlib/`，外加实验脚本 `scripts/` 和 API 文档同步；
+- `gui/`：桌面程序 `src/plotlib_gui/`；
+- `tools/`：预处理小工具 `tools/`。
+
+`conftest.py` 留在 `tests/` 根部，三个目录共用。测试里要用其中的辅助函数时，统一写 `from conftest import ...`。
+
 | 测试文件 | 被测代码 | 一句话 |
 |---|---|---|
 | `conftest.py` | — | 共享的测试数据与环境（见下节），不含测试 |
-| `test_dataloader.py` | `src/plotlib/dataloader.py` | 数据文件能正确读成 DataSet |
-| `test_dataset.py` | `src/plotlib/dataset.py` | DataSet 的创建、拼接、列视图（改样品号、单位都校验并回滚）、遍历、重排；列位置索引 `column_positions` 与逐列扫描对拍；直接改列表后「使用时自动检查」（各入口、失败不留旧索引、没改不重查） |
-| `test_processor.py` | `src/plotlib/processor.py` 的 `DataProcessLayer` | `select` / `by` 按样品号、名字、单位、索引选列 |
-| `test_transformer.py` | `src/plotlib/processor.py` 的 `DataTransformer` | `apply` / `Norm` / `Reduce` 的计算结果与自动命名 |
-| `test_group.py` | `src/plotlib/group.py` 的 `Group` | `num` 各种写法的格式化；创建时校验、读接口返回副本、增删改先校验再修改 |
-| `test_group_apply.py` | `src/plotlib/group.py` 的 `Group` | 分组计算（`apply`、组内汇总 `reduce`）结果、命名、结果样品号正确 |
-| `test_plan_helpers.py` | `src/plotlib/plan.py` 的公共函数 | 生成计划用的函数：样品号 → 色带位置；分组参数检查 `resolve_groups`；共用取数 |
-| `test_plot_plan.py` | `src/plotlib/plan.py` 的 `plan_figures`、`plan_bars` | 绘图计划：`by` 三种分图（不分组 / 分离 / 合并各画几张图、哪些线、归哪个分组、色带位置、样式；每样品一张）、多个图层、双 Y 轴；图层面的单位、neglog、版式；入口校验；柱状图的「类别 × 系列」表、误差、样式；不开图窗 |
-| `test_bars.py` | `DataPlotter.plot_bars` 与两个后端的柱状图 | 入口校验（含回调与画法不配、柱状图不接滑块）；matplotlib 的并排偏移、缺数据保留位置、堆叠底部、误差棒位置；Plotly 的 `barmode` 与 Kaleido 实际渲染（柱位置、缺误差的系列无端帽、图例纹理）；同名类别不合并；颜色、纹理、回调组合；Y 轴标题、图例；`artist(key)`、失败后的状态 |
-| `test_scatter_map.py` | 散点第三通道映射（`ScatterMap`、`ColorbarStyle`）与两个后端 | 两个后端照计划着色（共用 norm / `coloraxis`、描边跟随、对数色标、等值取中间色、悬停标明列标题）和定大小；颜色条不压右轴和图例、也不浪费右边距，含 Plotly 图例回调、matplotlib 整图回调里 `tight_layout()`、放不下时绘图区宽度下限（matplotlib 量边界框，Plotly 用 Kaleido 渲染核对）；映射层上回调不能写颜色 / 大小；`axes['colorbar']`、分页共用颜色轴、全缺颜色的样品和空页仍有图例和颜色条、SVG / PDF 后端、失败后的状态 |
-| `test_style.py` | `src/plotlib/style.py` | 样式标准写法（线型、标记、颜色）的校验，以及到 matplotlib / Plotly 的翻译 |
-| `test_plotter.py` | `src/plotlib/plotter.py` | matplotlib 把计划画对（每张计划一张图、位置 → 颜色、样式翻译）；formatter、图例、`linestyle`、`figsize`、负对数刻度、x-y 单线图 / 双 Y 轴 |
-| `test_formatters.py` | `src/plotlib/formatters.py` | 三种格式化器工厂设置的坐标轴、线条、图例属性（matplotlib 与 Plotly） |
-| `test_plotly_backend.py` | `src/plotlib/backends/plotly_backend.py` | Plotly 后端把计划画对；排版预设、外观（按 dpi 换算）、双 Y 轴、回调、滑块 |
-| `test_docs_sync.py` | `docs/api/sync_api.py` | API 文档同步：reference.rst 登记齐全；新名字放进同模块分节（导出的优先）或「其他」节；版本号来自 pyproject.toml |
-| `test_backend_parity.py` | `DataPlotter` 换 `backend` 对照 | 两个后端的分组参数约定相同；同一个 `Group` 画出的图和曲线一致（五种画法） |
-| `test_html_export.py` | `src/plotlib/html_export.py` | 导出页面的画框尺寸、侧边面板位置、占位符全部填写、不修改 Figure |
-| `test_scripts.py` | `scripts/` 下的 6 个实验脚本 | 每个脚本用列标题相符的小数据跑完 `main(path, show=False)`，图的数量对、不关调用方的图窗；导入不画图；Bode 全部无峰时跳过峰图并提示，多峰时柱状图与汇总图用同一个峰；交互图脚本把页面写到指定位置 |
-| `test_data_reorder_app.py` | `tools/data_reorder_app.py`（Tk 版） | 直接改序号插入并保留勾选、非法输入不移动、取消与失焦；没有显示环境时跳过 |
-| `test_data_reorder_qt.py` | `tools/data_reorder_qt.py`（Qt 版） | 插入与勾选保留、中点吸附、改序号、鼠标拖动；没装 PySide6 时跳过 |
-| `test_gui_figure_windows.py` | `src/plotlib_gui/figure_windows.py`（图窗管理：MDI 子窗口的开、关、隐藏和名额；offscreen 运行） | 名额只算可见窗口、先进先出，已可见的只激活不重排，隐藏让出名额、恢复后排到队尾，标题栏关闭即注销，当前图窗不落在隐藏或关闭的窗口上，每次变化都通知；删批次关掉这批可见和隐藏的窗口、别的批次不动；matplotlib 图挂到 Qt 画布并配工具条，Plotly 写成临时页面加载、plotly.js 只写一份、关窗删页面；matplotlib 窗口等比缩放（英寸不变、dpi 跟画布宽度、长宽比不变、文字比例不变、关窗还原 dpi，窗口销毁后批次里的图仍能单独保存成原尺寸） |
-| `test_gui_forms.py` | `src/plotlib_gui/forms.py`（写方向：表单字典 ⇄ 绘图设置，不需要 Qt） | 规范化设置往返相等（曲线、柱状、各种边界：单端范围、颜色条标题的两种空值、无右侧图层的右轴设置、整数和字符串系列键）；面板的非规范写法（省略、显式 None、两端空的范围、tuple）转出同一设置；转出的设置能直接画图；没选数据集、图尺寸半填、选项超范围、系列键混用、表单表达不了的设置都报 `ValueError`；防漂移：表单字典的键 = 库字段 − 不开放字段，外观设置 = `DataPlotter` 构造参数 − 5 个 |
-| `test_gui_views.py` | `src/plotlib_gui/views.py`（读方向：Session 的记录 → 组件要的普通数据，不需要 Qt） | 数据集下拉与目录（导入、派生、来源已删三种 `parent`），下拉里同名数据集补来源（文件夹名 → 路径 → 编号），目录悬停来源（文件路径、父数据集名、父已删时编号）；通道、样品、预览列与库一致（样品名同 `plan.sample_name`，没有单位时表头补「通道 N」）；分组只带四个样式键、成员按配置顺序、自定义字段不进界面；结果目录各类批次的标题（按样品、全部样品、柱状图、Plotly「全部页」、按分组），窗口状态默认关闭、只有可见窗口能标为激活 |
-| `test_gui_wiring.py` | `src/plotlib_gui/wiring.py`（接线：面板信号 → Session 动作，Session 通知 → 面板刷新；offscreen 运行） | 导入后目录选中、菜单可用，同名的两个文件目录行只显示名称、悬停各显示完整路径、绘图下拉带文件夹名，新建 / 编辑 / 删除分组后分组页跟着变，数据预览按格读到正确的值；分组分组编辑器开着时（非模态）用窗口级鼠标点击切到另一个数据集，改动仍落在原数据集；曲线图、柱状图表单提交出一批、同种表单只开一个、关掉重开回填上次提交的设置（转回设置相等），开着的表单随分组更新，菜单选散点图而上次没有散点图层时给新表单，表单开着时切换折线 / 散点菜单复用同一表单、草稿不变、新增图层跟着菜单的画法；导入、绘图、分组、删批次失败时弹错误详情、状态栏报错、Session 不变；面板刷新出错时动作照样成功，错误交给 excepthook 报「界面出错」；画完开这批的窗口、目录标出可见与当前，关窗后目录变「已关闭」、从目录重开，目录右键隐藏后变「已隐藏」、双击恢复原窗口，数据集改名后批次标题跟着变，删批次先关窗口再交还图 |
-| `test_gui_session.py` | `src/plotlib_gui/` 的 `requests.py`、`translate.py`、`session.py`（桌面程序的 Session 层，不需要 Qt） | `build_plotter` 与手写库调用画出的结果一致（外观、坐标轴、右轴回调只在有右侧图层时给、颜色条只在有颜色映射时给、柱状图），Plotly 多页结果带翻页滑块、一页时不加；不合法的设置由库报错、原样传上来、不留图；`Session` 的动作先改状态再通知、失败时状态 / 通知 / 图窗都不变、编号失败不占用；批次按画图时的分组快照重画（改分组、导入新数据后不变）；后端不导入 Qt 的模块（含共享类型）在新进程里导入时不加载 PySide6；分组增删改（编辑是补丁：None 删键、其余保留）、数据集改名、被批次引用的数据集不能删、删除批次释放图、编号不重用 |
-| `test_gui_panels.py` | `src/plotlib_gui/main_window.py` 和 `panels/`（前端组件的离屏回归，前端维护） | Qt 启动参数尊重平台覆盖；两种绘图表单的「绘制」只在数据集可用且内容完整时可点；曲线表单切换默认画法只影响之后新增的图层；目录的来源只出现在悬停提示；结果目录区分导出范围和窗口三态；最小化窗口排布不越界、隐藏窗口可被「关闭全部」关掉；快捷栏与菜单共享状态；多行提示保留原文 |
-| `test_groups_code.py` | 两个重排工具生成的 groups 代码 | 生成的代码能执行且被 `Group` 接受；线型是标准写法（前 4 组 solid / dash / dashdot / dot，之后自定义虚线）；两个工具的序数词组名一致（1st、2nd、11th、21st…） |
+| `kernel/test_dataloader.py` | `src/plotlib/dataloader.py` | 数据文件能正确读成 DataSet；空表（0 列、0 行有列）给中文报错，只有表头得到 0 行数据 |
+| `kernel/test_dataset.py` | `src/plotlib/dataset.py` | DataSet 的创建、拼接（`columns_to_dataset` 的列行数不同时补 NaN，逐行计算则报错）、列视图（改样品号、单位都校验并回滚；名字、单位只收字符串，样品号只收整数，类型不对报 `TypeError`，校验抛任何异常都完整恢复）、遍历、重排；列位置索引 `column_positions` 与逐列扫描对拍；直接改列表后「使用时自动检查」（各入口、失败不留旧索引、没改不重查） |
+| `kernel/test_processor.py` | `src/plotlib/processor.py` 的 `DataProcessLayer` | `select` / `by` 按样品号、名字、单位、索引选列；各编号入口（`Group` 的 `num`、`select`、`DataTransformer` 的 `indicies`）不把 `bool` 当编号、收 NumPy 整数 |
+| `kernel/test_transformer.py` | `src/plotlib/processor.py` 的 `DataTransformer` | `apply` / `Norm` / `Reduce` 的计算结果与自动命名；计算失败（拼接冲突、命名出错、名字个数不对）时不占样品号；`Norm` 的阶数只收非零整数 |
+| `kernel/test_group.py` | `src/plotlib/group.py` 的 `Group` | `num` 各种写法的格式化；创建时校验、读接口返回副本、增删改先校验再修改；失败时调用方的字典原样不动（`num` 不被提前改写），成功时才原地整理 |
+| `kernel/test_group_apply.py` | `src/plotlib/group.py` 的 `Group` | 分组计算（`apply`、组内汇总 `reduce`）结果、命名、结果样品号正确；结果列比输入多又没给 `naming` 时提示提供 |
+| `kernel/test_plan_helpers.py` | `src/plotlib/plan.py` 的公共函数 | 生成计划用的函数：样品号 → 色带位置（含只能读一遍的迭代器）；分组参数检查 `resolve_groups`；共用取数 |
+| `kernel/test_plot_plan.py` | `src/plotlib/plan.py` 的 `plan_figures`、`plan_bars` | 绘图计划：`by` 三种分图（不分组 / 分离 / 合并各画几张图、哪些线、归哪个分组、色带位置、样式；每样品一张）、多个图层、双 Y 轴；图层面的单位、neglog、版式；入口校验；柱状图的「类别 × 系列」表、误差、样式；不开图窗 |
+| `kernel/test_bars.py` | `DataPlotter.plot_bars` 与两个后端的柱状图 | 入口校验（含回调与画法不配、柱状图不接滑块）；matplotlib 的并排偏移、缺数据保留位置、堆叠底部、误差棒位置；Plotly 的 `barmode` 与 Kaleido 实际渲染（柱位置、缺误差的系列无端帽、图例纹理）；同名类别不合并；颜色、纹理、回调组合；Y 轴标题、图例；`artist(key)`、失败后的状态 |
+| `kernel/test_scatter_map.py` | 散点第三通道映射（`ScatterMap`、`ColorbarStyle`）与两个后端 | 两个后端照计划着色（共用 norm / `coloraxis`、描边跟随、对数色标、等值取中间色、悬停标明列标题，标题经 trace 的 `meta` 传入、单位里的 `%{...}` 不被当成模板）和定大小；颜色条不压右轴和图例、也不浪费右边距，含 Plotly 图例回调、matplotlib 整图回调里 `tight_layout()`、放不下时绘图区宽度下限（matplotlib 量边界框，Plotly 用 Kaleido 渲染核对）；映射层上回调不能写颜色 / 大小；`axes['colorbar']`、分页共用颜色轴、全缺颜色的样品和空页仍有图例和颜色条、SVG / PDF 后端、失败后的状态 |
+| `kernel/test_style.py` | `src/plotlib/style.py` | 样式标准写法（线型、标记、颜色）的校验，以及到 matplotlib / Plotly 的翻译；虚线段长、坐标轴 `limits` 端点、`scaler` 不收 `inf`、`nan` |
+| `kernel/test_plotter.py` | `src/plotlib/plotter.py` | matplotlib 把计划画对（每张计划一张图、位置 → 颜色、样式翻译）；formatter、图例、`linestyle`、`figsize`、负对数刻度（对数轴上原格式器给空标签时不补孤立负号）、x-y 单线图 / 双 Y 轴 |
+| `kernel/test_formatters.py` | `src/plotlib/formatters.py` | 三种格式化器工厂设置的坐标轴、线条、图例属性（matplotlib 与 Plotly） |
+| `kernel/test_plotly_backend.py` | `src/plotlib/backends/plotly_backend.py` | Plotly 后端把计划画对；排版预设、外观（按 dpi 换算）、双 Y 轴、回调、滑块（档位挤时隐藏标签，中文按全角宽度估算） |
+| `kernel/test_docs_sync.py` | `docs/api/sync_api.py` | API 文档同步：reference.rst 登记齐全；新名字放进同模块分节（导出的优先）或「其他」节；版本号来自 pyproject.toml |
+| `kernel/test_backend_parity.py` | `DataPlotter` 换 `backend` 对照 | 两个后端的分组参数约定相同；同一个 `Group` 画出的图和曲线一致（五种画法）；渲染前校验回调配置，工厂为另一个后端造的回调（含合并后的）提前报「后端不一致」 |
+| `kernel/test_html_export.py` | `src/plotlib/html_export.py` | 导出页面的画框尺寸、侧边面板位置、占位符全部填写、不修改 Figure |
+| `kernel/test_scripts.py` | `scripts/` 下的 6 个实验脚本 | 每个脚本用列标题相符的小数据跑完 `main(path, show=False)`，图的数量对、不关调用方的图窗；导入不画图；Bode 全部无峰时跳过峰图并提示，多峰时柱状图与汇总图用同一个峰；交互图脚本把页面写到指定位置 |
+| `tools/test_data_reorder_qt.py` | `tools/data_reorder_qt.py`（Qt 版） | 插入与勾选保留、中点吸附、改序号、鼠标拖动；没装 PySide6 时跳过 |
+| `gui/test_gui_figure_windows.py` | `src/plotlib_gui/figure_windows.py`（图窗管理：MDI 子窗口的开、关、隐藏和名额；offscreen 运行） | 名额只算可见窗口、先进先出，最小化的窗口再打开时还原，已可见的只激活不重排，隐藏让出名额、恢复后排到队尾，标题栏关闭即注销，当前图窗不落在隐藏或关闭的窗口上，每次变化都通知；删批次关掉这批可见和隐藏的窗口、别的批次不动；matplotlib 图挂到 Qt 画布并配工具条，Plotly 写成临时页面加载、plotly.js 只写一份、关窗删页面；matplotlib 窗口等比缩放（英寸不变、dpi 跟画布宽度、长宽比不变、文字比例不变、关窗还原 dpi，画布被压成零宽时跳过换算、恢复后照常，窗口销毁后批次里的图仍能单独保存成原尺寸） |
+| `gui/test_gui_forms.py` | `src/plotlib_gui/forms.py`（写方向：表单字典 ⇄ 绘图设置，不需要 Qt） | 规范化设置往返相等（曲线、柱状、各种边界：单端范围、颜色条标题的两种空值、无右侧图层的右轴设置、整数和字符串系列键）；面板的非规范写法（省略、显式 None、两端空的范围、tuple，含省略滑块累积开关按关闭处理）转出同一设置；转出的设置能直接画图；没选数据集、图尺寸半填、选项超范围、系列键混用、表单表达不了的设置都报 `ValueError`；防漂移：表单字典的键 = 库字段 − 不开放字段，外观设置 = `DataPlotter` 构造参数 − 5 个；首次打开的初值全部取库默认值、按数据集换通道（默认通道不存在时取第一个，曲线 Y 尽量和 X 不同，画法跟着入口） |
+| `gui/test_gui_views.py` | `src/plotlib_gui/views.py`（读方向：Session 的记录 → 组件要的普通数据，不需要 Qt） | 数据集下拉与目录（导入、派生、来源已删三种 `parent`），下拉里同名数据集补来源（文件夹名 → 路径 → 编号），目录悬停来源（文件路径、父数据集名、父已删时编号）；通道、样品、预览列与库一致（样品名同 `plan.sample_name`，没有单位时表头补「通道 N」）；分组只带四个样式键、成员按配置顺序、自定义字段不进界面；结果目录各类批次的标题（按样品、全部样品、柱状图、Plotly「全部页」、按分组），窗口状态默认关闭、只有可见窗口能标为激活 |
+| `gui/test_gui_wiring.py` | `src/plotlib_gui/wiring.py`（接线：面板信号 → Session 动作，Session 通知 → 面板刷新；offscreen 运行） | 导入后目录选中、菜单可用，同名的两个文件目录行只显示名称、悬停各显示完整路径、绘图下拉带文件夹名，新建 / 编辑 / 删除分组后分组页跟着变，数据预览按格读到正确的值；分组分组编辑器开着时（非模态）用窗口级鼠标点击切到另一个数据集，改动仍落在原数据集；目录双击和右键菜单按那一行的编号做（同名两个数据集、对非当前行预览、新建分组、删除），预览只开一个窗口、换内容复用，被批次引用时拒绝删除并报出批次编号，删掉这批后能删，删别的行保留当前选择、删当前行清空选择，预览显示的数据集被删后清空；绘图开始时忙碌提示已经可见、已经画过、光标是等待光标，让步期间定时器触发的第二次「绘制」被忽略、关掉表单不出错，失败后也能再画；曲线图、柱状图表单提交出一批、同种表单只开一个、关掉重开回填上次提交的设置（转回设置相等），开着的表单随分组更新，菜单选散点图而上次没有散点图层时给新表单，表单开着时切换折线 / 散点菜单复用同一表单、草稿不变、新增图层跟着菜单的画法；导入、绘图、分组、删批次失败时弹错误详情、状态栏报错、Session 不变，状态栏「查看详情」和自动弹窗是同一段全文（含调用栈）；面板刷新出错时动作照样成功，错误交给 excepthook 报「界面出错」（「查看详情」同样带调用栈），钩子自己出错、重入或主窗口已销毁时不递归、不抛出；画完开这批的窗口、目录标出可见与当前，关窗后目录变「已关闭」、从目录重开，目录右键隐藏后变「已隐藏」、双击恢复原窗口，这些窗口变化都不整树重建目录，数据集改名后批次标题跟着变（整树刷新），删批次先关窗口再交还图；只有通道 0 的数据集，首次打开的柱状图选通道 0 并能直接画出，散点入口的首个图层是散点 |
+| `gui/test_gui_session.py` | `src/plotlib_gui/` 的 `requests.py`、`translate.py`、`session.py`（桌面程序的 Session 层，不需要 Qt） | `build_plotter` 与手写库调用画出的结果一致（外观、坐标轴、右轴回调只在有右侧图层时给、颜色条只在有颜色映射时给、柱状图），Plotly 滑块与手写库调用一致（多页总带翻页滑块，累积开关决定逐页或累积；单页只在开启累积且曲线多于一条时加累积的曲线滑块；Matplotlib 忽略开关）；不合法的设置由库报错、原样传上来、不留图；`Session` 的动作先改状态再通知、失败时状态 / 通知 / 图窗都不变、编号失败不占用；批次按画图时的分组快照重画（改分组、导入新数据后不变）；后端不导入 Qt 的模块（含共享类型）在新进程里导入时不加载 PySide6；分组增删改（编辑是补丁：None 删键、其余保留）、数据集改名、被批次引用的数据集不能删、删除批次释放图、编号不重用 |
+| `gui/test_gui_panels.py` | `src/plotlib_gui/main_window.py` 和 `panels/`（前端组件的离屏回归，前端维护） | Qt 启动参数；曲线窗中英文首屏及矮窗滚动；绘图表单回填时屏蔽子控件信号，缺失通道阻止绘制，保留已有图层和 Plotly 草稿；目录来源提示、同名数据集动作的目标、组页编辑和删除、确认删除和刷新选择；结果目录导出范围、窗口三态及局部更新时保留选择和折叠状态；宽图窗拖动、宽屏多图平铺、最小化排布和关闭隐藏窗口；快捷栏和菜单状态；多行提示与错误详情 |
+| `tools/test_groups_code.py` | 重排工具（Qt 版）生成的 groups 代码 | 生成的代码能执行且被 `Group` 接受（单样品组、多样品组按书写顺序）；线型是标准写法（前 4 组 solid / dash / dashdot / dot，之后自定义虚线）；序数词组名（1st、2nd、11th、21st…） |
 
 ## 测试数据与环境（conftest.py）
 
@@ -456,11 +464,12 @@ VS Code：侧边栏烧杯图标 → 顶部 ▶ 跑全部；列表不全时点 �
 覆盖率报告中剩下没测到的行：
 - `dataloader.py` 的文件对话框本身（需要真实 GUI）
 - 各处「理论上走不到」的防御性检查、`__repr__`
-- `tools/`（data_reorder 两个工具除外）、`learning/gui/`、`scripts/`：界面和脚本，不做自动化测试，仍靠手动运行检查
+- `tools/`（`data_reorder_qt.py` 除外）、`learning/gui/`、`scripts/`：界面和脚本，不做自动化测试，仍靠手动运行检查
 
 ## 新增测试时的约定
 
-1. **文件**：测 `src/plotlib/xxx.py` 就写在 `tests/test_xxx.py`；测试函数以 `test_` 开头。
+1. **文件**：测 `src/plotlib/xxx.py` 就写在 `tests/kernel/test_xxx.py`；桌面程序写在 `tests/gui/test_gui_xxx.py`，小工具写在 `tests/tools/`。测试函数以 `test_` 开头。
+   三个目录里的文件名不能重名：目录没有 `__init__.py`，pytest 按文件名导入测试模块。
    **绘图按层放**：分组规则只在 `test_plot_plan.py` 测；后端文件只测「把计划画对」和后端独有的功能；两个后端都要满足的约定写在 `test_backend_parity.py`，对 `backend` 参数化。
 2. **命名**：测试名写成「行为」，如 `test_group_config_is_not_modified`，让 `pytest -v` 的输出本身就是一份清单；docstring 写一句「为什么要测」。
 3. **数据**：用 `eis_dataset` 或 `make_dataset` 造小数据，数值设计成能心算；不要读真实数据文件。

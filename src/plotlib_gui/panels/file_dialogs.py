@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 
 from plotlib_gui.i18n import ui_text
 from plotlib_gui.panels.form_fields import ChoiceField
-from plotlib_gui.theme.qt_theme import ElidedLabel, make_label
+from plotlib_gui.theme.qt_theme import ElidedLabel, make_dialog_footer, make_label
 from plotlib_gui.view_types import ExportFormat, ExportScope, ExportValues
 
 
@@ -37,6 +37,8 @@ class ImportDialog(QDialog):
         self._path.setPlaceholderText(ui_text("import.path_placeholder"))
         browse = QPushButton(ui_text("common.browse"))
         browse.setProperty("density", "compact")
+        browse.setProperty("role", "browseButton")
+        browse.setProperty("variant", "neutral")
         browse.clicked.connect(self._browse)
         path_row = QHBoxLayout()
         path_row.setSpacing(8)
@@ -61,6 +63,7 @@ class ImportDialog(QDialog):
         form.addRow(hint)
 
         cancel = QPushButton(ui_text("common.cancel"))
+        cancel.setProperty("variant", "neutral")
         cancel.clicked.connect(self.reject)
         self._submit = QPushButton(ui_text("import.submit"))
         self._submit.setProperty("variant", "primary")
@@ -68,8 +71,7 @@ class ImportDialog(QDialog):
         self._submit.clicked.connect(self.accept)
         self._submit.setEnabled(False)
         self._path.textChanged.connect(lambda text: self._submit.setEnabled(bool(text.strip())))
-        buttons = QHBoxLayout()
-        buttons.setSpacing(8)
+        footer, buttons = make_dialog_footer()
         buttons.addStretch()
         buttons.addWidget(cancel)
         buttons.addWidget(self._submit)
@@ -79,7 +81,7 @@ class ImportDialog(QDialog):
         layout.setSpacing(16)
         layout.addWidget(make_label(ui_text("import.title"), "heading"))
         layout.addLayout(form)
-        layout.addLayout(buttons)
+        layout.addWidget(footer)
         self.setTabOrder(self._path, browse)
         self.setTabOrder(browse, self._columns)
         self.setTabOrder(self._columns, cancel)
@@ -138,6 +140,8 @@ class ExportDialog(QDialog):
         self._path_label.setBuddy(self._path)
         browse = QPushButton(ui_text("common.browse"))
         browse.setProperty("density", "compact")
+        browse.setProperty("role", "browseButton")
+        browse.setProperty("variant", "neutral")
         browse.clicked.connect(self._browse)
         path_row = QHBoxLayout()
         path_row.setSpacing(8)
@@ -153,13 +157,13 @@ class ExportDialog(QDialog):
         form.addRow(self._path_label, path_row)
 
         cancel = QPushButton(ui_text("common.cancel"))
+        cancel.setProperty("variant", "neutral")
         cancel.clicked.connect(self.reject)
         self._submit = QPushButton(ui_text("common.export"))
         self._submit.setProperty("variant", "primary")
         self._submit.setDefault(True)
         self._submit.clicked.connect(self.accept)
-        buttons = QHBoxLayout()
-        buttons.setSpacing(8)
+        footer, buttons = make_dialog_footer()
         buttons.addStretch()
         buttons.addWidget(cancel)
         buttons.addWidget(self._submit)
@@ -170,7 +174,7 @@ class ExportDialog(QDialog):
         layout.addWidget(make_label(ui_text("export.title"), "heading"))
         layout.addWidget(self._title)
         layout.addLayout(form)
-        layout.addLayout(buttons)
+        layout.addWidget(footer)
         self._scope.currentIndexChanged.connect(self._refresh_scope)
         self._format.currentIndexChanged.connect(self._refresh_format)
         self._path.textChanged.connect(self._record_path)

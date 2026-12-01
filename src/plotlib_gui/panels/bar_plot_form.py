@@ -2,6 +2,7 @@
 
 from collections.abc import Iterable, Sequence
 from copy import deepcopy
+from inspect import signature
 from typing import cast
 
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
@@ -20,11 +21,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from plotlib.plotter import DataPlotter
 from plotlib.style import HATCHES
 from plotlib_gui.i18n import ui_choices, ui_text
-from plotlib_gui.panels.form_fields import ChoiceField, ColorField, NumberField, style_icon
+from plotlib_gui.panels.form_fields import STYLE_LABELS, ChoiceField, ColorField, NumberField, blocked_signals, style_icon
 from plotlib_gui.panels.plot_style_dialog import PlotStyleButton
-from plotlib_gui.theme.qt_theme import make_label, plain_tooltip
+from plotlib_gui.theme.qt_theme import make_dialog_footer, make_label, plain_tooltip
 from plotlib_gui.view_types import (
     BarFormValues,
     BarSeriesStyleEntry,
@@ -79,6 +81,7 @@ class ChannelOrder(QWidget):
 
         for button in (self._add, self._up, self._down, self._remove):
             button.setProperty("density", "compact")
+            button.setProperty("variant", "neutral")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
@@ -97,6 +100,9 @@ class ChannelOrder(QWidget):
 
     def values(self) -> list[int]:
         return [self._list.item(row).data(_ID_ROLE) for row in range(self._list.count())]
+
+    def has_missing_channels(self) -> bool:
+        return any(channel not in self._names for channel in self.values())
 
     def set_values(self, channels: list[int]):
         current = self._list.currentItem()
@@ -178,12 +184,6 @@ type _SeriesKey = int | str
 type _Context = tuple[int | None, str]
 type _DraftValue = ColorValue | float
 
-_HATCH_LABELS = {
-    "slash": "hatch.slash", "backslash": "hatch.backslash", "vertical": "hatch.vertical", "horizontal": "hatch.horizontal",
-    "cross": "hatch.cross", "x": "hatch.diagonal_cross", "dot": "hatch.dot", "none": "hatch.none",
-}
-
-
 class BarSeriesStyles(QWidget):
     changed = Signal()
 
@@ -201,7 +201,7 @@ class BarSeriesStyles(QWidget):
 
         self._hatch = ChoiceField([(ui_text("common.default"), None)])
         for option in HATCHES:
-            key = _HATCH_LABELS.get(option)
+            key = STYLE_LABELS["hatch"].get(option)
             self._hatch.addItem(style_icon("hatch", option), ui_text(key) if key else option, option)
         self._hatch.currentIndexChanged.connect(lambda: self._edit_field("hatch", self._hatch.currentData()))
 
@@ -332,7 +332,7 @@ _REDUCTIONS = (
 )
 _ERRORS = (("common.none", None), ("bar.std", "std"), ("bar.sem", "sem"))
 _MODES = (("bar.mode_group", "group"), ("bar.mode_stack", "stack"))
-_DEFAULT_WIDTH = 0.8
+_DEFAULT_WIDTH = float(signature(DataPlotter.plot_bars).parameters["width"].default)
 
 
 class BarPlotForm(QDialog):
@@ -372,7 +372,7 @@ class BarPlotForm(QDialog):
         self._reduce = ChoiceField(ui_choices(_REDUCTIONS))
         self._errors = ChoiceField(ui_choices(_ERRORS))
         self._mode = ChoiceField(ui_choices(_MODES))
-        self._width = NumberField("0.8")
+        self._width = NumberField(str(_DEFAULT_WIDTH))
         self._width.setToolTip(ui_text("bar.width_hint"))
         self._legend_mode = ChoiceField(ui_choices((
             ("common.auto", "auto"), ("common.no_legend_title", None), ("common.custom", "custom"),
@@ -428,9 +428,9 @@ class BarPlotForm(QDialog):
         self._plot.setDefault(True)
         self._plot.clicked.connect(self._submit)
         close = QPushButton(ui_text("common.close"))
+        close.setProperty("variant", "neutral")
         close.clicked.connect(self.reject)
-        buttons = QHBoxLayout()
-        buttons.setSpacing(8)
+        footer, buttons = make_dialog_footer()
         buttons.addWidget(self.plot_style)
         buttons.addWidget(self._input_status)
         buttons.addStretch()
@@ -443,7 +443,7 @@ class BarPlotForm(QDialog):
         layout.addWidget(make_label(ui_text("bar.title"), "heading"))
         layout.addLayout(top)
         layout.addWidget(self._tabs, 1)
-        layout.addLayout(buttons)
+        layout.addWidget(footer)
 
         self._dataset.currentIndexChanged.connect(self._on_dataset_changed)
         self._series.currentIndexChanged.connect(self._on_series_changed)
@@ -491,20 +491,21 @@ class BarPlotForm(QDialog):
         }
 
     def set_values(self, values: BarFormValues):
-        with QSignalBlocker(self):
-            self._select_dataset(values.get("dataset"))
-            self.channels.set_values(values.get("channels", [1]))
-            self._x.set_value(values.get("x", "sample"))
-            self._series.set_value(values.get("series", "channel"))
-            self._reduce.set_value(values.get("reduce"))
-            self._errors.set_value(values.get("errors"))
-            self._mode.set_value(values.get("mode", "group"))
-            self._width.set_number(values.get("width", _DEFAULT_WIDTH))
-            self._backend.set_value(values.get("backend", "matplotlib"))
-            title = values.get("legend_title", "auto")
+        with blocked_signals(self._x, self._series, self._reduce, self._errors, self._mode,
+                             self._width, self._backend, self._legend_mode, self._legend_title):
+            self._select_dataset(values["dataset"])
+            self.channels.set_values(values["channels"])
+            self._x.set_value(values["x"])
+            self._series.set_value(values["series"])
+            self._reduce.set_value(values["reduce"])
+            self._errors.set_value(values["errors"])
+            self._mode.set_value(values["mode"])
+            self._width.set_number(values["width"])
+            self._backend.set_value(values["backend"])
+            title = values["legend_title"]
             self._legend_mode.set_value(title if title in ("auto", None) else "custom")
             self._legend_title.setText(title if title not in ("auto", None) else "")
-            self.styles.set_values((self._dataset.currentData(), self._series.currentData()), values.get("styles") or [])
+            self.styles.set_values((self._dataset.currentData(), self._series.currentData()), values["styles"])
             self.plot_style.set_values(values)
         self._refresh_series()
         self._refresh_controls()
@@ -554,6 +555,8 @@ class BarPlotForm(QDialog):
         dataset_available = self._dataset.currentData() is not None and self._dataset.has_enabled_selection()
         if dataset_available and not has_channels:
             hint = ui_text("bar.add_channel_hint")
+        elif dataset_available and self.channels.has_missing_channels():
+            hint = ui_text("common.channels_missing")
         elif dimensions.count("channel") != 1:
             hint = ui_text("bar.same_dimension")
         elif "group" in dimensions and self._groups == []:

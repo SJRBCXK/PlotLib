@@ -1,6 +1,6 @@
 """The dataset, group and figure tabs in the workbench catalog."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from PySide6.QtCore import (
     QModelIndex,
@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMenu,
+    QMessageBox,
     QPushButton,
     QStackedWidget,
     QStyle,
@@ -33,19 +34,38 @@ from PySide6.QtWidgets import (
 from plotlib_gui.i18n import ui_text
 from plotlib_gui.panels.form_fields import style_icon
 from plotlib_gui.theme.qt_theme import make_label, plain_tooltip
-from plotlib_gui.view_types import DatasetItem, FigureKey, GroupItem, ResultItem
+from plotlib_gui.view_types import DatasetItem, FigureKey, GroupItem, ResultItem, WindowState
+
+
+class _CatalogTree(QTreeWidget):
+    enter_pressed = Signal()
+
+    def keyPressEvent(self, event: QKeyEvent):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            if not event.isAutoRepeat():
+                self.enter_pressed.emit()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
 
 # Datasets
 
+_DATASET_SOURCE_ROLE = Qt.ItemDataRole.UserRole + 1
+
+
 class DataSetList(QWidget):
     current_changed = Signal(object)  # int or None
+    preview_requested = Signal(int)
+    manage_groups_requested = Signal(int)
+    new_group_requested = Signal(int)
+    delete_requested = Signal(int)
 
     def __init__(self):
         super().__init__()
         self._items: dict[int, QTreeWidgetItem] = {}
 
-        self._tree = QTreeWidget()
+        self._tree = _CatalogTree()
         self._tree.setObjectName("datasetTree")
         self._tree.setAccessibleName(ui_text("catalog.dataset_tree"))
         self._tree.setHeaderHidden(True)
@@ -54,6 +74,8 @@ class DataSetList(QWidget):
         self._tree.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._tree.setTextElideMode(Qt.TextElideMode.ElideRight)
         self._tree.setAllColumnsShowFocus(True)
+        self._tree.setExpandsOnDoubleClick(False)
+        self._tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
 
         self._empty = make_label(ui_text("catalog.no_datasets"), "empty")
         self._empty.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
@@ -66,6 +88,9 @@ class DataSetList(QWidget):
         layout.addWidget(self._content)
 
         self._tree.itemSelectionChanged.connect(self._emit_current)
+        self._tree.itemDoubleClicked.connect(self._preview_item)
+        self._tree.enter_pressed.connect(self._preview_selection)
+        self._tree.customContextMenuRequested.connect(self._context_menu)
 
     def set_datasets(self, datasets: Sequence[DatasetItem]):
         current_id = self.current_id()
@@ -79,6 +104,7 @@ class DataSetList(QWidget):
                 source = dataset.get("source")
                 item = QTreeWidgetItem([name])
                 item.setData(0, Qt.ItemDataRole.UserRole, dataset_id)
+                item.setData(0, _DATASET_SOURCE_ROLE, source)
                 item.setToolTip(0, plain_tooltip(f"{name}\n{source}" if source else name))
                 self._items[dataset_id] = item
 
@@ -112,6 +138,69 @@ class DataSetList(QWidget):
 
     def _emit_current(self):
         self.current_changed.emit(self.current_id())
+
+    def _preview_item(self, item: QTreeWidgetItem):
+        self.preview_requested.emit(item.data(0, Qt.ItemDataRole.UserRole))
+
+    def _preview_selection(self):
+        dataset_id = self.current_id()
+        if dataset_id is not None:
+            self.preview_requested.emit(dataset_id)
+
+    def _context_menu(self, position: QPoint):
+        item = self._tree.itemAt(position)
+        if item is None:
+            return
+        dataset_id = item.data(0, Qt.ItemDataRole.UserRole)
+        self._tree.setCurrentItem(item)
+        menu = self._dataset_menu(dataset_id)
+        menu.exec(self._tree.viewport().mapToGlobal(position))
+        menu.deleteLater()
+
+    def _dataset_menu(self, dataset_id: int) -> QMenu:
+        menu = QMenu(self)
+        menu.addAction(ui_text("common.data_preview"), lambda: self.preview_requested.emit(dataset_id))
+        menu.addAction(ui_text("catalog.manage_groups"), lambda: self._manage_groups(dataset_id))
+        menu.addAction(ui_text("workspace.new_group_action"), lambda: self.new_group_requested.emit(dataset_id))
+        menu.addSeparator()
+        menu.addAction(ui_text("catalog.delete_dataset"), lambda: self._confirm_delete(dataset_id))
+        return menu
+
+    def _manage_groups(self, dataset_id: int):
+        item = self._items.get(dataset_id)
+        if item is not None:
+            self._tree.setCurrentItem(item)
+            self.manage_groups_requested.emit(dataset_id)
+
+    def _delete_confirmation(self, dataset_id: int) -> QMessageBox:
+        item = self._items[dataset_id]
+        name = item.text(0)
+        source = item.data(0, _DATASET_SOURCE_ROLE)
+        label = ui_text("catalog.dataset_with_source", name=name, source=source) if source else name
+        if any(other_id != dataset_id and other.text(0) == name and other.data(0, _DATASET_SOURCE_ROLE) == source
+               for other_id, other in self._items.items()):
+            label = ui_text("catalog.dataset_with_id", name=label, id=dataset_id)
+
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle(ui_text("catalog.delete_dataset_title"))
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setText(ui_text("catalog.delete_dataset_prompt", dataset=label))
+        dialog.addButton(ui_text("common.delete"), QMessageBox.ButtonRole.DestructiveRole)
+        cancel = dialog.addButton(ui_text("common.cancel"), QMessageBox.ButtonRole.RejectRole)
+        dialog.setDefaultButton(cancel)
+        dialog.setEscapeButton(cancel)
+        return dialog
+
+    def _confirm_delete(self, dataset_id: int):
+        if dataset_id not in self._items:
+            return
+        dialog = self._delete_confirmation(dataset_id)
+        dialog.exec()
+        button = dialog.clickedButton()
+        confirmed = button is not None and dialog.buttonRole(button) == QMessageBox.ButtonRole.DestructiveRole
+        dialog.deleteLater()
+        if confirmed:
+            self.delete_requested.emit(dataset_id)
 
 
 # Groups
@@ -150,8 +239,9 @@ class _GroupRow(QStyledItemDelegate):
             align = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
             name = painter.fontMetrics().elidedText(index.data(), Qt.TextElideMode.ElideRight, name_width)
             painter.drawText(QRect(rect.x(), rect.y(), name_width, 20), align, name)
+            icon_mode = QIcon.Mode.Selected if selected else QIcon.Mode.Normal
             for offset, icon in enumerate(reversed(icons)):
-                icon.paint(painter, rect.right() - 19 - 24 * offset, rect.y(), 20, 20)
+                icon.paint(painter, rect.right() - 19 - 24 * offset, rect.y(), 20, 20, mode=icon_mode)
 
             font.setWeight(QFont.Weight.Normal)
             font.setPixelSize(13)
@@ -165,7 +255,7 @@ class _GroupRow(QStyledItemDelegate):
 
 
 class GroupList(QWidget):
-    add_requested = Signal(int)
+    add_requested = Signal(int)  # 旧接线仍连接此信号，迁移后移除。
     edit_requested = Signal(int, str)
     delete_requested = Signal(int, str)
 
@@ -173,13 +263,13 @@ class GroupList(QWidget):
         super().__init__()
         self._dataset_id: int | None = None
 
-        self._add = QPushButton(ui_text("groups.new"))
-        self._add.setProperty("variant", "primary")
         self._edit = QPushButton(ui_text("groups.edit"))
         self._delete = QPushButton(ui_text("common.delete"))
+        self._edit.setProperty("variant", "neutral")
+        self._delete.setProperty("variant", "neutral")
         toolbar = QHBoxLayout()
         toolbar.setSpacing(8)
-        for button in (self._add, self._edit, self._delete):
+        for button in (self._edit, self._delete):
             button.setProperty("density", "compact")
             toolbar.addWidget(button)
         toolbar.addStretch()
@@ -202,7 +292,6 @@ class GroupList(QWidget):
         layout.addLayout(toolbar)
         layout.addWidget(self._content, 1)
 
-        self._add.clicked.connect(self._add_group)
         self._edit.clicked.connect(self._edit_group)
         self._delete.clicked.connect(self._delete_group)
         self._list.itemSelectionChanged.connect(self._update_buttons)
@@ -239,14 +328,9 @@ class GroupList(QWidget):
         return items[0].text() if items else None
 
     def _update_buttons(self):
-        self._add.setEnabled(self._dataset_id is not None)
         selected = self._selected_name() is not None
         self._edit.setEnabled(selected)
         self._delete.setEnabled(selected)
-
-    def _add_group(self):
-        if self._dataset_id is not None:
-            self.add_requested.emit(self._dataset_id)
 
     def _edit_group(self):
         name = self._selected_name()
@@ -283,18 +367,6 @@ def _window_indicator(active: bool | None, *, hidden: bool = False) -> QIcon:
     return icon
 
 
-class _ResultView(QTreeWidget):
-    enter_pressed = Signal()
-
-    def keyPressEvent(self, event: QKeyEvent):
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            if not event.isAutoRepeat():
-                self.enter_pressed.emit()
-            event.accept()
-            return
-        super().keyPressEvent(event)
-
-
 class ResultTree(QWidget):
     open_requested = Signal(int, object)
     hide_requested = Signal(int, object)
@@ -304,11 +376,12 @@ class ResultTree(QWidget):
     def __init__(self):
         super().__init__()
         self._rows: dict[_RowKey, QTreeWidgetItem] = {}
+        self._window_statuses: dict[tuple[int, FigureKey], tuple[WindowState, bool]] = {}
         self._open_icon = _window_indicator(False)
         self._active_icon = _window_indicator(True)
         self._hidden_icon = _window_indicator(False, hidden=True)
         self._closed_icon = _window_indicator(None)
-        self._tree = _ResultView()
+        self._tree = _CatalogTree()
         self._tree.setObjectName("resultTree")
         self._tree.setAccessibleName(ui_text("result.catalog"))
         self._tree.setHeaderHidden(True)
@@ -339,6 +412,7 @@ class ResultTree(QWidget):
         with QSignalBlocker(self._tree):
             self._tree.clear()
             self._rows.clear()
+            self._window_statuses.clear()
             for batch in batches:
                 batch_id = batch["id"]
                 title = batch["title"]
@@ -354,29 +428,50 @@ class ResultTree(QWidget):
                     title = figure["title"]
                     item = QTreeWidgetItem(root, [title])
                     item.setData(0, _ID_ROLE, key)
-                    window_state = figure["window_state"]
-                    item.setData(0, _WINDOW_STATE_ROLE, window_state)
-                    if window_state == "closed":
-                        item.setIcon(0, self._closed_icon)
-                        state = ui_text("result.closed")
-                    elif window_state == "hidden":
-                        item.setIcon(0, self._hidden_icon)
-                        state = ui_text("result.hidden")
-                    elif figure["active"]:
-                        item.setIcon(0, self._active_icon)
-                        state = ui_text("result.active")
-                    else:
-                        item.setIcon(0, self._open_icon)
-                        state = ui_text("result.open")
-                    description = f"{title} · {state}"
-                    item.setToolTip(0, plain_tooltip(description))
-                    item.setData(0, Qt.ItemDataRole.AccessibleTextRole, description)
+                    state = figure["window_state"]
+                    active = state == "visible" and figure["active"]
+                    self._render_window_state(item, state, active)
                     self._rows[(batch_id, key)] = item
+                    if state != "closed":
+                        self._window_statuses[(batch_id, key)] = (state, active)
                 root.setExpanded(expanded.get((batch_id,), True))
 
             if current in self._rows:
                 self._tree.setCurrentItem(self._rows[current])
         self._content.setCurrentWidget(self._tree if batches else self._empty)
+
+    def set_window_states(
+        self, states: Mapping[tuple[int, FigureKey], WindowState], active: tuple[int, FigureKey] | None,
+    ):
+        """更新现有图形行。快照省略的窗口视为关闭。"""
+        previous = self._window_statuses
+        current: dict[tuple[int, FigureKey], tuple[WindowState, bool]] = {
+            key: (state, state == "visible" and key == active)
+            for key, state in states.items()
+            if state != "closed" and key in self._rows
+        }
+        closed: tuple[WindowState, bool] = ("closed", False)
+        with QSignalBlocker(self._tree):
+            for key in previous.keys() | current.keys():
+                status = current.get(key, closed)
+                if previous.get(key, closed) != status:
+                    self._render_window_state(self._rows[key], *status)
+        self._window_statuses = current
+
+    def _render_window_state(self, item: QTreeWidgetItem, state: WindowState, active: bool):
+        if state == "closed":
+            icon, label = self._closed_icon, ui_text("result.closed")
+        elif state == "hidden":
+            icon, label = self._hidden_icon, ui_text("result.hidden")
+        elif active:
+            icon, label = self._active_icon, ui_text("result.active")
+        else:
+            icon, label = self._open_icon, ui_text("result.open")
+        description = f"{item.text(0)} · {label}"
+        item.setData(0, _WINDOW_STATE_ROLE, state)
+        item.setIcon(0, icon)
+        item.setToolTip(0, plain_tooltip(description))
+        item.setData(0, Qt.ItemDataRole.AccessibleTextRole, description)
 
     def _row_key(self, item: QTreeWidgetItem | None) -> _RowKey | None:
         if item is None:

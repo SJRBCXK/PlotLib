@@ -18,7 +18,8 @@ from plotlib.plan import color_positions
     ([9, 0, 5, 5, 0], {0: 0, 5: 1/3, 9: 2/3}),     # 乱序、重复：sample_idx 每列记一次样品号
     ([7],             {7: 0}),                     # 单个样品：0/1，不会除以零
     ([],              {}),                         # 没有样品就没有映射
-], ids=['sparse', 'contiguous', 'unordered_repeated', 'single', 'empty'])
+    (iter([9, 0, 5, 5]), {0: 0, 5: 1/3, 9: 2/3}),  # 迭代器只能读一遍（审阅 II 的 K11：曾除以零）
+], ids=['sparse', 'contiguous', 'unordered_repeated', 'single', 'empty', 'iterator'])
 def test_color_positions(sample_ids, expected):
     assert color_positions(sample_ids) == pytest.approx(expected)
 

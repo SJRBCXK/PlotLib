@@ -28,6 +28,30 @@ def test_select_by_samples(eis_dataset):
     assert sel.sample_idx == [1, 1, 1, 2, 2, 2]        # 样品号保持原值
 
 
+def test_index_inputs_reject_bool_and_accept_numpy_ints(eis_dataset):
+    """
+    编号入口不把 bool 当编号（审阅 II 的 K6，bool 是 int 的子类，True 会被当成 1）：Group 的 num、select 的编号和
+    'samples'、DataTransformer 的 indicies，传 True、[False, True]、np.bool_ 都报错（[False, True] 曾被 NumPy 当成布尔掩码）。
+    传 NumPy 整数和传 int 的结果一样。
+    """
+    from plotlib.group import Group
+    from plotlib.processor import DataTransformer
+
+    entries = [   # 入口（收一个编号或编号列表，返回可比较的结果）、传 bool 时报的错
+        (lambda v: Group(eis_dataset, {'A': {'num': v}}).sample_ids('A'), TypeError),
+        (lambda v: select(eis_dataset, v).initial_idx, TypeError),
+        (lambda v: select(eis_dataset, 'samples', v if isinstance(v, list) else [v]).initial_idx, ValueError),
+        (lambda v: DataTransformer(eis_dataset).apply(indicies=v, extended=False).data.tolist(), TypeError),
+        (lambda v: DataTransformer(eis_dataset).Reduce('mean', indicies=v, extended=False).data.tolist(), TypeError),
+    ]
+    for i, (entry, error) in enumerate(entries):
+        for bad in (True, [False, True], np.bool_(True)):
+            with pytest.raises(error):
+                entry(bad)
+        for plain, numpy_ints in ((1, np.int64(1)), ([0, 2], [np.int64(0), np.int32(2)])):
+            assert entry(numpy_ints) == entry(plain), (i, plain)
+
+
 def test_select_missing_samples_raises(eis_dataset):
     """样品号写错（数据集里没有）→ ValueError，列出找不到的样品号。回归（1.0 发布前复审）：曾静默只选出存在的。"""
     with pytest.raises(ValueError, match=r"找不到样品号：\[77\]"):

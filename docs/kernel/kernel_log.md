@@ -1392,7 +1392,7 @@ backends/matplotlib_backend.py      backends/plotly_backend.py
 
 ### 步骤 8：让脚本可复现（2026-11-26，619 passed，未提交）
 
-按第 5 节步骤 8 的用户决定执行。
+按第 5 节步骤 8 的用户决定执行。计划原文 12-01 从内核计划 5.4 归档到本节末尾「计划原文」。
 
 - **测试先行**：新文件 `tests/test_scripts.py`，一条 `test_scripts_run` 循环 7 个场景（6 个脚本，Bode 有峰 / 全部无峰各一），
   `rows()` 按列标题造数据（第 0 列各样品相同；其余列按样品号放大，正值，组间差、比不为 0；tan δ、应力按场景给形状）。
@@ -1414,6 +1414,40 @@ backends/matplotlib_backend.py      backends/plotly_backend.py
   → 柱状图改为 `DataPlotter(f_delta_peak, plotrange=1)`、不写 `reduce`（只用第一个峰那一行，缺频率就不画）；
   测试加「两个峰、第一个峰缺频率」场景，断言 tan δ 柱是第一个峰的值、频率柱不画（修复前画出 4.0 Hz）。
 
+#### 计划原文（原内核计划 5.4，2026-12-01 归档）
+
+脚本现在导入即执行、数据靠弹窗选，改了库之后只能逐个手动点。
+改法：每个脚本的主体包进 `main(path=None)`，末尾 `if __name__ == "__main__": main()`，路径交给 `load_data(path)`。
+测试：每个脚本一条冒烟测试，用 conftest 的 `make_dataset` 造列数相符的小数据（压电 6 列、EIS 8 或 10 列、拉伸 5 列，列标题和脚本里 `select(...)` 用到的一致），
+调用 `main(path)`，断言能跑完、图的数量符合预期。教学点：`plt.show()` 在测试里怎么处理。
+
+**11-26 用户定（全部按建议）：**
+
+- `plt.show()`：`main(path=None, show=True)`，测试传 `show=False`（甲；不用 monkeypatch 藏在测试里，GUI 等别处调用也能不弹窗）。
+  测试的 Agg 后端没有窗口，`plt.show()` 不阻塞但会发 UserWarning。`piezo_interactive.py` 没有 `plt.show()`，改为 `main(path=None, output=OUTPUT_HTML)`。
+- 模块顶层的常量、分组配置、格式化器、自定义函数留在原处（纯定义，导入不画图）；只把加载、计算、绘图包进 `main`。
+  命名、空分节、注释掉的备用方案等写法不动。
+- `test` 依赖加 `plotlib[analysis]`（scipy），Bode 脚本也被测试覆盖。
+- Bode 脚本全部样品无峰时 `IndexError` → 顺手修：没有峰时跳过汇总图和柱状图，打印一句提示。多峰取第一个（`reduce='first'`）不动；
+  EIS `rev_camp` 按行配对只在注释里写明前提（各样品频率相同、按行对齐），不改逻辑。
+- `select_demo.py` 也包进 `main`，冒烟测试只断言能跑完。
+- 测试里临时调高 matplotlib 的 20 张图提醒线（压电脚本约 49 张图）；完成后第 1 节「不运行脚本、用 ast 检查导入」改为跑 `tests/test_scripts.py`。
+
+**测试期望（1 条，`tests/test_scripts.py::test_scripts_run`，场景在测试里循环）：** 每个脚本写一个列数、列标题与脚本一致的小 CSV，`main(path, show=False)` 跑完，
+图的数量（按样品数、分组数手算）：
+
+| 脚本 | 样品数 | 图数 |
+| --- | --- | --- |
+| `piezo` | 10（分组用到样品 9） | 6 张多线 + 2 张分组 + 1 张合并 + 4 × 10 张逐样品 = 49 |
+| `eis_nyquist` | 18（分组用到样品 17） | 1 + 9 分组 + 18 + 18 双轴 + 1 张模 + 9 张组间差 = 56 |
+| `eis_bode`（有峰） | 18 | 1 + 9 分组 + 1 张电导率比 + 1 张模 + 1 张峰汇总 + 1 张峰柱状图 = 14 |
+| `eis_bode`（全部无峰） | 18 | 12，并打印提示 |
+| `tensile` | 3 | 3 |
+| `select_demo` | 10 | 0 |
+| `piezo_interactive` | 3 | 0，HTML 写进临时目录 |
+
+导入脚本模块本身不画图、不弹窗（导入后图数为 0）。
+
 ### 多线图、xy 的 Y 轴标题被左边裁掉（2026-11-26，621 passed，未提交）
 
 第 6 节待办。用户问标题字号是否常变：轴标题和刻度文字的字号只能通过 `DataPlotter(font_size=...)` 改（默认 22），脚本都不改 → 用户定留固定边距。
@@ -1433,6 +1467,223 @@ backends/matplotlib_backend.py      backends/plotly_backend.py
   开次刻度时不改动定位器，保留 `set_*scale` 装好的原生定位器；代价（这类轴上关掉后不能再由本函数打开）写进 `apply_minor` 的 Notes。
 - `test_minor_ticks_keep_scale_locator` 不变（仍断言 logit、symlog 保留各自的定位器，防止退回线性细分），只改文档字符串。
   另经公开接口核对：`AxisStyle(scale='logit' / 'symlog')` 配默认刻度、配 `TickStyle(minor=True)`，画出后都是 `LogitLocator`、`SymmetricalLogLocator`。
+
+### 第三方完整审阅（II）：回复与排期（2026-12-01，只动文档）
+
+- **核对**：在 `156c4a2` 上用只读脚本逐条复现库的问题。
+  - 复现了：K2、K3、K5、K6、K7、K8、K9（0 列的表）；
+  - 读代码确认的：K1（只有用户自己设置的次刻度格式器返回空字符串时才会触发）、K4（GPT 补了能触发的复现）；
+  - 与审阅描述不符的：只有表头的表格能正常读入；K10 的 `%` 不会触发插值，降为低优先级。
+- **回复**：后端 [`third_party_ii_claude_reply.md`](../reviews/third_party_ii_claude_reply.md)，前端 [`third_party_ii_gpt_reply.md`](../reviews/third_party_ii_gpt_reply.md)。审阅方在 [审阅 II 第六节](../reviews/third_party_ii.md) 综合两份回复给出最终提议，用户同意。和后端回复不同的裁决有：
+  - K3 改为「全部校验通过后再一次写回原字典」，保留 3.1「成功时原地整理 `num`」的约定（GPT 指出后端回复漏看了这条决定）；
+  - K7 分两种情况：组装列时补 NaN，逐行计算遇到行数不同就报错；
+  - M1 只做两处小修；M2 的异常基类按需渐进。
+- **排期**：写进第 5 节步骤 11（11.1～11.12），以及顶部的后端排期表（库排在桌面程序后端的跨端步骤之后）。暂不做的议题进了第 6 节待办：统一的库异常基类、多图层同图叠画。
+- 往来见 `collab/threads.md` 主题 `2026-12-01-review-ii-workflow`。
+
+### 内核计划改成多级标题（2026-12-01，只动文档）
+
+用户要求仿照 `gui_plan.md` 的写法，用多级标题，标题后带日期，方便查找。内容没有删改，只调整了标题和位置：
+
+- 顶部改成「当前状态」加「下次从这里开始」，排期表挪到 5.2；
+- 第 1、2 节拆成小节：1.1 七个动作、1.2 其他约定（新增「计划先行」一条）；2.1～2.6 目标、原则、补充原则、测试约定、用户偏好、暂不做；
+- 第 3 节的数据流图和模块表放进 3.0，命名与 API 文档放进 3.0.1。3.1～3.3 编号不变，别处的引用仍然有效；
+- 第 5 节拆成 5.1 进度表、5.2 后端排期、5.3 步骤 11、5.4 步骤 8、5.5 测试基线；
+- 第 6 节按状态分成 6.1 已排进路线、6.2 记下待定、6.3 已处理，每条一个带日期的四级标题。日期取自条目原文，原文没有写日期的，取 git 历史里首次出现的那天。
+
+发现 3.0 的数据流图和模块表还是步骤 6 时的接口（`plot_multiline` 等、`plan_*_figures`），告诉用户后，用户定一起更新：
+
+- 3.0 按现有代码重写：`plot` / `plot_bars`、`plan_figures` / `plan_bars`、版式规则、`BarSpec`、`Layer`、`ScatterMap`、`bar_layout.py`、`Reduce` / `Group.reduce`，依赖列也按实际的导入核对；
+- 3.0.1 的命名改成现行写法：`Layer`、`by`、`AxesFormatter` 按轴打包；
+- 步骤 8 已经做完，按「阶段结束归档」把计划原文挪到本节「步骤 8」末尾的「计划原文」，计划 5.4 只留指向。
+
+### 步骤 11：审阅 II 内核快修（2026-12-01 起）
+
+#### 11.1 K4：变换失败时不占样品号（2026-12-01，661 passed，pyright 0 错误，Sphinx 零警告）
+
+- **讲**：`DataTransformer` 自动分配新样品号时，`_auto_sample_idx` 当场推进 `_next_new_sample` 和 `num_samples`；之后的 `naming_func`、`form_array`、`expandata` 任一步失败，计数器都不回退。再做一次合法计算，样品号会跳一格。
+- **读**：`processor.py` 的 `_auto_sample_idx`、`_cal_pipe`、`apply`、`Norm`。`DataSet.expandata` 失败时自己会恢复，出问题的只有变换器的两个计数器；`Reduce` 不分配新号。
+- **定**：`naming_func` 改写样品号时，自动分配的号没用上，原来照样推进计数。用户选甲（建议）：成功时照旧推进，只修失败路径，成功路径的编号不变。乙是「只有号被用上才推进」，语义更干净但会改变现有成功路径的编号，没选。
+- **测**：`tests/kernel/test_transformer.py::test_failed_transform_keeps_sample_counter`。四种失败：`apply` 和 `Norm` 拼接时单位冲突（GPT 的复现：先 V 后 A）、`naming_func` 报错、一列结果给了两个名字；每种都写明报什么错。失败后再做一次合法计算，样品号和两个计数器都和从没失败过的变换器一致。改之前失败（样品号得到 `[1, 3]`，应为 `[1, 2]`）。
+- **改**：
+  - `_auto_sample_idx` 只算候选号，返回 `(样品号, 是否自动分配的新号)`，不再改计数器；
+  - `_cal_pipe` 返回 `(数据集, 自动分配的新样品号或 None)`；
+  - 新增 `_commit`：累加或替换 `result_dataset`，成功后才推进计数；`apply`、`Norm` 都改用它，原来两处重复的累加代码合成一处。
+- **验**：全量 661 passed，pyright 0 错误，Sphinx 零警告。
+
+#### 11.2 K5：`Column` 赋值查类型、任何异常都恢复（2026-12-01，662 passed，pyright 0 错误，Sphinx 零警告）
+
+- **讲**：`Column` 改样品号、单位时只在 `RuntimeError` 时恢复，其他异常把坏值留在数据集里；赋值也不查类型。复现：`sample_idx = [1]` 报 `TypeError` 且不恢复；`'x'`、`1.5` 直接收下；`True` 当成样品 1，两个样品并成一个；`None` 被自动补号；`unit = 3` 只在恰好和别的样品冲突时才报错；`name = 3` 收下。
+- **读**：`dataset.py` 的 `Column._set_checked`、`name` / `unit` / `sample_idx` 的 setter、`DataSet.update_attributes`（只查长度和同通道单位）。
+- **定**：用户选甲（建议）：类型只在 `Column` 的赋值入口查，不动统一检查点 `update_attributes`。乙是在 `update_attributes` 里查，能拦住批量改列表的写法，但牵涉所有路径，以及 `expandata` 只在 `RuntimeError` 时恢复，单独讨论，已记进内核计划 6.2「批量改元数据列表时不查类型」。
+- **测**：`tests/kernel/test_dataset.py::test_column_rejects_wrong_types_and_restores_on_any_error`：
+  - 9 个错值，属性写法和字典写法各赋一次，都报 `TypeError`（信息里有字段名），名字、单位、样品号、通道号、样品数、状态、列位置索引都和赋值前一样；
+  - 模拟校验第一次抛 `ValueError`：恢复原值，异常原样抛出；
+  - 合法修改照常，`np.int64(5)` 存成 `int`。
+  
+  改之前失败（`'x'` 被收下）。变异核对：把兜底改回只接 `RuntimeError`，第二部分失败（样品号停在 5）。
+- **改**：
+  - 新增模块级 `_require_str`、`_require_sample_idx`：样品号只收整数（NumPy 整数转成 `int`，排除 `bool`），名字、单位只收字符串；
+  - 三个 setter 先查类型；`_set_checked` 改成 `except Exception` 后恢复再抛出；
+  - 三个属性的文档字符串写明只收什么类型；`sample_idx` setter 的标注放宽成 `int | np.integer`，和行为一致（pyright 据此放行测试里的 `np.int64`）。
+- **验**：全量 662 passed，pyright 0 错误，Sphinx 零警告。
+
+#### 11.3 K3：`Group` 失败时不改调用方的字典（2026-12-01，663 passed，pyright 0 错误，Sphinx 零警告）
+
+- **讲**：`_check_group` 每校验完一组就当场把调用方字典里的 `num` 改写成列表。后一组失败、`add` 重名、`set` 组名不存在时，前面已通过的组在调用方的字典里已被改过，`Group` 却没变。
+- **读**：`group.py` 的 `_check_group`、`Group._validated`、`__init__`、`add`、`set`。
+- **定**：没有新的决定。做法 12-01 排期时用户已定（K3 = 全部检查通过后再一次写回）；成功时原地整理 `num` 的约定（3.1）不变。
+- **测**：`tests/kernel/test_group.py::test_failed_group_change_leaves_caller_config_alone`。调用方用 `range`、元组写 `num`，四个场景（创建时后一组无效、`add` 后一组无效、`add` 重名、`set` 有不存在的组名）失败后，调用方的字典和新造的一模一样（没被改成列表），`Group` 不变；成功的 `add` 仍把调用方的 `num` 原地整理成列表。改之前失败（第一个场景，`range(0, 2)` 已被改成 `[0, 1]`）。
+- **改**：
+  - `_check_group` 只校验，返回整理好的 `num`，不再写回；
+  - `_validated` 返回 `{分组名: num}`；
+  - 新增 `Group._write_back`：配置和分组名的检查全部通过后，一次写回调用方的 `num`，返回要放进 `Group` 的分组；`__init__`、`add`、`set` 都改用它；
+  - 类说明、`__init__`、`add`、`set` 的文档字符串写明失败时传入的配置原样不动。
+- **验**：全量 663 passed，pyright 0 错误，Sphinx 零警告。
+
+#### 11.4 K1：负对数轴不补孤立负号（2026-12-01，664 passed，pyright 0 错误，Sphinx 零警告）
+
+- **讲**：对数轴上 `_NegativeFormatter` 无条件返回 `"-" + 原标签`；原格式器为了隐藏部分次刻度返回空字符串时，就画出一个孤立的 `-`。
+- **读**：`matplotlib_backend.py` 的 `_NegativeFormatter.__call__` 和 `_apply_neglog_formatter`。库默认 `minor_labels='none'`，次刻度是 `NullFormatter`，不会被包装；`'full'` 用的 `LogFormatterSciNotation(minor_thresholds=(inf, inf))` 也全部写数字。所以只有回调自己设了会返回空字符串的格式器（如 Matplotlib 默认的 `LogFormatterSciNotation()`）才会触发。
+- **定**：没有新的决定，按计划：原标签为空时也返回空。
+- **测**：`tests/kernel/test_plotter.py::test_neglog_log_axis_has_no_lone_minus`。Y 跨 1e-2～1e6 的负数据，`neglog_y=True`，回调把 Y 轴设成对数、次刻度格式器设成 `LogFormatterSciNotation()`，真的绘制一次：要有空标签、没有孤立的 `-`，有数值的标签都只带一个负号。改之前失败：117 个刻度标签里 104 个是孤立的 `-`，和审阅的数字一致。
+- **改**：`_NegativeFormatter.__call__` 对数轴分支先取原标签，空的原样返回，非空才补负号。线性轴分支（把刻度值取负再交给原格式器）不变。
+- **验**：全量 664 passed，pyright 0 错误，Sphinx 零警告。
+
+#### 11.5 K2：样式值不收 `inf`、`nan`（2026-12-01，665 passed，pyright 0 错误，Sphinx 零警告）
+
+- **讲**：`check_linestyle` 只查虚线段长「是数字、大于 0」，`inf` 大于 0、`nan` 比较都是 False，都放过了；`check_axis_style` 对 `limits` 端点和 `scaler` 只查「是数字」。这些值传到后端会画坏（Plotly 会翻译出 `'infpx'`）。
+- **读**：`style.py` 的 `check_linestyle`、`check_axis_style`、`_check_positive`（它已经用了 `math.isfinite`，是参照）。公开入口：`make_axes_formatter` 调 `check_axis_style`；分组线型和 `LineStyle` 的虚线调 `check_linestyle`。
+- **定**：没有新的决定，按计划：不是有限数报 `ValueError`，`limits` 的 `None` 仍表示自动。
+- **测**：`tests/kernel/test_style.py::test_non_finite_style_values_raise`：`inf`、`-inf`、`nan` 各试四处（虚线段长、`limits` 下端、Plotly 下 `limits` 上端、`scaler`），都报 `ValueError`（信息含「有限」）；`None` 端加有限数照收。改之前失败（`(3, inf)` 的虚线被收下）。
+- **改**：三处各加一条 `math.isfinite` 检查，放在类型检查之后、大小比较之前；两个函数的文档字符串补上这一条。
+- **验**：全量 665 passed，pyright 0 错误，Sphinx 零警告。
+
+#### 11.6 K6：编号入口不把 `bool` 当编号，并收 NumPy 整数（2026-12-01，666 passed，pyright 0 错误，Sphinx 零警告）
+
+- **讲**：`bool` 是 `int` 的子类，`True == 1`。几个编号入口没排除它，`True` 被当成 1 照收；`style.py`、`plan.py`、`Dataloader`、`Column` 都已排除，库内规则不一致。反过来，`select` 和 `indicies` 又不收 NumPy 整数（`Group`、`Column` 收）。
+- **读**：`group.py` 的 `_check_group`、`_resolve_num`（用 `numbers.Integral`，它认 `bool`）；`processor.py` 的 `DataProcessLayer.select`（单个编号、编号列表、`'samples'` 列表三处用 `isinstance(x, int)`）、`DataTransformer._input_columns` 和 `_resolve_input_data`（`indicies`）。
+- **定**：用户都按建议：范围加上 `DataTransformer` 的 `indicies`（`[True, False]` 会被 NumPy 当成布尔掩码，静默选出第 0 列，最隐蔽）；`select`、`indicies` 放宽为也收 NumPy 整数；共用一个判断函数；报错类型沿用各入口现有写法。
+- **受影响的方法**（输入兼容性变化）：
+  - **收紧**（原来把 `True` / `False` 当 1 / 0，现在报错）：`Group(...)`、`Group.add`、`Group.set` 的 `num`（`TypeError`）；`DataProcessLayer.select` 的单个编号和编号列表（`TypeError`）、`'samples'` 后的列表（`ValueError`）；`DataTransformer.apply`、`Norm`、`Reduce` 的 `indicies`（`TypeError`）。间接经过它们的入口（如 `Group.apply` 的选择）同样受影响。
+  - **放宽**（原来报错，现在可用）：`select` 的编号和 `'samples'` 列表、`indicies` 收 NumPy 整数，存成 `int`。
+  - 搜过 `scripts/`、`tools/`、桌面程序，没有把 `bool` 当编号的写法。
+- **测**：`tests/kernel/test_processor.py::test_index_inputs_reject_bool_and_accept_numpy_ints`：五个入口（`Group` 的 `num`、`select` 的编号、`select('samples', ...)`、`apply` 和 `Reduce` 的 `indicies`）各传 `True`、`[False, True]`、`np.bool_(True)` 都报错；传 `np.int64` / `np.int32` 和传 `int` 结果相同。改之前失败（`Group` 收下了 `num=True`）。
+- **改**：
+  - `dataset.py` 新增 `_is_index`：Python 整数和 NumPy 整数算编号，`bool`、`np.bool_` 不算；`Column` 的 `_require_sample_idx` 改用它；
+  - `group.py` 的 `numbers.Integral` 检查都换成 `_is_index`（不再需要 `Integral`）；
+  - `processor.py` 的 `select` 三处换成 `_is_index`，编号转成 `int`；新增 `_index_list` 统一转换 `indicies`（整数，或整数的 list / tuple / range / NumPy 数组），两处取列都用它；
+  - `select` 的参数和 `Raises`、三个方法的 `indicies`、`Group` 类说明里的 `num`，文档字符串都写明 `True` / `False` 不算编号、NumPy 整数可以。
+- **验**：全量 666 passed，pyright 0 错误，Sphinx 零警告。
+
+#### 11.7 K7：行数不同的列，组装补 NaN、逐行计算报错（2026-12-01，667 passed，pyright 0 错误，Sphinx 零警告）
+
+- **讲**：`DataSet.columns_to_dataset` 文档说列可来自其他数据集，实现却直接 `np.column_stack`，行数不同时崩出 NumPy 的维度错误，取数前也没校验来源数据集；`DataTransformer` 用 `column=` 传来自不同数据集的列做逐行计算（`apply`、`Norm`）时同样崩出原始错误。`expandata`（补 NaN）和 `Reduce`（逐列汇总）本来就能处理。
+- **读**：`dataset.py` 的 `columns_to_dataset`、`expandata`；`processor.py` 的 `_resolve_input_data`、`Reduce`。
+- **定**：没有新的决定，12-01 排期时用户已定：组装补 NaN，逐行计算报错（补 NaN 会悄悄改变逐行计算的结果）。
+- **测**：`tests/kernel/test_dataset.py::test_columns_with_different_row_counts`：2 行和 3 行的两列。`columns_to_dataset` 两种 `extended` 都在短列末尾补 NaN（`assert_array_equal` 连 NaN 的位置一起比）；`apply`、`Norm` 报 `ValueError`，信息里依次写出两列的名字和行数；`Reduce` 照常得到 `[[1.5, 20.0]]`。改之前失败（NumPy 的维度错误）。
+- **改**：
+  - `columns_to_dataset`：先对各列所在的数据集 `ensure_updated`（同一个只校验一次），再按最长的列补 NaN。只给短的列补，行数相同时不拼接，整数列不会因此变成浮点；文档字符串补上补 NaN 的说明和 `Raises`；
+  - `_resolve_input_data` 的 `column` 分支：各列行数不同时报 `ValueError`，写明每列的名字、样品、单位、行数，并提示改用 `Reduce` 或 `columns_to_dataset`。
+- **验**：全量 667 passed，pyright 0 错误，Sphinx 零警告。全量这一轮共跑 7 次，前 2 次测试进程崩溃（访问冲突，没有测试失败），后 5 次都正常；内核测试单独连跑 3 次都正常。这和 `gui/gui_plan.md` 第 7 节第 11 条登记的接线测试偶发段错误一致（本步只改了纯 NumPy 代码），但这两次没抓到崩溃位置，如实记下。
+
+#### 11.8 K8：`Norm` 的阶数必须是非零整数（2026-12-01，668 passed，pyright 0 错误，Sphinx 零警告）
+
+- **讲**：`Norm` 的文档说阶数是非零整数，入口却不查：`order=0` 在 `1 / order` 崩出 `ZeroDivisionError`，小数、`bool` 也照收。
+- **读**：`processor.py` 的 `DataTransformer.Norm`、`_row_norm`。搜过 `scripts/`、`src/`、`tools/`，调用方都用默认阶数 2。
+- **定**：没有新的决定，按计划：0 报错，负整数照收。类型错（小数、`bool`、字符串）报 `TypeError`、为 0 报 `ValueError`，和库里其他参数检查一致；整数的判断沿用 11.6 的 `_is_index`（NumPy 整数可以，`bool` 不行）。
+- **测**：`tests/kernel/test_transformer.py::test_norm_order_must_be_nonzero_integer`：`0`、`np.int64(0)` 报 `ValueError`，`2.5`、`True`、`'2'` 报 `TypeError`，信息里有 `order`，失败后 `result_dataset` 仍是空的；`np.int64(2)` 和 `-1` 算出手算的值。负阶的数值边界原本由 `test_norm_without_overflow` 覆盖。改之前失败（`ZeroDivisionError`）。
+- **改**：`Norm` 入口在取数之前查阶数；检查通过后以 `int(order)` 交给 `_row_norm`；参数标注改成 `int | np.integer`，文档字符串补上可以为负、NumPy 整数也行，以及 `Raises`。
+- **验**：全量 668 passed，pyright 0 错误，Sphinx 零警告。
+
+#### 11.9 K9：空表给明确的中文报错（2026-12-01，669 passed，pyright 0 错误，Sphinx 零警告）
+
+- **讲**：读到空表时崩出原始的英文错误。复现：空的 CSV、TXT → pandas 的 `EmptyDataError: No columns to parse from file`（在 `_read_table` 读文件时就报）；空的 Excel 工作表 → 读出 0 列的表，`0 % n == 0` 绕过整除检查，到 `np.hstack([])` 报 `need at least one array to concatenate`；0 行但有列 → 取表头越界 `IndexError`。只有表头的文件本来就能读，得到 0 行数据。
+- **读**：`dataloader.py` 的 `_read_table`、`_to_dataset`、`Dataloader.load_data`。
+- **定**：没有新的决定，按计划覆盖三种形状。空的文本文件在 pandas 读文件时就报错，属于「0 列」这一种，一并处理。
+- **测**：`tests/kernel/test_dataloader.py::test_empty_tables`：空的 CSV、TXT、Excel 都报「是空的」；0 行有列（文件读不出这种形状，直接给 `_to_dataset` 一个空表）报「没有表头」；只有表头的 CSV 得到 `(0, 4)` 的数据，样品名、单位、样品号照读。改之前失败（报的是 pandas 的英文原文）。
+- **改**：
+  - `_read_table` 接住 `pd.errors.EmptyDataError`，改报 `ValueError`「数据文件是空的（没有任何列）」并带上路径，原异常挂在 `from` 上；
+  - `_to_dataset` 开头先查 0 列（「数据文件是空的」）和 0 行（「没有表头行」，说明第 0 行该写什么）；
+  - 三处文档字符串的 `Raises` 补上这两种情况，`_to_dataset` 写明只有表头合法。
+  - 桌面程序导入时这些错误照旧由接线层报「导入失败」，现在信息是中文的。
+- **验**：全量 669 passed，pyright 0 错误，Sphinx 零警告。
+
+#### 11.10 K10：Plotly 悬停标签改经 `meta` 传（2026-12-01，669 passed，pyright 0 错误，Sphinx 零警告）
+
+- **讲**：颜色映射的散点，悬停框显示颜色通道的单位（或颜色条标题），代码直接把它拼进 `hovertemplate`。审阅担心单位含 `%`、`<`、`&` 时显示出错。
+- **读**：`plotly_backend.py` 的 `_draw_curve`（`ScatterSpec` 分支）。
+- **实测**（计划要求先看再定）：用库生成 7 种单位的颜色映射图，在本机 `127.0.0.1` 起临时服务，用 Chrome 打开，以 `Plotly.Fx.hover` 触发第一个点的悬停，读悬停框和颜色条标题的文字（Plotly 7.1）：
+  - `Strain (%)`、`Conc. (wt%)`、`x < 5 & y > 2`：悬停和标题都原样，审阅担心的字符单独出现没有问题；
+  - `T %{y} K` → 悬停 `T 2.00 K`、标题 `T  K`；`Q (%{x:.1f})` → 悬停 `Q (1.0)`：模板标记被替换；
+  - `A&amp;B` → `A&B`，`<b>bold</b>` → 粗体 `bold`：实体、标签按 Plotly 的格式规则解释，标题也一样（所以用户能写 `<sup>`）；
+  - 用 `Plotly.restyle` 把单位放进图线的 `meta`、模板写 `%{meta[0]}` 再测：模板标记原样显示，其余不变。页面里同时有存 dpi 的 `layout.meta`，不影响图线模板取图线自己的 `meta`。
+  - 第一次起服务用 8765 端口被 Windows 拒绝绑定（保留端口段），换 49821 后正常；用完已关闭标签页和服务。
+- **定**：用户选甲（建议）：改用 `meta` 传，不做 HTML 转义，保持和颜色条、坐标轴标题一样按格式解释。乙（再加 HTML 转义）会让悬停和颜色条标题对同一单位显示不同；丙（只写文档）没选。颜色条等标题里的模板标记记进内核计划 6.2。
+- **测**：`tests/kernel/test_scatter_map.py::test_scatter_map_backends` 里悬停标签的断言改成新写法：模板含 `%{meta[0]}: %{customdata`、`meta == ['T(K)']`；单位为 `T %{y} K` 时模板里不出现它、`meta` 原样保存；没有标签时不写 `meta`、不留冒号。改之前失败（模板里还是直接拼的 `T(K)`）。
+- **改**：有标签时模板写 `%{meta[0]}: `，图线加 `meta=[label]`；文档字符串补上这一点。
+- **验**：全量 669 passed（改的是已有测试里的断言，条数不变），pyright 0 错误，Sphinx 零警告。
+
+#### 11.11 K11 杂项四件（2026-12-01，670 passed，pyright 0 错误，Sphinx 零警告）
+
+- **定**：四件的改法计划里都已写好，没有新的决定。审阅 K11 里不做的两件（数组视图防御性复制、`form_array` 放宽输入类型）照旧不做。
+- **`color_positions`**（`plan.py`）：
+  - 问题：推导式里每个样品都重算 `len(set(sample_idx))`；传进迭代器时，`sorted(set(...))` 已经读完，再算集合长度得 0，除以零；
+  - 改：先算一次排好序的去重样品号，再按位置除；柱状图 `_bar_series_style` 原来每个系列都重算一遍，改成调用方算一次、各系列共用（参数从数据集换成这份映射）；
+  - 测：`test_plan_helpers.py::test_color_positions` 加 `iterator` 场景。改之前 `ZeroDivisionError`。柱状图的配色由已有的柱状图测试守着，结果不变。
+- **`Group.apply` 默认命名越界**（`group.py`）：
+  - 问题：结果列比输入列多、又没给 *naming* 时，`_auto_naming` 按列号取单位越界，崩出 `IndexError`；
+  - 改：先比较列数，多了就报 `ValueError`，写明分组名、结果列数、输入列数，提示提供 `naming(slices, result_data) -> (names, units)`；`apply` 的 `Raises` 补上；
+  - 测：`test_group_apply.py::test_custom_naming_with_extra_result_column` 加一段：同一个多返回一列的回调不给 *naming* 时报这个错。改之前 `IndexError`。
+- **Plotly 滑块标签宽度**（`plotly_backend.py`）：
+  - 问题：`_slider_labels_fit` 用「字符数 × 0.65 × 字号」估宽度，中文按半个字宽算，档位密的时候中文标签会叠在一起；同文件已有按全角宽度估算的 `_text_width`；
+  - 改：改用 `_text_width`。顺带的变化：英文的系数从 0.65 变成 `_text_width` 的 0.6，英文标签比原来稍晚一点被隐藏；
+  - 测：`test_plotly_backend.py::test_slider_hides_crowded_labels` 加一段：宽 1000、10 档（档距 100 像素），8 个字符的中文标签（约 128 像素）隐藏，8 个字符的英文标签（约 77 像素）照常显示。改之前中文没被隐藏（旧算法估成 83 像素）。
+- **`extended=False` 的文档**（`processor.py`）：`apply`、`Norm`、`Reduce` 原来写「返回只含这次结果的新数据集」，实际是把 `result_dataset` 整个换掉、之前累加的结果不再保留；文档按实际行为改写。行为本身已由 `test_transformer.py` 的累加 / 替换测试守着。
+- **验**：全量 670 passed，pyright 0 错误，Sphinx 零警告。
+
+#### 11.12 M1 两处小修：属性名收成常量、回调和后端不一致时提前报错（2026-12-01，670 passed，pyright 0 错误，Sphinx 零警告）
+
+- **讲**：一是 Plotly 堆叠柱的误差棒 trace 挂在柱 trace 上的属性名 `'_plotlib_errors'`，在后端和 `make_bar_formatter` 里各写一遍字符串；二是 `make_*_formatter(backend=...)` 和 `DataPlotter(backend=...)` 各绑一次后端，漏改一边时要到渲染中途才崩出 `AttributeError`（实测：matplotlib 回调交给 Plotly 后端报 `'str' object has no attribute 'xaxis'`，反过来报 `'Figure' object has no attribute 'update_layout'`）。
+- **读**：`plotly_backend.py` 设置误差棒 trace 的那一行、`formatters.py` 的五个工厂和 `combine_formatters`、`plotter.py` 的 `_check_formatters` 和两处调用。
+- **定**：没有新的决定，按计划：只查库工厂造的回调，任意原生回调照旧。实现上多了一个细节：`combine_formatters` 合并的工厂回调都属于同一个后端时，合并后的回调也带上这个后端（文档示例就是合并的写法，不传下去就查不到）；混了两个后端的不标、照旧运行时报错，不在合并时另加检查。
+- **测**：`tests/kernel/test_backend_parity.py::test_formatters_checked_before_drawing`（两个后端各跑一遍）加上：另一个后端的工厂造的轴、线、散点、图例回调，以及和自定义函数合并过的轴回调，`plot` 都报 `ValueError`，信息里依次有两个后端名和「后端不一致」；柱回调在 `plot_bars` 里同样报错；这些回调都没执行、没留图窗。同一后端的工厂回调和自定义函数合并后照常画出，自定义函数被调用。改之前失败（渲染中途崩出 `AttributeError`）。
+- **改**：
+  - `plot_spec.py` 新增私有常量 `_FORMATTER_BACKEND_ATTR`（`'_plotlib_backend'`）；`formatters.py` 新增 `_for_backend`，五个工厂的十个返回点都经它记下后端；`combine_formatters` 按上面的规则传递；
+  - `_check_formatters` 多收一个 `backend`，逐个检查五种回调的标记，不一致时报错并写明两个后端和改法；`plot`、`plot_bars` 传入 `self.backend.name`；`plot` 的参数说明和 `plot_bars` 的 `Raises` 补上这一条；
+  - `plotly_styles.py` 新增私有常量 `_ERRORS_TRACE_ATTR`，后端设置、柱回调读取都用它。
+  - 两个常量都是私有名，不进 API 参考。桌面程序的 `translate.py` 按请求的后端造轴回调，两边一致，不受影响。
+- **验**：全量 670 passed（加在已有测试里，条数不变），pyright 0 错误，Sphinx 零警告。
+
+#### 步骤 11 完成（2026-12-01）
+
+12 条全部完成，测试 663 → 670。用户在 11.1、11.2、11.6、11.10 做了决定（都按建议）；做的过程中记进内核计划 6.2 的两条：批量改元数据列表时不查类型（11.2）、Plotly 标题里的模板标记（11.10）。全量测试偶发的进程崩溃见 11.7 的记录和 `gui/gui_plan.md` 第 7 节第 11 条。
+
+##### 计划原文（原内核计划 5.3，2026-12-01 归档）
+
+来源：[审阅 II](../reviews/third_party_ii.md) 第二节和第六节「审阅方最终提议」，以及 [后端回复](../reviews/third_party_ii_claude_reply.md)、[前端回复](../reviews/third_party_ii_gpt_reply.md)。
+每条先写测试，确认它在当前代码上失败再修；一类行为一条测试。按下面的顺序做，前三条是「失败不改状态」：
+
+| # | 条目 | 改法 | 验收要点 |
+| --- | --- | --- | --- |
+| 11.1 ✅ 12-01 | K4 变换失败后计数器已推进 | 先算出候选样品号，结果提交成功后再推进 `_next_new_sample`、`num_samples`；`Norm` 走同一条准备路径，一并覆盖。**12-01 用户定（甲）**：成功时照旧推进（`naming_func` 改写了样品号也推进），只修失败路径，成功路径的编号不变 | 用 GPT 的复现：`V` 之后追加 `A`。失败后再追加一次合法结果，样品号和一个从没失败过的变换器一致 |
+| 11.2 ✅ 12-01 | K5 `Column` 赋值失败后不回滚 | 先校验字段类型；不管抛出什么异常，都把元数据完整恢复。**12-01 用户定（甲）**：类型只在 `Column` 的赋值入口查（`sample_idx` 只收整数，NumPy 整数存成 `int`，拒绝 `bool`、`None`、小数、字符串；`unit`、`name` 只收字符串，报 `TypeError`）；不动 `update_attributes`（批量改列表时的类型检查记 6.2） | 失败后原值、派生的通道号、数据集状态都不变，接着能做一次合法更新 |
+| 11.3 ✅ 12-01 | K3 `Group` 校验失败时已改写调用方的字典 | 先在局部算好每组整理后的成员，配置和组名全部通过后，再一次写回原字典、更新 `Group`；成功时原地整理 `num` 的约定（3.1）不变 | `__init__`、`add` 重名、`set` 不存在的组名：失败时调用方的字典和现有分组都是操作前的值；成功时 `num` 变成列表 |
+| 11.4 ✅ 12-01 | K1 负对数轴上出现孤立负号 | 内层返回空字符串时，包装器也返回空字符串 | 真的绘制一次，检查空标签和带负号的数值标签 |
+| 11.5 ✅ 12-01 | K2 非有限样式值 | 虚线段长、`limits` 的非空端点、`scaler` 都检查 `math.isfinite`；`limits` 的 `None` 仍表示自动 | `inf`、`nan` 都报错 |
+| 11.6 ✅ 12-01 | K6 `bool` 被当作编号 | `Group` 和 `DataProcessLayer` 的编号入口拒绝 `bool`，整数和 NumPy 整数照收。**12-01 用户定（都按建议）**：范围加上 `DataTransformer` 的 `indicies`（列表 `[True, False]` 会被 NumPy 当成布尔掩码）；`select` 和 `indicies` 放宽为也收 NumPy 整数；共用 `dataset._is_index`，`Column` 也改用它；报错类型沿用各入口现有写法 | 属于输入兼容性变化，记录里列出受影响的方法 |
+| 11.7 ✅ 12-01 | K7 拼接行数不同的列 | `columns_to_dataset` 和 `expandata` 一样，先校验来源，再在末尾补 NaN；`DataTransformer` 逐行计算遇到行数不同，报 `ValueError`，写明列和行数 | 2 行和 3 行两种情况各测一次 |
+| 11.8 ✅ 12-01 | K8 `Norm(order=0)` | 按文档校验非零整数，负整数照收 | 0 报错，负阶能算 |
+| 11.9 ✅ 12-01 | K9 空表 | 没有表头的输入给出明确的中文报错 | 覆盖三种形状：0 列、0 行但有列、只有表头（只有表头的合法，得到 0 行数据） |
+| 11.10 ✅ 12-01 | K10 Plotly 悬停文字 | 先实际看一遍含 `%`、`<`、`&` 和模板标记字面文字的单位，再决定转义还是换一种传法。**12-01 Chrome 实测**（Plotly 7.1，`Plotly.Fx.hover` 读悬停框）：`%`、`<`、`&` 单独出现都显示正常；模板标记会被替换（`T %{y} K` → `T 2.00 K`）；实体、标签按格式解释（`A&amp;B` → `A&B`，`<b>` 变粗体），颜色条标题对同一单位也这样解释（模板标记在标题里被替换成空）。把单位放进 `meta`、模板写 `%{meta[0]}` 后，模板标记原样显示，其余不变。**用户定（甲）**：改用 `meta` 传，不做 HTML 转义（和颜色条、坐标轴标题一样按 Plotly 的格式规则解释，可写 `<sup>`）；标题里的模板标记记 6.2 | 标签和颜色数值同时显示正确 |
+| 11.11 ✅ 12-01 | K11 杂项 | `color_positions` 先算一次排好序的去重编号（修掉迭代器会除零的问题），柱状图系列复用这份映射；`Group.apply` 结果列超出默认命名时，提示要提供 `naming`；Plotly 滑块标签宽度改用 `_text_width`；补 `extended=False` 的文档 | 各一条断言 |
+| 11.12 ✅ 12-01 | M1 两处小修 | `_plotlib_errors` 收成常量；`_check_formatters` 发现库工厂造的回调和所选后端不一致时，提前报错，任意原生回调照旧 | 工厂造 matplotlib 回调、却选了 Plotly 后端，报错信息要指明后端不一致 |
+
+**不做**（理由见两份回复和审阅方裁决）：
+- 公共层不拆，不为声明式样式在库里开第二个入口（M1）；
+- 数据层不改名（M2）；
+- 不改用纯面向对象的 Figure 建图（M3；导出一致性在桌面程序的导出那一步验收）；
+- 数组视图不做防御性复制，`form_array` 不放宽输入类型，等有实际需求再说（K11）。
 
 ---
 

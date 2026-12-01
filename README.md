@@ -404,7 +404,7 @@ plt.show()
 | `src/plotlib/backends/` | Matplotlib 和 Plotly 渲染及样式应用 |
 | `src/plotlib_gui/` | 桌面程序（开发中）：安装 `gui` 依赖后用 `plotlib-gui` 启动 |
 | `scripts/` | 阻抗谱、压电和拉伸实验的示例脚本 |
-| `tools/` | 使用 Tk 或 Qt 的数据预处理工具 |
+| `tools/` | 使用 Qt 的数据预处理工具 |
 | `learning/` | GUI 和测试相关的学习示例 |
 | `docs/` | 开发文档：计划、记录、组件清单、词汇表、第三方复核和 API 文档源文件。 [文档地图](docs/README.md) |
 | `CLAUDE.md` | 协作说明：参与开发的人和 Agent 先读（起草中） |

@@ -763,6 +763,11 @@ class Appearance:
     dpi: float = 100
 
 
+# `plotlib.formatters` 的工厂函数在造出的回调上记下它是为哪个后端造的（属性名），
+# DataPlotter 渲染前据此检查回调和所选后端是否一致；用户自己写的原生回调没有这个属性，不查。
+_FORMATTER_BACKEND_ATTR = '_plotlib_backend'
+
+
 @dataclass(frozen=True)
 class AxesFormatter:
     """

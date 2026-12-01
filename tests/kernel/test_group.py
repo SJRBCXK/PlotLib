@@ -37,8 +37,8 @@ def six_samples():
 @pytest.mark.parametrize("num, expected", [
     ([0, 1, 2],              [0, 1, 2]),   # 标准写法
     ((1, 2),                 [1, 2]),
-    (5,                      [5]),         # data_reorder_app：单元素组写成 int
-    (range(3, 6),            [3, 4, 5]),   # data_reorder_app：连续多元素组写成 range
+    (5,                      [5]),         # 单个样品写成 int
+    (range(3, 6),            [3, 4, 5]),   # 连续样品写成 range
     (0,                      [0]),         # 样品号 0 合法——旧写法 `if not num` 会把它当成「空」跳过
     (np.int64(3),            [3]),         # 样品号可能来自 numpy 计算
     (np.array([1, 2]),       [1, 2]),
@@ -305,6 +305,32 @@ def test_group_modify_validates_before_changing(eis_dataset, operation):
         operation(group)
     assert group.names == ['B', 'A']
     assert group.sample_ids('B') == [2, 0]
+
+
+def test_failed_group_change_leaves_caller_config_alone(eis_dataset):
+    """
+    校验失败时调用方的字典原样不动（审阅 II 的 K3）：前面已经通过的分组，num 也不能先被改写成列表；Group 也不变。
+    覆盖创建时后一组无效、add 后一组无效、add 重名、set 有不存在的组名。成功时仍原地整理 num（3.1 的约定）。
+    """
+    scenarios = [   # 调用方的字典（每次新造）、拿它做的操作
+        (lambda: {'A': {'num': range(0, 2)}, 'B': {'num': [5]}}, lambda g, c: Group(eis_dataset, c)),
+        (lambda: {'C': {'num': (0, 1)}, 'D': {'num': [0, 0]}}, lambda g, c: g.add(c)),
+        (lambda: {'C': {'num': (0, 1)}, 'A': {'num': (2,)}}, lambda g, c: g.add(c)),      # A 已存在
+        (lambda: {'B': {'num': (0, 1)}, 'Z': {'num': (2,)}}, lambda g, c: g.set(c)),      # Z 不存在
+    ]
+    for i, (make_caller, operation) in enumerate(scenarios):
+        group = Group(eis_dataset, make_config())
+        before = group.to_config()
+        caller = make_caller()
+        with pytest.raises(ValueError):
+            operation(group, caller)
+        assert caller == make_caller(), i               # range、元组没被改成列表
+        assert group.to_config() == before, i
+
+    group = Group(eis_dataset, make_config())
+    caller = {'C': {'num': (0, 1)}}
+    group.add(caller)
+    assert caller['C']['num'] == [0, 1] and group.sample_ids('C') == [0, 1]
 
 
 def test_group_to_config_returns_new_dict(eis_dataset):

@@ -14,7 +14,7 @@ from PySide6.QtCore import (
     Qt,
     Signal,
 )
-from PySide6.QtGui import QShowEvent
+from PySide6.QtGui import QColor, QPalette, QShowEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QDialog,
@@ -23,6 +23,8 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QPushButton,
     QStackedWidget,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QTableView,
     QVBoxLayout,
     QWidget,
@@ -30,7 +32,7 @@ from PySide6.QtWidgets import (
 
 from plotlib_gui.i18n import ui_count, ui_text
 from plotlib_gui.panels.form_fields import ChoiceField
-from plotlib_gui.theme.qt_theme import ElidedLabel, make_label, plain_tooltip
+from plotlib_gui.theme.qt_theme import ElidedLabel, make_dialog_footer, make_label, plain_tooltip
 from plotlib_gui.view_types import ChannelItem, PreviewColumnItem, SampleItem
 
 
@@ -91,6 +93,13 @@ class _ValueModel(QAbstractTableModel):
         return None
 
 
+class _ValueDelegate(QStyledItemDelegate):
+    def initStyleOption(self, option: QStyleOptionViewItem, index: QModelIndex | QPersistentModelIndex):
+        super().initStyleOption(option, index)
+        if option.text == "—":
+            option.palette.setColor(QPalette.ColorRole.Text, QColor("#64748b"))
+
+
 class DataPreview(QDialog):
     """Show one dataset using column metadata and a per-cell reader supplied by the host."""
 
@@ -132,6 +141,7 @@ class DataPreview(QDialog):
         self._table.setObjectName("dataPreviewTable")
         self._table.setAccessibleName(ui_text("data_preview.values"))
         self._table.setModel(self._model)
+        self._table.setItemDelegate(_ValueDelegate(self._table))
         self._table.setAlternatingRowColors(True)
         self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self._table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
@@ -157,11 +167,12 @@ class DataPreview(QDialog):
         self._summary = make_label("", "status")
         close = QPushButton(ui_text("common.close"))
         close.setProperty("density", "compact")
+        close.setProperty("variant", "neutral")
         close.setAutoDefault(False)
         close.clicked.connect(self.close)
-        footer = QHBoxLayout()
-        footer.addWidget(self._summary, 1)
-        footer.addWidget(close)
+        footer, buttons = make_dialog_footer()
+        buttons.addWidget(self._summary, 1)
+        buttons.addWidget(close)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 24, 24, 24)
@@ -169,7 +180,7 @@ class DataPreview(QDialog):
         layout.addLayout(heading)
         layout.addLayout(filters)
         layout.addWidget(self._content, 1)
-        layout.addLayout(footer)
+        layout.addWidget(footer)
         self._sample.currentIndexChanged.connect(self._refresh_table)
         self._channel.currentIndexChanged.connect(self._refresh_table)
         self._refresh_table()
@@ -348,8 +359,12 @@ class SampleTable(QWidget):
 
     def _fit_headers(self):
         header = self._table.horizontalHeader()
+        metrics = self._table.fontMetrics()
         for section in range(header.count()):
             width = header.sectionSizeHint(section)
+            if section >= 2:
+                unit = self._model.channels[section - 2]["unit"]
+                width = max(width, min(metrics.horizontalAdvance(unit) + 24, 224))
             if self._table.columnWidth(section) < width:
                 self._table.setColumnWidth(section, width)
 

@@ -1,4 +1,4 @@
-"""运行 python -m plotlib_gui.theme.preview_theme 预览 PlotLib Qt 模板。"""
+"""从仓库根目录运行 ``python -m gui_preview.preview_theme`` 预览 Qt 主题。"""
 
 import argparse
 import sys

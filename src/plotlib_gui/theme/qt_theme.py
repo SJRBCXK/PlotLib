@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QDir, QEvent, Qt
 from PySide6.QtGui import QFont, QFontDatabase, QResizeEvent
-from PySide6.QtWidgets import QFrame, QLabel, QSizePolicy
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy
 
 THEME_DIR = Path(__file__).resolve().parent
 FONT_DIR = THEME_DIR / "fonts"
@@ -101,6 +101,16 @@ def make_panel(name):
     panel = QFrame()
     panel.setObjectName(name)
     return panel
+
+
+def make_dialog_footer() -> tuple[QFrame, QHBoxLayout]:
+    """建立有统一间距和分隔线的对话框底栏。"""
+    footer = QFrame()
+    footer.setProperty("role", "dialogFooter")
+    layout = QHBoxLayout(footer)
+    layout.setContentsMargins(0, 8, 0, 0)
+    layout.setSpacing(8)
+    return footer, layout
 
 
 def make_label(text, role):

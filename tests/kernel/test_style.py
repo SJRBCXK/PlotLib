@@ -72,6 +72,27 @@ def test_check_linestyle_message_lists_words():
         check_linestyle('--')
 
 
+def test_non_finite_style_values_raise():
+    """
+    虚线段长、坐标轴 limits 的非空端点、scaler 不能是 inf、-inf、nan（审阅 II 的 K2）：报 ValueError。
+    nan 和任何数比较都是 False，inf 又大于 0，原来的「大于 0」「是数字」检查都放过了它们。limits 的 None 仍表示自动。
+    """
+    from plotlib.formatters import make_axes_formatter
+    from plotlib.plot_spec import AxisStyle
+
+    for bad in (float('inf'), float('-inf'), float('nan')):
+        calls = [
+            lambda: check_linestyle((3, bad)),
+            lambda: make_axes_formatter(x=AxisStyle(limits=(bad, 1.0))),
+            lambda: make_axes_formatter(y=AxisStyle(limits=(None, bad)), backend='plotly'),
+            lambda: make_axes_formatter(y=AxisStyle(scaler=bad)),
+        ]
+        for call in calls:
+            with pytest.raises(ValueError, match='有限'):
+                call()
+    make_axes_formatter(x=AxisStyle(limits=(None, 1.0), scaler=1000.0))     # None 端和有限的数照收
+
+
 @pytest.mark.parametrize("value, error", [
     ('o',  ValueError),     # matplotlib 的写法
     ('p',  ValueError),     # 不在词汇表里

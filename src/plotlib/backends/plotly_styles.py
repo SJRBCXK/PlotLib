@@ -11,6 +11,10 @@ from typing import Any, Literal, cast
 from ..plot_spec import Appearance, AxisStyle, FrameStyle, TickStyle
 from ..style import MINOR_LABELS, translate_axis_style, translate_frame, translate_ticks
 
+# 堆叠柱带误差棒时，误差棒画在单独的散点 trace 上；后端把它挂在柱的 trace 上（这个属性名），
+# 柱状图回调（`plotlib.formatters.make_bar_formatter`）据此把误差棒样式改到那条 trace
+_ERRORS_TRACE_ATTR = '_plotlib_errors'
+
 
 def figure_dpi(fig) -> float:
     """

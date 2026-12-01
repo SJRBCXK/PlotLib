@@ -4,7 +4,7 @@
 
 - **改**：面板发信号 → 这里调用 Session 的动作（绘图表单先经 ``forms.py`` 转成设置）；
 - **读**：Session 发通知 → 桥转成 Qt 信号 → 这里按话题和编号，用 ``views.py`` 现算普通数据交给面板；
-- **图窗**：画完和从目录打开时，从批次里取图交给 ``figure_windows.py``；窗口状态变了刷新结果目录。
+- **图窗**：画完和从目录打开时，从批次里取图交给 ``figure_windows.py``；窗口状态变了只更新结果目录里的窗口状态。
 
 两种失败分开处理（GUI 计划决定 3）：
 
@@ -22,11 +22,14 @@ from collections.abc import Callable
 from types import TracebackType
 from typing import cast
 
-from PySide6.QtCore import QObject, Qt, Signal
-from PySide6.QtWidgets import QApplication, QDialog, QWidget
+import shiboken6
+from PySide6.QtCore import QEventLoop, QObject, Qt, Signal
+from PySide6.QtWidgets import QApplication, QDialog
 
 from plotlib_gui.figure_windows import WINDOW_LIMIT, FigureWindows
-from plotlib_gui.forms import bar_request, bar_values, curve_request, curve_values
+from plotlib.plot_spec import CurveKind
+from plotlib_gui.forms import (bar_request, bar_values, curve_request, curve_values, initial_bar_values,
+                               initial_curve_values)
 from plotlib_gui.i18n import ui_count, ui_text
 from plotlib_gui.main_window import MainWindow
 from plotlib_gui.panels.bar_plot_form import BarPlotForm
@@ -91,6 +94,7 @@ class Wiring(QObject):
         self._plot_forms: dict[type[PlotForm], PlotForm] = {}   # 每种表单最多开一个
         self._preview: DataPreview | None = None
         self._preview_id: int | None = None
+        self._plotting = False      # 正在绘图（防重入，见 _plot）
         self._figures = FigureWindows(window.mdi_area, parent=self)
 
         # 读方向：Session 的通知 → 面板。每个面板一个槽，一个面板刷新出错不耽误其他面板
@@ -102,12 +106,16 @@ class Wiring(QObject):
         bridge.groups_changed.connect(self._refresh_form_groups)
         bridge.datasets_changed.connect(self._refresh_results)     # 批次标题里有数据集名称，改名后要跟着变
         bridge.batches_changed.connect(self._refresh_results)
-        self._figures.changed.connect(self._refresh_results)       # 窗口开、关、隐藏、激活也要刷新目录
+        self._figures.changed.connect(self._refresh_window_states)  # 窗口开、关、隐藏、激活只改目录里的状态
 
         # 改方向：面板的信号 → Session 的动作
         window.open_data_requested.connect(self._load)
         window.dataset_list.current_changed.connect(self._show_dataset)
-        window.data_preview_requested.connect(self._open_preview)
+        # 目录的双击和右键菜单带着那一行的编号，只按这个编号做；菜单栏和顶栏的入口按目录的当前选择
+        window.dataset_list.preview_requested.connect(self._open_preview)
+        window.dataset_list.new_group_requested.connect(self._open_group_editor)
+        window.dataset_list.delete_requested.connect(self._delete_dataset)
+        window.data_preview_requested.connect(lambda: self._open_preview(window.dataset_list.current_id()))
         window.new_group_requested.connect(self._new_group_for_current)
         window.group_list.add_requested.connect(self._open_group_editor)
         window.group_list.edit_requested.connect(self._open_group_editor)
@@ -158,6 +166,10 @@ class Wiring(QObject):
         figures = self._figures
         self._window.result_tree.set_results(result_items(self._session, figures.states(), figures.active()))
 
+    def _refresh_window_states(self) -> None:
+        """只有窗口变了：不重建目录，保留选中和折叠（审阅 II 的 M6）。批次和标题的变化仍由 ``_refresh_results`` 整树刷新。"""
+        self._window.result_tree.set_window_states(self._figures.states(), self._figures.active())
+
     def _show_dataset(self, dataset_id: int | None) -> None:
         """目录里的当前数据集变了（或它的内容变了）：分组页、菜单、状态栏跟着它。"""
         window = self._window
@@ -188,13 +200,28 @@ class Wiring(QObject):
         self._show_dataset(dataset_id)
         self._report_success(ui_text('status.imported', name=self._session.entry(dataset_id).name))
 
-    def _open_preview(self) -> None:
+    def _delete_dataset(self, dataset_id: int) -> None:
+        """删除数据集（目录右键菜单，前端已确认过）。还被批次引用时 Session 拒绝，报错里带批次编号。
+
+        目录、分组页、表单下拉、数值预览、结果目录都靠「数据集变了」的通知刷新，这里不另外处理。
+        """
+        entry = self._session.datasets.get(dataset_id)
+        name = entry.name if entry is not None else str(dataset_id)     # 删之前记下名称，删后就读不到了
+        try:
+            self._session.delete_dataset(dataset_id)
+        except Exception as exc:
+            self._report_failure('error.delete_failed', exc)
+            return
+        self._report_success(ui_text('status.dataset_deleted', name=name))
+
+    def _open_preview(self, dataset_id: int | None) -> None:
+        """打开数值预览，显示 *dataset_id*。预览只有一个窗口：已经开着就换内容并提到前面。"""
         if self._preview is None:
             preview = DataPreview(self._window)
             preview.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
             preview.finished.connect(self._forget_preview)
             self._preview = preview
-        self._fill_preview(self._preview, self._window.dataset_list.current_id())
+        self._fill_preview(self._preview, dataset_id)
         _bring_up(self._preview)
 
     def _fill_preview(self, preview: DataPreview, dataset_id: int | None) -> None:
@@ -295,14 +322,16 @@ class Wiring(QObject):
     def _new_plot_form(self, kind: str) -> PlotForm:
         session = self._session
         current = self._window.dataset_list.current_id()
+        # 首次打开（没有上次的设置可以回填）时，初值的通道按目录里当前数据集的通道选
+        entry = session.datasets.get(current) if current is not None else None
+        channels = [channel['id'] for channel in channel_items(entry.dataset)] if entry is not None else []
         if kind == 'bar':
             bar_form = BarPlotForm(self._window)
             bar_form.set_datasets(dataset_options(session))
             if session.last_bar is not None:
                 bar_form.set_values(bar_values(session.last_bar))
             else:
-                # 只给数据集一项：表单的 set_values 对缺的键用它自己的默认值（如柱状图默认选通道 1）
-                bar_form.set_values(cast(BarFormValues, {'dataset': current}))
+                bar_form.set_values(initial_bar_values(current, channels))
             bar_form.plot_requested.connect(self._plot_bar)
             form: PlotForm = bar_form
         else:
@@ -312,7 +341,7 @@ class Wiring(QObject):
             if last is not None and any(layer['kind'] == kind for layer in last['layers']):
                 curve_form.set_values(last)
             else:
-                curve_form.set_values(cast(CurveFormValues, {'dataset': current}))
+                curve_form.set_values(initial_curve_values(current, channels, cast(CurveKind, kind)))
             curve_form.plot_requested.connect(self._plot_curve)
             form = curve_form
         form.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
@@ -342,18 +371,29 @@ class Wiring(QObject):
         self._plot(lambda: bar_request(values))
 
     def _plot(self, build_request: Callable[[], PlotRequest]) -> None:
-        """转成设置并绘图。转换（``forms.py``）和绘图（库）报的错都算绘图失败。"""
+        """转成设置并绘图。转换（``forms.py``）和绘图（库）报的错都算绘图失败。
+
+        绘图是同步的，会占住主线程（GUI 计划决定 3）。所以先显示忙碌提示和等待光标，让事件循环处理一次布局和重绘，
+        提示真正画出来以后再画图（审阅 II 的 M6）。这一次不处理鼠标、键盘，用户这时的点击留到画完再交付；
+        但定时器、投递的事件仍可能在这里执行，所以用 ``_plotting`` 防重入：正在绘图时又进来的请求直接忽略。
+        """
+        if self._plotting:
+            return
+        self._plotting = True
         status = self._window.status_strip
         status.set_busy(True)
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            batch_id = self._session.plot(build_request())
+            request = build_request()       # 在让步之前转好：之后表单可能被关掉
+            QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+            batch_id = self._session.plot(request)
         except Exception as exc:
             self._report_failure('error.plot_failed', exc)
             return
         finally:
             QApplication.restoreOverrideCursor()
             status.set_busy(False)
+            self._plotting = False
         self._report_success(ui_text('status.plotted', id=batch_id))
         # 画完打开这批的窗口；一批超过上限时只开前面的，其余从目录打开
         for key in list(figure_titles(self._session.batches[batch_id]))[:WINDOW_LIMIT]:
@@ -388,8 +428,7 @@ class Wiring(QObject):
     def _report_failure(self, message_key: str, exc: Exception) -> None:
         """动作失败：状态栏记一条，再弹出错误详情（附调用栈，便于复制给开发者）。"""
         message = ui_text(message_key, error=_describe(exc))
-        self._window.status_strip.show_message(message, 'error')
-        _show_error(self._window, message, ''.join(traceback.format_exception(exc)))
+        _report_error(self._window, message, ''.join(traceback.format_exception(exc)))
 
 
 def install_error_hook(window: MainWindow) -> None:
@@ -397,21 +436,35 @@ def install_error_hook(window: MainWindow) -> None:
 
     原来的钩子照常调用（打印到终端）；之后状态栏记一条「界面出错」，弹出错误详情。
     这类错误发生时 Session 的动作通常已经成功提交，所以提示用户核对，而不是说操作失败。
+
+    钩子自己出问题时只留终端里的记录（审阅 II 的 G8）：主窗口已经销毁、或者弹窗过程中又进来一个异常（防重入，
+    否则会无限递归），就不再提示；写状态栏、弹窗本身出错时，把这个错误也打印出来，不再抛出。
     """
     previous = sys.excepthook
+    reporting = False
 
     def hook(exc_type: type[BaseException], exc: BaseException, tb: TracebackType | None) -> None:
+        nonlocal reporting
         previous(exc_type, exc, tb)
-        message = ui_text('error.unexpected')
-        window.status_strip.show_message(message, 'error')
-        _show_error(window, message, ''.join(traceback.format_exception(exc_type, exc, tb)))
+        if reporting or not shiboken6.isValid(window):
+            return
+        reporting = True
+        try:
+            _report_error(window, ui_text('error.unexpected'), ''.join(traceback.format_exception(exc_type, exc, tb)))
+        except Exception:
+            traceback.print_exc()
+        finally:
+            reporting = False
 
     sys.excepthook = hook
 
 
-def _show_error(parent: QWidget, message: str, details: str) -> None:
-    dialog = ErrorDialog(parent)
-    dialog.set_text(f"{message}\n\n{details}")
+def _report_error(window: MainWindow, message: str, trace: str) -> None:
+    """状态栏记一条错误，再弹出错误详情。两处是同一段全文（摘要 + 调用栈），之后点「查看详情」看到的和自动弹窗一样（审阅 II 的 G5）。"""
+    full_text = f"{message}\n\n{trace}"
+    window.status_strip.show_message(message, 'error', full_text)
+    dialog = ErrorDialog(window)
+    dialog.set_text(full_text)
     dialog.open()
 
 

@@ -57,11 +57,22 @@ def build_plotter(dataset: DataSet, groups: Group, request: PlotRequest) -> Data
                               styles=_bar_styles(request.styles),
                               formatters={'left': _axes(request.backend, y=request.y_axis)},   # 柱状图只有左轴
                               legend_title=request.legend_title)
-    # Plotly 的多张图画在同一个 Figure 里，GUI 用一个窗口显示整批（决定 5），所以画完就加翻页滑块。
-    # 滑块按 trace 的身份定位、只能改原图，放在这里加，批次里存的就是完整的图，图窗只读不改
-    if request.backend == 'plotly' and len(plotter.figures) > 1:
-        plotter.add_page_slider()
+    if request.backend == 'plotly':
+        _add_sliders(plotter, isinstance(request, CurveRequest) and request.accumulate)
     return plotter
+
+
+def _add_sliders(plotter: DataPlotter, accumulate: bool) -> None:
+    """Plotly 图画完后按累积开关加滑块。
+
+    多张图画在同一个 Figure 里，GUI 用一个窗口显示整批（决定 5），所以多页总加翻页滑块，开关决定逐页还是累积；
+    单页只在开启累积、曲线多于一条时加累积的曲线滑块。
+    滑块按 trace 的身份定位、只能改原图，放在这里加，批次里存的就是完整的图，图窗只读不改。
+    """
+    if len(plotter.figures) > 1:
+        plotter.add_page_slider(mode='cumulative' if accumulate else 'single')
+    elif accumulate and len(next(iter(plotter.figures.values())).artists) > 1:
+        plotter.add_slider(mode='cumulative')
 
 
 def _axes(backend: Backend, x: AxisStyle | None = None, y: AxisStyle | None = None) -> AxesFormatter:

@@ -57,8 +57,9 @@ from .backends.matplotlib_styles import apply_axis, apply_frame, apply_legend, a
 from .backends.plotly_styles import apply_axis as apply_plotly_axis
 from .backends.plotly_styles import apply_frame as apply_plotly_frame
 from .backends.plotly_styles import apply_ticks as apply_plotly_ticks
-from .backends.plotly_styles import figure_dpi
-from .plot_spec import AxisStyle, BarStyle, FrameStyle, LegendStyle, LineStyle, ScatterStyle, TickStyle
+from .backends.plotly_styles import _ERRORS_TRACE_ATTR, figure_dpi
+from .plot_spec import (_FORMATTER_BACKEND_ATTR, AxisStyle, BarStyle, FrameStyle, LegendStyle, LineStyle,
+                        ScatterStyle, TickStyle)
 from .style import (HOLLOW_FILL, Backend, check_axis_style, check_backend, check_bar_style, check_frame,
                     check_legend_style, check_line_style, check_mapped_style, check_scatter_style, check_ticks,
                     remember_fill,
@@ -76,6 +77,12 @@ type PlotlyScatterFormatter = Callable[[Iterable[Any]], None]          # 这根�
 type PlotlyLegendFormatter = Callable[[Iterable[go.layout.Legend]], None]
 type MplBarsFormatter = Callable[[Iterable[BarContainer]], None]
 type PlotlyBarsFormatter = Callable[[Iterable[Any]], None]            # 各系列的 trace 列表
+
+
+def _for_backend[F: Callable](formatter: F, backend: Backend) -> F:
+    """在工厂造出的回调上记下它的后端，`DataPlotter` 渲染前据此检查和所选后端是否一致。"""
+    setattr(formatter, _FORMATTER_BACKEND_ATTR, backend)
+    return formatter
 
 
 # ══════════════════════════════════════════════
@@ -178,7 +185,7 @@ def make_axes_formatter(x: AxisStyle | None = None, y: AxisStyle | None = None, 
             for func in custom:
                 func(ax, fig)
 
-        return formatter
+        return _for_backend(formatter, backend)
 
     def plotly_formatter(axis: str, fig: go.Figure):
         """
@@ -197,7 +204,7 @@ def make_axes_formatter(x: AxisStyle | None = None, y: AxisStyle | None = None, 
         for func in custom:
             func(axis, fig)
 
-    return plotly_formatter
+    return _for_backend(plotly_formatter, backend)
 
 
 # ══════════════════════════════════════════════
@@ -262,7 +269,7 @@ def make_lines_formatter(style: LineStyle | None = None, custom: Iterable[Callab
                 for func in custom:
                     func(line)
 
-        return formatter
+        return _for_backend(formatter, backend)
 
     def plotly_formatter(traces):
         for trace in traces:
@@ -276,7 +283,7 @@ def make_lines_formatter(style: LineStyle | None = None, custom: Iterable[Callab
             for func in custom:
                 func(trace)
 
-    return plotly_formatter
+    return _for_backend(plotly_formatter, backend)
 
 
 # ══════════════════════════════════════════════
@@ -369,7 +376,7 @@ def make_scatter_formatter(style: ScatterStyle | None = None, custom: Iterable[C
                 for func in custom:
                     func(points)
 
-        return formatter
+        return _for_backend(formatter, backend)
 
     def plotly_formatter(traces):
         for trace in traces:        # 应用样式前校验全部散点对象。
@@ -388,7 +395,7 @@ def make_scatter_formatter(style: ScatterStyle | None = None, custom: Iterable[C
             for func in custom:
                 func(trace)
 
-    return plotly_formatter
+    return _for_backend(plotly_formatter, backend)
 
 
 # ══════════════════════════════════════════════
@@ -474,7 +481,7 @@ def make_bar_formatter(style: BarStyle | None = None, custom: Iterable[Callable]
                 for func in custom:
                     func(container)
 
-        return formatter
+        return _for_backend(formatter, backend)
 
     def plotly_formatter(traces):
         for trace in traces:
@@ -483,14 +490,14 @@ def make_bar_formatter(style: BarStyle | None = None, custom: Iterable[Callable]
             if style.hatch is not None and style.edge_color is None:
                 native['marker_pattern_fgcolor'] = trace.marker.line.color     # 纹理跟随当前的描边色
             # 堆叠时误差棒在单独的散点 trace 上（画在所有柱之上），误差棒样式改到它那里
-            errors_trace = getattr(trace, '_plotlib_errors', None)
+            errors_trace = getattr(trace, _ERRORS_TRACE_ATTR, None)
             if errors_trace is not None:
                 errors_trace.update(**{key: native.pop(key) for key in list(native) if key.startswith('error_y_')})
             trace.update(**native)
             for func in custom:
                 func(trace)
 
-    return plotly_formatter
+    return _for_backend(plotly_formatter, backend)
 
 
 # ══════════════════════════════════════════════
@@ -554,7 +561,7 @@ def make_legend_formatter(style: LegendStyle | None = None, custom: Iterable[Cal
                 for func in custom:
                     func(legend)
 
-        return formatter
+        return _for_backend(formatter, backend)
 
     def plotly_formatter(legends):
         for legend in legends:
@@ -563,7 +570,7 @@ def make_legend_formatter(style: LegendStyle | None = None, custom: Iterable[Cal
             for func in custom:
                 func(legend)
 
-    return plotly_formatter
+    return _for_backend(plotly_formatter, backend)
 
 
 def combine_formatters(*formatters: Callable[..., Any] | None) -> Callable[..., None]:
@@ -592,4 +599,8 @@ def combine_formatters(*formatters: Callable[..., Any] | None) -> Callable[..., 
         for formatter in active:
             formatter(*args, **kwargs)
 
+    # 工厂造的回调都属于同一个后端时，合并后的也记下这个后端，DataPlotter 照样能提前查出后端不一致
+    backends = {getattr(f, _FORMATTER_BACKEND_ATTR) for f in active if hasattr(f, _FORMATTER_BACKEND_ATTR)}
+    if len(backends) == 1:
+        _for_backend(combined, backends.pop())
     return combined

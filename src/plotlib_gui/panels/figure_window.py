@@ -147,7 +147,9 @@ class _FigureTitleBar(QFrame):
             target = event.globalPosition().toPoint() - self._drag_offset
             viewport = self._window.parentWidget()
             if viewport is not None:
-                target.setX(max(0, min(target.x(), viewport.width() - self._window.width())))
+                horizontal_limit = viewport.width() - self._window.width()
+                left, right = sorted((0, horizontal_limit))
+                target.setX(max(left, min(target.x(), right)))
                 target.setY(max(0, min(target.y(), viewport.height() - _TITLE_HEIGHT)))
             self._window.move(target)
             event.accept()

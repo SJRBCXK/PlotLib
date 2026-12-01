@@ -1,8 +1,9 @@
 """Reusable form fields and their visual style samples."""
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import ExitStack, contextmanager
 
-from PySide6.QtCore import QLocale, QRect, QRegularExpression, QSignalBlocker, Qt, Signal
+from PySide6.QtCore import QLocale, QObject, QRect, QRegularExpression, QSignalBlocker, QSize, Qt, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -22,6 +23,14 @@ from plotlib_gui.view_types import ColorValue
 
 
 # Choice and number fields
+
+@contextmanager
+def blocked_signals(*controls: QObject) -> Iterator[None]:
+    with ExitStack() as stack:
+        for control in controls:
+            stack.enter_context(QSignalBlocker(control))
+        yield
+
 
 class ChoiceField(QComboBox):
     def __init__(self, choices: Iterable[tuple[str, object]] = ()):
@@ -93,6 +102,20 @@ class IntegerField(QLineEdit):
 
 # Style samples
 
+STYLE_LABELS = {
+    "linestyle": {"solid": "line.solid", "dash": "line.dash", "dot": "line.dot", "dashdot": "line.dash_dot"},
+    "marker": {
+        "circle": "marker.circle", "square": "marker.square", "triangle-up": "marker.triangle_up",
+        "triangle-down": "marker.triangle_down", "diamond": "marker.diamond", "cross": "marker.plus",
+        "x": "marker.cross",
+    },
+    "hatch": {
+        "slash": "hatch.slash", "backslash": "hatch.backslash", "vertical": "hatch.vertical",
+        "horizontal": "hatch.horizontal", "dot": "hatch.dot", "cross": "hatch.cross",
+        "x": "hatch.diagonal_cross", "none": "hatch.none",
+    },
+}
+
 _LINE_STYLES = {
     "solid": Qt.PenStyle.SolidLine, "dash": Qt.PenStyle.DashLine,
     "dot": Qt.PenStyle.DotLine, "dashdot": Qt.PenStyle.DashDotLine,
@@ -118,32 +141,35 @@ def preview_color(value) -> QColor:
 
 
 def style_icon(field: str, value) -> QIcon:
-    pixmap = QPixmap(20, 20)
-    pixmap.fill(QColor("#f8fafc"))
-    ink = QColor("#0f172a")
-    with QPainter(pixmap) as painter:
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(ink)
-        rect = QRect(3, 3, 13, 13)
-        if field == "color" and (color := preview_color(value)).isValid():
-            painter.setBrush(color)
-            painter.drawRect(rect)
-        elif field == "linestyle":
-            pen = QPen(ink, 1.5)
-            if isinstance(value, (list, tuple)):
-                pen.setDashPattern([float(length) for length in value])
+    icon = QIcon()
+    style_name = value if isinstance(value, str) else ""
+    for mode, ink in ((QIcon.Mode.Normal, QColor("#0f172a")), (QIcon.Mode.Selected, QColor("#ffffff"))):
+        pixmap = QPixmap(20, 20)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        with QPainter(pixmap) as painter:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(ink)
+            rect = QRect(3, 3, 13, 13)
+            if field == "color" and (color := preview_color(value)).isValid():
+                painter.setBrush(color)
+                painter.drawRect(rect)
+            elif field == "linestyle":
+                pen = QPen(ink, 1.5)
+                if isinstance(value, (list, tuple)):
+                    pen.setDashPattern([float(length) for length in value])
+                else:
+                    pen.setStyle(_LINE_STYLES.get(style_name, Qt.PenStyle.DashLine))
+                painter.setPen(pen)
+                painter.drawLine(2, 10, 18, 10)
+            elif field == "marker":
+                painter.drawText(pixmap.rect(), Qt.AlignmentFlag.AlignCenter, _MARKERS.get(style_name, "…"))
+            elif field == "hatch":
+                painter.setBrush(QBrush(ink, _HATCHES.get(style_name, Qt.BrushStyle.NoBrush)))
+                painter.drawRect(rect)
             else:
-                pen.setStyle(_LINE_STYLES.get(value, Qt.PenStyle.DashLine))
-            painter.setPen(pen)
-            painter.drawLine(2, 10, 18, 10)
-        elif field == "marker":
-            painter.drawText(pixmap.rect(), Qt.AlignmentFlag.AlignCenter, _MARKERS.get(value, "…"))
-        elif field == "hatch":
-            painter.setBrush(QBrush(ink, _HATCHES.get(value, Qt.BrushStyle.NoBrush)))
-            painter.drawRect(rect)
-        else:
-            painter.drawText(pixmap.rect(), Qt.AlignmentFlag.AlignCenter, "…")
-    return QIcon(pixmap)
+                painter.drawText(pixmap.rect(), Qt.AlignmentFlag.AlignCenter, "…")
+        icon.addPixmap(pixmap, mode)
+    return icon
 
 
 # Color field
@@ -154,7 +180,8 @@ class ColorField(QPushButton):
     def __init__(self):
         super().__init__()
         self._value: ColorValue | None = None
-        self.setProperty("density", "compact")
+        self.setProperty("role", "colorField")
+        self.setIconSize(QSize(20, 20))
         menu = QMenu(self)
         menu.addAction(ui_text("common.default"), lambda: self._change(None))
         menu.addAction(ui_text("common.color_picker"), self._choose)
@@ -166,6 +193,12 @@ class ColorField(QPushButton):
 
     def set_value(self, value: ColorValue | None):
         self._value = value
+        has_value = value is not None
+        if self.property("hasValue") != has_value:
+            self.setProperty("hasValue", has_value)
+            self.style().unpolish(self)
+            self.style().polish(self)
+            self.update()
         if value is None:
             self.setText(ui_text("common.default"))
             self.setIcon(QIcon())

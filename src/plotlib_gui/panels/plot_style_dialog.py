@@ -23,20 +23,14 @@ from PySide6.QtWidgets import (
 
 from plotlib.style import COLORMAPS, LEGEND_POSITIONS, LINESTYLES, MARKERS
 from plotlib_gui.i18n import ui_choices, ui_text
-from plotlib_gui.panels.form_fields import ChoiceField, ColorField, IntegerField, NumberField
-from plotlib_gui.theme.qt_theme import make_label
+from plotlib_gui.panels.form_fields import STYLE_LABELS, ChoiceField, ColorField, IntegerField, NumberField, blocked_signals
+from plotlib_gui.theme.qt_theme import make_dialog_footer, make_label
 from plotlib_gui.view_types import AppearanceValues, AxisValues, CurvePlotStyleValues, PlotStyleValues
 
 
 # Plot appearance
 
 _SWITCHES = (("common.yes", True), ("common.no", False))
-_LINE_LABELS = {"solid": "line.solid", "dash": "line.dash", "dot": "line.dot", "dashdot": "line.dash_dot"}
-_MARKER_LABELS = {
-    "circle": "marker.circle", "square": "marker.square",
-    "triangle-up": "marker.triangle_up", "triangle-down": "marker.triangle_down",
-    "diamond": "marker.diamond", "cross": "marker.plus", "x": "marker.cross",
-}
 _LEGEND_LABELS = {
     "upper right": "appearance.upper_right", "upper left": "appearance.upper_left",
     "lower right": "appearance.lower_right", "lower left": "appearance.lower_left",
@@ -93,8 +87,8 @@ class AppearanceForm(QWidget):
         if include_lines:
             self._add_page(ui_text("appearance.line_section"), "lines", ("", [
                 ("width", ui_text("common.line_width"), NumberField(ui_text("common.default"))),
-                ("linestyle", ui_text("common.line_style"), self._style_choice(LINESTYLES, _LINE_LABELS)),
-                ("marker", ui_text("common.marker"), self._style_choice(MARKERS, _MARKER_LABELS)),
+                ("linestyle", ui_text("common.line_style"), self._style_choice(LINESTYLES, STYLE_LABELS["linestyle"])),
+                ("marker", ui_text("common.marker"), self._style_choice(MARKERS, STYLE_LABELS["marker"])),
                 ("marker_size", ui_text("appearance.marker_size"), NumberField(ui_text("common.default"))),
             ]))
         self._add_page(ui_text("appearance.frame"), "frame", ("", [
@@ -129,8 +123,8 @@ class AppearanceForm(QWidget):
         )
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(16, 16, 16, 16)
-        layout.setSpacing(16)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
         layout.addWidget(self._sections)
         layout.addWidget(self._pages, 1)
         self._sections.setCurrentRow(0)
@@ -161,9 +155,9 @@ class AppearanceForm(QWidget):
             "legend": values.get("legend") or {},
             "ticks": values.get("ticks") or {},
         }
-        with QSignalBlocker(self):
-            for section, fields in self._fields.items():
-                for key, field in fields.items():
+        for section, fields in self._fields.items():
+            for key, field in fields.items():
+                with QSignalBlocker(field):
                     self._set_field_value(field, sections[section].get(key))
 
     def input_complete(self) -> bool:
@@ -189,7 +183,7 @@ class AppearanceForm(QWidget):
         controls = self._fields[section] = {}
         page = QWidget()
         layout = QHBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(24)
         for heading, rows in columns:
             form = QFormLayout()
@@ -297,7 +291,7 @@ class AxisForm(QWidget):
         }
 
     def set_values(self, values: AxisValues):
-        with QSignalBlocker(self):
+        with blocked_signals(self._lower, self._upper, self._format, self._scaler, self._color):
             self._set_scale(values.get("scale"))
             lower, upper = values.get("limits") or (None, None)
             self._lower.set_number(lower)
@@ -375,9 +369,9 @@ class PlotStyleDialog(QDialog):
         self._apply.setDefault(True)
         self._apply.clicked.connect(self.accept)
         cancel = QPushButton(ui_text("common.cancel"))
+        cancel.setProperty("variant", "neutral")
         cancel.clicked.connect(self.reject)
-        buttons = QHBoxLayout()
-        buttons.setSpacing(8)
+        footer, buttons = make_dialog_footer()
         buttons.addWidget(self._status)
         buttons.addStretch()
         buttons.addWidget(cancel)
@@ -388,7 +382,7 @@ class PlotStyleDialog(QDialog):
         layout.setSpacing(16)
         layout.addWidget(make_label(ui_text("plot_style.title"), "heading"))
         layout.addWidget(self._tabs, 1)
-        layout.addLayout(buttons)
+        layout.addWidget(footer)
         self._refresh_controls()
 
     def values(self) -> PlotStyleValues | CurvePlotStyleValues:
@@ -430,6 +424,7 @@ class PlotStyleButton(QPushButton):
     def __init__(self, axis_keys: tuple[_AxisKey, ...]):
         super().__init__(ui_text("plot_style.open"))
         self.setProperty("density", "compact")
+        self.setProperty("variant", "neutral")
         self._axis_keys = axis_keys
         self._backend = "matplotlib"
         self._has_right_axis = False

@@ -137,7 +137,8 @@ class Dataloader:
         FileNotFoundError
             文件不存在。
         ValueError
-            扩展名不支持；总列数不是 *columns_per_sample* 的整数倍；有样品名为空（信息里指出是第几列）。
+            扩展名不支持；文件是空的（没有任何列），或没有表头行；总列数不是 *columns_per_sample* 的整数倍；
+            有样品名为空（信息里指出是第几列）。只有表头的文件不报错，得到 0 行数据。
         RuntimeError
             同一通道在不同样品里单位不同。
 
@@ -162,15 +163,19 @@ def _read_table(path: Path) -> pd.DataFrame:
     Raises
     ------
     ValueError
-        扩展名不支持，信息里有文件名和支持的格式。
+        扩展名不支持，信息里有文件名和支持的格式；文本文件是空的（没有任何列）。
     """
     suffix = path.suffix.lower()
-    if suffix == '.csv':
-        return pd.read_csv(path, low_memory=False, header=None, dtype=str, keep_default_na=False)
-    if suffix in ('.xlsx', '.xls'):
-        return pd.read_excel(path, header=None, dtype=str, keep_default_na=False)
-    if suffix in ('.txt', '.dat'):
-        return pd.read_csv(path, sep=r'\s+', header=None, dtype=str, keep_default_na=False)
+    try:
+        if suffix == '.csv':
+            return pd.read_csv(path, low_memory=False, header=None, dtype=str, keep_default_na=False)
+        if suffix in ('.xlsx', '.xls'):
+            # 空的工作表读出 0 列的表，不报错，由 _to_dataset 报
+            return pd.read_excel(path, header=None, dtype=str, keep_default_na=False)
+        if suffix in ('.txt', '.dat'):
+            return pd.read_csv(path, sep=r'\s+', header=None, dtype=str, keep_default_na=False)
+    except pd.errors.EmptyDataError as error:      # 空的文本文件：pandas 报英文的 No columns to parse
+        raise ValueError(f"数据文件是空的（没有任何列）：{path}") from error
     raise ValueError(f"不支持的文件格式：{path}；支持 {'、'.join(SUPPORTED_SUFFIXES)}（不区分大小写）")
 
 
@@ -180,14 +185,21 @@ def _to_dataset(table: pd.DataFrame, columns_per_sample: int) -> DataSet:
 
     从标识列首行提取样品名，从各数据列首行提取单位，并转换后续行的数值。
 
+    只有表头（第 0 行）的表合法，得到 0 行数据。
+
     Raises
     ------
     ValueError
-        总列数不是 *columns_per_sample* 的整数倍；或有样品名为空。
+        表是空的（0 列），或有列却没有表头行（0 行）；总列数不是 *columns_per_sample* 的整数倍；或有样品名为空。
     RuntimeError
         同一通道在不同样品里单位不同。
     """
     total_cols = table.shape[1]
+    # 0 列时 0 % n == 0，会一路走到 np.hstack([]) 才崩；0 行时取表头会越界，都先在这里说清楚
+    if total_cols == 0:
+        raise ValueError("数据文件是空的（没有任何列）")
+    if table.shape[0] == 0:
+        raise ValueError("数据文件没有表头行：第 0 行要写样品名（每个样品的第一列）和各列的单位")
     if total_cols % columns_per_sample != 0:
         raise ValueError(f"文件共 {total_cols} 列，不是每个样品列数（columns_per_sample={columns_per_sample}）的整数倍")
 

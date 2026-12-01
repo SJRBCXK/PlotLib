@@ -10,9 +10,10 @@
 |---|---|
 | `src/plotlib/` | 库（1.0.0）：读数、选择与变换、分组、绘图计划、Matplotlib / Plotly 两个后端 |
 | `src/plotlib_gui/` | 桌面程序：库的调用方，和 `scripts/` 地位相同；后端模块与前端模块的分工见第 5、6 节 |
-| `tests/` | 自动化测试，每个文件保证了什么见 `tests/README.md` |
-| `scripts/` | 实验分析脚本（阻抗谱、压电、拉伸），由 `tests/test_scripts.py` 覆盖 |
-| `tools/` | 数据预处理小工具（Qt 版保留，Tk 版待删） |
+| `gui_preview/` | 桌面程序开发预览，入口见第 8 节 |
+| `tests/` | 自动化测试，按被测代码分 `kernel/`（库、脚本）、`gui/`（桌面程序）、`tools/`（小工具），`conftest.py` 在根部共用；每个文件保证了什么见 `tests/README.md` |
+| `scripts/` | 实验分析脚本（阻抗谱、压电、拉伸），由 `tests/kernel/test_scripts.py` 覆盖 |
+| `tools/` | 数据预处理小工具（Qt 版；Tk 版 2026-12-01 已删） |
 | `learning/` | 用户学 PySide6、pytest 的路线和练习 |
 | `docs/` | 开发文档，按领域分目录：`kernel/`（库）、`gui/`（桌面程序）、`collab/`（前后端往来）、`reviews/`（第三方复核）、`api/`（API 文档源文件） |
 
@@ -59,7 +60,7 @@
 
 ## 7. 前后端之间
 
-**往来记在哪**：讨论、通知、确认、交付都追加到 `docs/collab/threads.md` 末尾，每次一帖：
+**往来记在哪**：讨论、通知、确认、交付按天分文件，追加到 `docs/collab/threads/YYYY-MM-DD.md` 末尾（日期按帖子标题，单个文件超过 3000 行续写 `-2`）；`docs/collab/threads.md` 是索引，列进行中和已结束的主题、按天的文件，新建文件、开启或结束主题时顺手更新，用法见索引开头（2026-12-01 用户定稿）。每次一帖：
 
 ```markdown
 ### YYYY-MM-DD · 主题 · 前端或后端 · 提议／回复／确认／交付
@@ -79,7 +80,7 @@
 
 | 文件 | 维护方 | 另一方可以做的 |
 |---|---|---|
-| `main_window.py`、`panels/`、`theme/`、`_preview_all_windows.py` | 前端 | 只读；要改在 `docs/collab/threads.md`提议 |
+| `main_window.py`、`panels/`、`theme/`、`gui_preview/` | 前端 | 只读；要改在 `docs/collab/threads.md`提议 |
 | `requests.py`、`records.py`、`translate.py`、`session.py`、`views.py`、`forms.py`、`wiring.py`、`figure_windows.py` | 后端 | 只读；要改在 `docs/collab/threads.md`提议 |
 | `view_types.py` | 前端 | 后端提议，接口定下后由前端改 |
 | `i18n/messages/*.json` | 前端 | 后端可补接线要用的文案键（两份语言同时加、按键排序），并留通知；措辞前端可随时改 |
@@ -87,7 +88,7 @@
 | `docs/gui/gui_components.md` | 第 1～3、5 节（组件、界面文案）前端；第 4 节接口总表前端，「转换规则」小节后端 | 结论由对应维护方同步 |
 | `docs/kernel/kernel_plan.md` | 后端（库的改动按内核流程由用户定） | — |
 | `docs/gui/gui_plan.md` | 后端；3.5.1 样式规范前端 | 待办可直接追加 |
-| `docs/collab/threads.md` | 两边追加 | 只追加，不改别人的帖子 |
+| `docs/collab/threads/` 和索引 `docs/collab/threads.md` | 两边追加 | 帖子只追加，不改别人的帖子；索引两边都可更新 |
 | `docs/gui/gui_log.md`、`docs/kernel/kernel_log.md` | 各自追加自己做完的记录 | 只追加，不改别人的记录 |
 | `tests/` 和 `tests/README.md` | 各自的测试文件和对应的行 | — |
 | `CLAUDE.md`、`AGENTS.md`、`docs/README.md` | 先提议，用户定稿 | — |
@@ -107,8 +108,8 @@
 - **命令**：`python -m pytest -q`；`pyright src/plotlib src/plotlib_gui tests`；改了库的文档字符串时跑 `sphinx-build -W --keep-going -b html docs/api docs/api/_build/html`。
 - **测试要克制**：一类行为一条测试，场景在测试里循环，不逐个 parametrize。断言要能区分对错：查具体数值和顺序，数据要设计得让「选错」显出来。逻辑改动先写测试，确认改之前它是失败的。
 - **Qt 测试**：用 offscreen（`QT_QPA_PLATFORM=offscreen`）；收尾要 `sendPostedEvents(None, QEvent.Type.DeferredDelete)`，否则带 Python 重写方法的 Qt 对象拖到退出时销毁，进程会段错误。要测模态，点击发给 `QWindow`，不要直接发给控件。
-- **不要直接运行 `scripts/`**（会弹文件对话框），改动后跑 `tests/test_scripts.py`。`render` 标记的测试要本机 Chrome，偶发失败先单独重跑。
-- **界面检查（前端）**：局部交互用 `python -m plotlib_gui.panels.gallery --state <状态>` 复核。新增可见组件或调整布局，用 `python -m plotlib_gui._preview_all_windows` 核对受影响的 2× 截图，按需要加 `--compact` 和 `--language en` 检查最小窗口和英文长文案；重点看遮挡、截断、状态反馈和键盘操作。
+- **不要直接运行 `scripts/`**（会弹文件对话框），改动后跑 `tests/kernel/test_scripts.py`。`render` 标记的测试要本机 Chrome，偶发失败先单独重跑。
+- **界面检查（前端）**：在源码仓库根目录运行 `python -m gui_preview.gallery --state <状态>` 复核局部交互。新增可见组件或调整布局，用 `python -m gui_preview._preview_all_windows` 核对受影响的 2× 截图，按需要加 `--compact` 和 `--language en` 检查最小窗口和英文长文案；重点看遮挡、截断、状态反馈和键盘操作。
 - **真实桌面**：涉及原生对话框、真实 Plotly 画面或跨屏缩放时，补真实桌面验证，在记录里写明实际验到的环境。
 
 ## 9. 做完一步之后

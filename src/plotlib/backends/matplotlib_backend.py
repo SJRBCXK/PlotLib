@@ -524,10 +524,11 @@ class _NegativeFormatter(Formatter):
         return get_scale is not None and get_scale() != 'log'
 
     def __call__(self, x, pos=None):
-        """刻度值取负后的标签。"""
+        """刻度值取负后的标签。原格式器给空标签（如对数轴隐藏的次刻度）时照样返回空的，不补孤立的负号。"""
         if self._negate_values():
             return self.inner(-x, pos)
-        return f"-{self.inner(x, pos)}"
+        text = self.inner(x, pos)
+        return f"-{text}" if text else text
 
     def set_locs(self, locs):
         """按当前轴类型转换刻度位置，并传给原格式器。"""

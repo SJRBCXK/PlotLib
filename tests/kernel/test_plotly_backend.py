@@ -403,6 +403,15 @@ def test_slider_hides_crowded_labels():
     assert slider['font']['color'] == 'rgba(0,0,0,0)'
     assert slider['currentvalue']['font']['color'] == 'black'
 
+    # 中文按全角宽度估算（审阅 II 的 K11）：宽 1000、10 档，档距 100 像素；8 个字符的标签，
+    # 中文约 8 × 16 = 128 像素放不下要隐藏（曾按字符数估成 83 像素），英文约 77 像素照常显示
+    for names, color in ((['样品甲乙丙丁戊己'] * 10, 'rgba(0,0,0,0)'), (['sample-a'] * 10, 'black')):
+        fig = go.Figure(layout=dict(width=1000))
+        for i, name in enumerate(names):
+            fig.add_scatter(x=[0, 1], y=[0, i], name=name[:7] + str(i))     # 8 个字符，各不相同
+        slider = layout(plotly_backend().add_slider(fig))['sliders'][0]
+        assert slider['font']['color'] == color, names[0]
+
 
 def test_slider_errors(eis_dataset):
     """未绘图、图中没有曲线、mode 写错（且不改动已有的图）、多张图、matplotlib 后端 → 明确报错。"""

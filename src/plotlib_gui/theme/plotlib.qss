@@ -56,9 +56,15 @@ QFrame#sectionRule {
 
 QToolBar#workspaceToolbar {
     background-color: #f8fafc;
-    border: 1px solid #e5e7eb;
+    border: 2px solid #0f172a;
     spacing: 4px;
     padding: 0 6px;
+}
+
+QToolBar#workspaceToolbar::separator {
+    background-color: #e5e7eb;
+    width: 1px;
+    margin: 5px 3px;
 }
 
 QToolBar#workspaceToolbar QToolButton {
@@ -138,6 +144,7 @@ QFrame#figureTitleBar {
 }
 
 QFrame#figureTitleBar[active="true"] {
+    background-color: #e9effb;
     border-bottom-color: #1e40af;
 }
 
@@ -175,7 +182,7 @@ QTabWidget#settingsTabs::pane {
 }
 
 QTabWidget#settingsTabs::tab-bar {
-    left: 16px;
+    alignment: center;
 }
 
 QTabWidget#settingsTabs QTabBar::tab {
@@ -241,7 +248,8 @@ QListWidget#groupList, QListWidget#groupMembers, QListWidget#layerOrder, QListWi
 
 QListWidget#appearanceSections {
     background-color: #f1f5f9;
-    border: 1px solid #e5e7eb;
+    border: 0;
+    border-right: 1px solid #e5e7eb;
     selection-background-color: #1e40af;
     selection-color: #ffffff;
 }
@@ -255,7 +263,7 @@ QListWidget#appearanceSections::item {
     padding: 0 8px;
 }
 
-QTreeWidget#datasetTree:focus, QTreeWidget#resultTree:focus, QTableView#sampleTable:focus, QTableView#dataPreviewTable:focus,
+QTreeWidget#datasetTree:focus, QTreeWidget#resultTree:focus, QTableView#dataPreviewTable:focus,
 QListWidget#groupList:focus, QListWidget#groupMembers:focus, QListWidget#layerOrder:focus, QListWidget#barChannelOrder:focus {
     border-color: #3b82f6;
 }
@@ -271,6 +279,30 @@ QListWidget#groupList::item {
     border-bottom: 1px solid #e5e7eb;
 }
 
+QTreeWidget#datasetTree::branch:has-children:closed,
+QTreeWidget#resultTree::branch:has-children:closed {
+    image: url(plotlibtheme:chevron-right.xpm);
+}
+
+QTreeWidget#datasetTree::branch:has-children:open,
+QTreeWidget#resultTree::branch:has-children:open {
+    image: url(plotlibtheme:chevron-down.xpm);
+}
+
+QTreeWidget#datasetTree::branch:selected, QTreeWidget#resultTree::branch:selected {
+    background-color: #1e40af;
+}
+
+QTreeWidget#datasetTree::branch:has-children:closed:selected,
+QTreeWidget#resultTree::branch:has-children:closed:selected {
+    image: url(plotlibtheme:chevron-right-light.xpm);
+}
+
+QTreeWidget#datasetTree::branch:has-children:open:selected,
+QTreeWidget#resultTree::branch:has-children:open:selected {
+    image: url(plotlibtheme:chevron-down-light.xpm);
+}
+
 QTreeWidget#datasetTree::item:selected, QTreeWidget#resultTree::item:selected, QTableView#sampleTable::item:selected,
 QTableView#dataPreviewTable::item:selected,
 QListWidget#groupList::item:selected, QListWidget#groupMembers::item:selected,
@@ -281,6 +313,15 @@ QListWidget#layerOrder::item:selected, QListWidget#barChannelOrder::item:selecte
 
 QTableView#sampleTable::item, QTableView#dataPreviewTable::item {
     padding: 0 6px;
+    border: 1px solid transparent;
+}
+
+QTableView#sampleTable {
+    outline: none;
+}
+
+QTableView#sampleTable::item:focus, QTableView#dataPreviewTable::item:focus {
+    border-color: #3b82f6;
 }
 
 QTableView#sampleTable QHeaderView::section, QTableView#dataPreviewTable QHeaderView::section {
@@ -300,6 +341,10 @@ QTableView#dataPreviewTable QHeaderView::section:vertical {
 
 QTableView#dataPreviewTable {
     alternate-background-color: #f1f5f9;
+}
+
+QTableView#dataPreviewTable::corner {
+    background-color: #f1f5f9;
 }
 
 QTableView#dataPreviewTable QTableCornerButton::section {
@@ -328,6 +373,10 @@ QTableView#sampleTable QScrollBar:horizontal, QTableView#dataPreviewTable QScrol
     height: 10px;
     margin: 0;
 }
+
+QTableView#dataPreviewTable QScrollBar:vertical { width: 8px; }
+QTableView#dataPreviewTable QScrollBar:horizontal { height: 8px; }
+QTableView#dataPreviewTable QScrollBar::handle:hover { background-color: #475569; }
 
 QTreeWidget#datasetTree QScrollBar::handle, QTreeWidget#resultTree QScrollBar::handle, QTableView#sampleTable QScrollBar::handle,
 QTableView#dataPreviewTable QScrollBar::handle,
@@ -369,6 +418,16 @@ QDialog[role="formDialog"] {
     border: 2px solid #0f172a;
 }
 
+QFrame[role="dialogFooter"] {
+    border: 0;
+    border-top: 1px solid #e5e7eb;
+}
+
+QFrame#curveColumnDivider, QFrame#curveHeaderDivider {
+    background-color: #e5e7eb;
+    border: 0;
+}
+
 QLabel[role="display"] {
     font-size: 64px;
     font-weight: 800;
@@ -395,6 +454,16 @@ QLabel[role="value"] {
 
 QLabel[role="status"], QLabel[role="empty"], QLabel[role="canvasPlaceholder"] {
     color: #64748b;
+}
+
+QLabel[role="status"][level="error"] {
+    color: #9f2d20;
+    font-weight: 600;
+}
+
+QLabel[role="status"][level="success"] {
+    color: #047857;
+    font-weight: 600;
 }
 
 QLabel#busyIndicator {
@@ -440,6 +509,102 @@ QPushButton[density="compact"] {
     padding: 6px 10px;
     font-size: 14px;
 }
+
+QPushButton[variant="neutral"] {
+    color: #0f172a;
+    border-color: #64748b;
+}
+
+QPushButton[variant="neutral"]:hover:enabled {
+    background-color: #f1f5f9;
+    color: #0f172a;
+}
+
+QPushButton[variant="neutral"]:focus {
+    border-color: #3b82f6;
+}
+
+QPushButton[variant="neutral"]:pressed:enabled {
+    background-color: #3b82f6;
+    border-color: #3b82f6;
+}
+
+QPushButton[variant="neutral"]:disabled {
+    color: #64748b;
+    border-color: #e5e7eb;
+}
+
+QFrame[role="dialogFooter"] QPushButton {
+    padding: 8px 16px;
+    min-width: 56px;
+}
+
+QCheckBox {
+    spacing: 6px;
+}
+
+QCheckBox::indicator, QListWidget#groupMembers::indicator {
+    width: 12px;
+    height: 12px;
+    border: 2px solid #64748b;
+    border-radius: 0;
+    background-color: #f8fafc;
+}
+
+QCheckBox::indicator:checked, QListWidget#groupMembers::indicator:checked {
+    background-color: #1e40af;
+    border-color: #1e40af;
+    image: url(plotlibtheme:check-mark.xpm);
+}
+
+QCheckBox::indicator:enabled:hover, QCheckBox::indicator:enabled:focus,
+QListWidget#groupMembers::indicator:enabled:hover {
+    border-color: #3b82f6;
+}
+
+QCheckBox::indicator:disabled, QListWidget#groupMembers::indicator:disabled {
+    background-color: #f1f5f9;
+    border-color: #cbd5e1;
+}
+
+QCheckBox::indicator:disabled:checked, QListWidget#groupMembers::indicator:disabled:checked {
+    background-color: #64748b;
+    border-color: #64748b;
+}
+
+QPushButton[role="colorField"] {
+    background-color: transparent;
+    border: 0;
+    border-bottom: 2px solid #64748b;
+    color: #64748b;
+    padding: 6px 24px 6px 0;
+    text-align: left;
+    font-weight: 400;
+}
+
+QPushButton[role="colorField"][hasValue="true"] { color: #0f172a; }
+
+QPushButton[role="colorField"]:hover:enabled,
+QPushButton[role="colorField"]:pressed:enabled,
+QPushButton[role="colorField"]:focus {
+    border-bottom-color: #3b82f6;
+}
+
+QPushButton[role="colorField"]:disabled {
+    color: #64748b;
+    border-bottom-color: #e5e7eb;
+}
+
+QPushButton[role="colorField"]::menu-indicator {
+    image: url(plotlibtheme:chevron-down.xpm);
+    subcontrol-origin: border;
+    subcontrol-position: right center;
+    right: 6px;
+    width: 11px;
+    height: 6px;
+}
+
+QPushButton[role="browseButton"] { padding: 12px 12px; }
 
 QDialog[role="formDialog"] QSpinBox {
     background-color: transparent;

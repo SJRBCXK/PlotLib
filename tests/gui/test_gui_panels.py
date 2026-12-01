@@ -9,19 +9,23 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 
-from PySide6.QtCore import QEvent
-from PySide6.QtGui import QAction, QTextDocument
-from PySide6.QtWidgets import QApplication, QMenu, QPushButton, QToolButton, QTreeWidget
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QAction, QMouseEvent, QTextDocument
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QPushButton, QScrollArea, QToolButton, QTreeWidget
 
+from plotlib_gui import i18n
 from plotlib_gui.i18n import ui_text
 from plotlib_gui.main_window import MainWindow
 from plotlib_gui.panels import catalog
 from plotlib_gui.panels.bar_plot_form import BarPlotForm
 from plotlib_gui.panels.catalog import DataSetList, ResultTree
 from plotlib_gui.panels.curve_plot_form import CurvePlotForm
+from plotlib_gui.panels.feedback import StatusStrip
 from plotlib_gui.panels.figure_window import FigureWindow
-from plotlib_gui.theme.qt_theme import plain_tooltip, qt_application_args
-from plotlib_gui.view_types import ExportScope, FigureKey
+from plotlib_gui.panels.plot_style_dialog import AppearanceForm, AxisForm
+from plotlib_gui.theme.qt_theme import apply_theme, configure_fonts, plain_tooltip, qt_application_args
+from plotlib_gui.view_types import ChannelItem, DatasetItem, ExportScope, FigureKey, LayerValues, ResultItem
 
 
 @pytest.mark.parametrize(("system", "platform", "extra_args", "use_freetype"), [
@@ -58,6 +62,7 @@ def app():
 def test_plot_buttons_require_available_dataset_and_plot_content(app, form_type):
     form = form_type()
     form.set_datasets([{"id": 1, "name": "first"}])
+    form.set_channels([{"id": 0, "unit": ""}, {"id": 1, "unit": ""}])
     values = form.values()
     values["dataset"] = 1
     if form_type is BarPlotForm:
@@ -118,6 +123,141 @@ def test_curve_form_changes_only_the_kind_of_future_layers(app):
     assert [layer["kind"] for layer in form.values()["layers"]] == ["line", "scatter", "line"]
 
 
+def test_curve_form_preserves_plotly_accumulate_draft(app):
+    form = CurvePlotForm()
+    form.set_datasets([{"id": 1, "name": "data.csv"}])
+    form.set_channels([{"id": 0, "unit": ""}, {"id": 1, "unit": ""}])
+    old_values = form.values()
+    old_values.pop("accumulate", None)
+    old_values["dataset"] = 1
+    form.set_values(old_values)
+    assert not form._accumulate.isEnabled() and form.values().get("accumulate") is False
+
+    changes = []
+    requests = []
+    form.changed.connect(changes.append)
+    form.plot_requested.connect(requests.append)
+    form._backend.set_value("plotly")
+    assert form._accumulate.isEnabled()
+    form._accumulate.click()
+    assert changes[-1]["accumulate"] is True
+
+    form._backend.set_value("matplotlib")
+    assert not form._accumulate.isEnabled() and form.values().get("accumulate") is True
+    form._backend.set_value("plotly")
+    assert form._accumulate.isEnabled() and form._accumulate.isChecked()
+    form._plot.click()
+    assert len(requests) == 1 and requests[0]["accumulate"] is True
+
+    change_count = len(changes)
+    form.set_values({**old_values, "backend": "plotly", "accumulate": True})
+    assert form._accumulate.isEnabled() and form._accumulate.isChecked()
+    form.set_values(old_values)
+    assert not form._accumulate.isEnabled() and form.values().get("accumulate") is False
+    assert len(changes) == change_count
+
+
+def test_curve_form_default_size_shows_all_controls(app, monkeypatch):
+    original_font = app.font()
+    configure_fonts(app)
+    theme_font = app.font()
+    app.setFont(original_font)
+    for language in i18n.LANGUAGES:
+        monkeypatch.setattr(i18n, "_language", language)
+        form = CurvePlotForm(default_kind="scatter")
+        form.setFont(theme_font)
+        apply_theme(form)
+        form.set_datasets([{"id": 1, "name": "data.csv"}])
+        form.set_channels([{"id": 0, "unit": "Time (s)"}, {"id": 1, "unit": "Voltage (V)"}])
+        values = form.values()
+        values.update(dataset=1, by="sample", legend_title="{name}")
+        values["layers"][0]["mapping"] = {"color": 1, "size": 1, "size_range": [4, 16]}
+        form.set_values(values)
+        form.show()
+        scroll = form.findChild(QScrollArea, "curveOptions")
+        assert scroll is not None
+        for backend in ("matplotlib", "plotly"):
+            form._backend.set_value(backend)
+            app.processEvents()
+            assert scroll.verticalScrollBar().maximum() == 0, (language, backend)
+            assert form._backend.geometry().top() <= form._accumulate.geometry().center().y()
+            assert form._accumulate.geometry().center().y() <= form._backend.geometry().bottom()
+            assert form._accumulate.width() >= form._accumulate.minimumSizeHint().width()
+
+        form.resize(form.minimumWidth(), 500)
+        app.processEvents()
+        assert scroll.verticalScrollBar().maximum() > 0
+        assert form._plot.isVisible()
+        form.close()
+
+
+def test_plot_form_refill_quiets_child_controls(app):
+    curve = CurvePlotForm()
+    bar = BarPlotForm()
+    appearance = AppearanceForm()
+    axis = AxisForm()
+    child_changes: list[object] = []
+    curve._by.currentIndexChanged.connect(child_changes.append)
+    curve._colorbar._title.textChanged.connect(child_changes.append)
+    bar._series.currentIndexChanged.connect(child_changes.append)
+    appearance._fig_width.textChanged.connect(child_changes.append)
+    axis._lower.textChanged.connect(child_changes.append)
+
+    curve_values = curve.values()
+    curve.set_values({**curve_values, "by": "sample", "colorbar": {**curve_values["colorbar"], "title": "浓度"}})
+    bar.set_values({**bar.values(), "series": "sample", "legend_title": "批次"})
+    appearance.set_values({"figsize": [8.0, 6.0]})
+    axis.set_values({"limits": [0.5, 4.0]})
+    assert not child_changes
+    assert curve.values()["by"] == "sample" and curve.values()["colorbar"]["title"] == "浓度"
+    assert not curve._colorbar._title.isHidden()
+    assert bar.values()["series"] == "sample" and not bar._legend_title.isHidden()
+    assert appearance.values().get("figsize") == [8.0, 6.0]
+    assert axis.values().get("limits") == [0.5, 4.0]
+
+    changes: list[dict] = []
+    curve.changed.connect(changes.append)
+    curve._by.set_value("all")
+    assert len(changes) == 1 and changes[0]["by"] == "all"
+
+
+def test_plot_forms_keep_missing_channels_and_block_submission(app):
+    first: list[ChannelItem] = [{"id": channel, "unit": ""} for channel in (0, 1, 3, 4)]
+    second: list[ChannelItem] = [{"id": channel, "unit": ""} for channel in (0, 2)]
+    curve = CurvePlotForm()
+    bar = BarPlotForm()
+    for form in (curve, bar):
+        form.set_datasets([{"id": 1, "name": "first"}, {"id": 2, "name": "second"}])
+        form.set_channels(first)
+        form.dataset_changed.connect(lambda dataset_id, form=form: form.set_channels(first if dataset_id == 1 else second))
+
+    layer: LayerValues = {**curve.values()["layers"][0], "x": 0, "y": 1, "kind": "scatter",
+                          "mapping": {"color": 3, "size": 4, "size_range": [5, 10]}}
+    curve.set_values({**curve.values(), "dataset": 1, "layers": [layer]})
+    bar.set_values({**bar.values(), "dataset": 1, "channels": [1, 0]})
+    for form, hint in ((curve, curve._group_status), (bar, bar._hint)):
+        original = {**form.values(), "dataset": 2}
+        assert form._plot.isEnabled()
+        form._dataset.set_value(2)
+        assert form.values() == original
+        assert hint.text() == ui_text("common.channels_missing")
+        assert not form._plot.isEnabled()
+        form._dataset.set_value(1)
+        assert form._plot.isEnabled()
+
+    curve._dataset.set_value(2)
+    missing: tuple[LayerValues, ...] = (
+        {**layer, "y": None, "mapping": None},
+        {**layer, "y": 2},
+        {**layer, "y": 2, "mapping": {"color": 0, "size": 4, "size_range": [5, 10]}},
+    )
+    for missing_layer in missing:
+        curve.set_values({**curve.values(), "layers": [missing_layer]})
+        assert not curve._plot.isEnabled()
+    curve.set_values({**curve.values(), "layers": [{**layer, "y": 2, "kind": "line"}]})
+    assert curve._plot.isEnabled()
+
+
 def test_catalog_shows_dataset_source_only_in_tooltip(app):
     catalog_page = DataSetList()
     name = "data.csv"
@@ -141,6 +281,90 @@ def test_catalog_shows_dataset_source_only_in_tooltip(app):
     document.setHtml(child.toolTip(0))
     assert document.toPlainText() == f"Derived\n{name}"
     assert other.toolTip(0) == name
+
+
+def test_dataset_catalog_actions_keep_their_target(app, monkeypatch):
+    window = MainWindow()
+    panel = window.dataset_list
+    first: DatasetItem = {"id": 4, "name": "data.csv", "parent": None, "source": "G:/Data/A & B/data.csv"}
+    second: DatasetItem = {**first, "id": 9}
+    panel.set_datasets([first, second])
+    window.show()
+    app.processEvents()
+    tree = panel.findChild(QTreeWidget)
+    assert tree is not None
+    first_row, second_row = tree.topLevelItem(0), tree.topLevelItem(1)
+    assert first_row is not None and second_row is not None
+    first_pos = tree.visualItemRect(first_row).center()
+    second_pos = tree.visualItemRect(second_row).center()
+
+    selection: list[int | None] = []
+    operations: list[tuple[str, int]] = []
+    panel.current_changed.connect(selection.append)
+    panel.preview_requested.connect(lambda dataset_id: operations.append(("preview", dataset_id)))
+    panel.manage_groups_requested.connect(lambda dataset_id: operations.append(("groups", dataset_id)))
+    panel.new_group_requested.connect(lambda dataset_id: operations.append(("create", dataset_id)))
+    panel.delete_requested.connect(lambda dataset_id: operations.append(("delete", dataset_id)))
+    QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=first_pos)
+    assert panel.current_id() == 4 and not operations
+    QTest.keyClick(tree, Qt.Key.Key_Return)
+    QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=second_pos)
+    QTest.mouseDClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=second_pos)
+    assert operations == [("preview", 4), ("preview", 9)]
+
+    menu_targets: list[int | None] = []
+    confirmations: list[str] = []
+    action_label = ""
+    confirm = False
+
+    class MenuProbe(QMenu):
+        def exec(self, *args, **kwargs) -> QAction:
+            menu_targets.append(panel.current_id())
+            action = next(action for action in self.actions() if action.text() == action_label)
+            if action_label == ui_text("workspace.new_group_action"):
+                panel.set_current(4)
+            action.trigger()
+            return action
+
+    class ConfirmationProbe(QMessageBox):
+        def exec(self) -> int:
+            confirmations.append(self.text())
+            cancel = self.defaultButton()
+            assert cancel is not None and self.buttonRole(cancel) == QMessageBox.ButtonRole.RejectRole
+            assert self.escapeButton() == cancel
+            role = QMessageBox.ButtonRole.DestructiveRole if confirm else QMessageBox.ButtonRole.RejectRole
+            next(button for button in self.buttons() if self.buttonRole(button) == role).click()
+            return self.result()
+
+    monkeypatch.setattr(catalog, "QMenu", MenuProbe)
+    monkeypatch.setattr(catalog, "QMessageBox", ConfirmationProbe)
+    for key in ("common.data_preview", "catalog.manage_groups", "workspace.new_group_action", "catalog.delete_dataset"):
+        window.catalog_tabs.setCurrentWidget(window.dataset_list)
+        panel.set_current(4)
+        action_label = ui_text(key)
+        tree.customContextMenuRequested.emit(second_pos)
+        if key == "catalog.manage_groups":
+            assert window.catalog_tabs.currentWidget() is window.group_list
+            assert [button.text() for button in window.group_list.findChildren(QPushButton)] == [
+                ui_text("groups.edit"), ui_text("common.delete"),
+            ]
+
+    assert menu_targets == [9, 9, 9, 9]
+    assert panel.current_id() == 9
+    assert operations == [("preview", 4), ("preview", 9), ("preview", 9), ("groups", 9), ("create", 9)]
+    assert len(confirmations) == 1 and all(part in confirmations[0] for part in ("data.csv", "A & B", "#9"))
+
+    confirm = True
+    tree.customContextMenuRequested.emit(second_pos)
+    tree.customContextMenuRequested.emit(QPoint(second_pos.x(), tree.viewport().height() - 2))
+    assert menu_targets == [9, 9, 9, 9, 9]
+    assert operations[-1] == ("delete", 9) and operations.count(("delete", 9)) == 1
+    assert selection[:2] == [4, 9]
+    last_selection = selection[:]
+    panel.set_datasets([second])
+    assert panel.current_id() == 9
+    panel.set_datasets([first])
+    assert panel.current_id() is None and selection == last_selection
 
 
 def test_result_tree_distinguishes_export_scope_and_window_state(app, monkeypatch):
@@ -193,6 +417,76 @@ def test_result_tree_distinguishes_export_scope_and_window_state(app, monkeypatc
     assert hides == [(1, 0)]
 
 
+def test_result_window_states_update_rows_without_resetting_tree(app):
+    panel = ResultTree()
+    results: list[ResultItem] = [
+        {"id": 1, "title": "Plotly", "dataset": 1, "figures": [
+            {"key": None, "title": "All pages", "window_state": "visible", "active": True},
+        ]},
+        {"id": 2, "title": "Matplotlib", "dataset": 1, "figures": [
+            {"key": 0, "title": "Sample", "window_state": "visible", "active": False},
+        ]},
+    ]
+    panel.set_results(results)
+    tree = panel._tree
+    plotly_batch = tree.topLevelItem(0)
+    matplotlib_batch = tree.topLevelItem(1)
+    assert plotly_batch is not None and matplotlib_batch is not None
+    plotly = plotly_batch.child(0)
+    sample = matplotlib_batch.child(0)
+    plotly_batch.setExpanded(False)
+    tree.setCurrentItem(sample)
+    resets = []
+    tree.model().modelReset.connect(lambda: resets.append(True))
+
+    panel.set_window_states({(1, None): "hidden", (2, 0): "visible", (9, 0): "visible"}, (2, 0))
+    assert plotly.data(0, catalog._WINDOW_STATE_ROLE) == "hidden"
+    assert plotly.icon(0).cacheKey() == panel._hidden_icon.cacheKey()
+    assert sample.icon(0).cacheKey() == panel._active_icon.cacheKey()
+
+    panel.set_window_states({(2, 0): "visible"}, None)
+    assert plotly.data(0, catalog._WINDOW_STATE_ROLE) == "closed"
+    assert plotly.icon(0).cacheKey() == panel._closed_icon.cacheKey()
+    assert sample.icon(0).cacheKey() == panel._open_icon.cacheKey()
+    assert sample.data(0, Qt.ItemDataRole.AccessibleTextRole) == f"Sample · {ui_text('result.open')}"
+    assert tree.topLevelItemCount() == 2
+    assert tree.currentItem() is sample
+    assert not plotly_batch.isExpanded()
+    assert not resets
+
+
+def test_figure_title_drag_reaches_both_edges_of_wide_window(app):
+    workbench = MainWindow()
+    workbench.show()
+    area = workbench.mdi_area
+    figure = FigureWindow("宽图窗")
+    area.addSubWindow(figure)
+    figure.show()
+    app.processEvents()
+    header = figure._header
+    local = QPointF(18, 10)
+    left = Qt.MouseButton.LeftButton
+    none = Qt.MouseButton.NoButton
+    keys = Qt.KeyboardModifier.NoModifier
+
+    def drag(dx: int) -> None:
+        press = QPointF(header.mapToGlobal(local.toPoint()))
+        target = press + QPointF(dx, 0)
+        header.mousePressEvent(QMouseEvent(QEvent.Type.MouseButtonPress, local, press, left, left, keys))
+        header.mouseMoveEvent(QMouseEvent(QEvent.Type.MouseMove, local + QPointF(dx, 0), target, none, left, keys))
+        header.mouseReleaseEvent(QMouseEvent(QEvent.Type.MouseButtonRelease, local, target, left, none, keys))
+
+    viewport_width = area.viewport().width()
+    for width in (viewport_width + 180, viewport_width - 180):
+        figure.resize(width, 250)
+        figure.move(0, 0)
+        limit = viewport_width - width
+        drag(-280)
+        assert figure.x() == min(0, limit)
+        drag(560)
+        assert figure.x() == max(0, limit)
+
+
 def test_minimized_windows_fit_and_hidden_windows_can_close(app):
     window = MainWindow()
     window.resize(window.minimumSize())
@@ -218,6 +512,37 @@ def test_minimized_windows_fit_and_hidden_windows_can_close(app):
     window._actions["close_all_windows"].trigger()
     app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     assert not window.mdi_area.subWindowList()
+
+
+def test_wide_workspace_gives_tiled_figures_most_of_the_extra_width(app):
+    window = MainWindow()
+    window.resize(1240, 820)
+    window.show()
+    area = window.mdi_area
+    figures = [FigureWindow(str(number)) for number in range(4)]
+    for figure in figures:
+        area.addSubWindow(figure)
+        figure.show()
+
+    def tile():
+        window._refresh_window_actions()
+        assert window._actions["tile_windows"].isEnabled()
+        window._actions["tile_windows"].trigger()
+        app.processEvents()
+        return [figure.geometry() for figure in figures]
+
+    app.processEvents()
+    normal_tiles = tile()
+    normal_width = area.viewport().width()
+    window.resize(1800, 820)
+    app.processEvents()
+    wide_tiles = tile()
+    viewport = area.viewport().rect()
+
+    assert viewport.width() - normal_width > 0.8 * (1800 - 1240)
+    assert min(tile.width() for tile in wide_tiles) > min(tile.width() for tile in normal_tiles)
+    assert all(viewport.contains(tile) for tile in wide_tiles)
+    assert all(not first.intersects(second) for first, second in combinations(wide_tiles, 2))
 
 
 def test_workspace_shortcuts_fit_and_share_menu_state(app):
@@ -246,6 +571,27 @@ def test_workspace_shortcuts_fit_and_share_menu_state(app):
     window.set_action_enabled("plot_line", True)
     line_button.click()
     assert plot_kinds == ["line"]
+
+
+def test_status_strip_retains_error_details_until_next_message(app):
+    status = StatusStrip()
+    emitted: list[str] = []
+    status.error_details_requested.connect(emitted.append)
+    for summary, details in (("旧调用", ""), ("绘图失败", "绘图失败\n\nTraceback\nValueError: 失败 <&>")):
+        if details:
+            status.show_message(summary, "error", details=details)
+        else:
+            status.show_message(summary, "error")
+        assert not status._details.isHidden()
+        status._details.click()
+        assert emitted[-1] == (details or summary)
+        assert "Traceback" not in status._message.text()
+    for level in ("success", "info"):
+        status.show_message("错误", "error", details="上次调用栈")
+        status.show_message("就绪", level)
+        assert status._details.isHidden()
+        status._details.click()
+        assert len(emitted) == 2
 
 
 def test_multiline_tooltips_keep_literal_text():

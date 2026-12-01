@@ -8,6 +8,8 @@
 
 eis_dataset 列号：S0 = 0~2，S1 = 3~5，S2 = 6~8；每个样品 [Freq, Zs', Zs'']
 """
+from typing import Any
+
 import numpy as np
 import pytest
 
@@ -175,6 +177,24 @@ def test_norm_values(eis_dataset, order, expected):
     np.testing.assert_allclose(result.data.ravel(), expected)
 
 
+def test_norm_order_must_be_nonzero_integer(eis_dataset):
+    """
+    阶数按文档是非零整数（审阅 II 的 K8）：0 报 ValueError（原来在 1 / order 崩出 ZeroDivisionError）；
+    小数、bool、字符串报 TypeError；失败时不留结果。负阶、NumPy 整数照常算。
+    """
+    t = DataTransformer(eis_dataset)
+    wrong: list[tuple[Any, type[Exception]]] = [      # 故意传错类型，标成 Any
+        (0, ValueError), (np.int64(0), ValueError), (2.5, TypeError), (True, TypeError), ('2', TypeError)]
+    for order, error in wrong:
+        with pytest.raises(error, match='order'):
+            t.Norm(order=order, indicies=[1, 2])
+        assert t.result_dataset.names == [], order
+    np.testing.assert_allclose(t.Norm(order=np.int64(2), indicies=[1, 2], extended=False).data.ravel(),
+                               np.sqrt([101, 404, 909]))
+    np.testing.assert_allclose(t.Norm(order=-1, indicies=[1, 2], extended=False).data.ravel(),
+                               [1 / (1 / 10 + 1), 1 / (1 / 20 + 1 / 2), 1 / (1 / 30 + 1 / 3)])
+
+
 def test_norm_extended(eis_dataset):
     t = DataTransformer(eis_dataset)
     t.Norm(indicies=[1, 2])
@@ -233,6 +253,39 @@ def test_cross_sample_results_get_new_samples():
     t = DataTransformer(ds)
     ds.expandata(DataSet().form_array(np.array([5, 6], dtype=float), ['C'], ['u'], 4))
     assert t.apply(lambda d: d.sum(axis=1), indicies=[0, 1]).sample_idx == [5]
+
+
+def test_failed_transform_keeps_sample_counter():
+    """
+    计算失败时不占样品号（审阅 II 的 K4）：失败之后再做一次合法计算，样品号和计数与从没失败过的变换器一致，
+    累计结果也没多出东西。失败覆盖拼接时单位冲突（apply、Norm）、naming_func 报错、名字个数与列数不符。
+    """
+    from plotlib.dataset import DataSet
+
+    def boom():
+        raise ValueError("命名失败")
+
+    failures = [   # 失败的计算、报的错
+        (lambda t: t.apply(new_sample=True, input_unit='A'), RuntimeError, '单位不一致'),   # 新样品落在通道 0，和 V 冲突
+        (lambda t: t.Norm(new_sample=True, norm_unit='A'), RuntimeError, '单位不一致'),
+        (lambda t: t.apply(new_sample=True, naming_func=boom), ValueError, '命名失败'),
+        (lambda t: t.apply(new_sample=True, input_name=['a', 'b']), RuntimeError, '元数据不匹配'),  # 一列给了两个名字
+    ]
+
+    def fresh():
+        t = DataTransformer(DataSet().form_array(np.array([[1.0], [2.0]]), ['S0'], ['V'], 0))
+        t.apply(new_sample=True, input_unit='V')                     # 样品 1
+        return t
+
+    reference = fresh()
+    expected = reference.apply(new_sample=True, input_unit='V').sample_idx
+    assert expected == [1, 2]
+    for i, (fail, error, message) in enumerate(failures):
+        t = fresh()
+        with pytest.raises(error, match=message):
+            fail(t)
+        assert t.apply(new_sample=True, input_unit='V').sample_idx == expected, i
+        assert (t._next_new_sample, t.num_samples) == (reference._next_new_sample, reference.num_samples), i
 
 
 def test_transformer_reads_current_dataset():

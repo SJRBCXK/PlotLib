@@ -1,0 +1,15 @@
+/* XPM */
+static const char *chevron_right_light[] = {
+"6 9 2 1",
+"  c None",
+". c #ffffff",
+"..    ",
+" ..   ",
+"  ..  ",
+"   .. ",
+"    ..",
+"   .. ",
+"  ..  ",
+" ..   ",
+"..    "
+};

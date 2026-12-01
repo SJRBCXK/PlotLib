@@ -48,8 +48,10 @@ def color_positions(sample_idx):
     --------
     >>> color_positions([0, 0, 5, 5, 9, 9])
     {0: 0.0, 5: 0.3333333333333333, 9: 0.6666666666666666}
-    """    
-    return {sample: i / (len(set(sample_idx))) for i, sample in enumerate(sorted(set(sample_idx)))}
+    """
+    # 先算一次排好序的去重样品号：迭代器只能读一遍，每个样品也不必重算一遍集合
+    samples = sorted(set(sample_idx))
+    return {sample: i / len(samples) for i, sample in enumerate(samples)}
 
 def resolve_groups(groups: Group | None, dataset: DataSet) -> Group:
     """
@@ -751,11 +753,12 @@ def plan_bars(dataset: DataSet, groups: Group | None, channels: int | Sequence[i
         heights, series_errors = table, table_errors
 
     bars = []
+    positions = color_positions(dataset.sample_idx)     # 各系列共用一份，不在循环里重算
     for i, key in enumerate(keys):
         errors_i = None if series_errors is None else series_errors[i]
         if series == 'channel' and error_map is not None and key not in error_map:
             errors_i = None                         # 没写误差通道的系列不画误差棒
-        color_position, group_name, style = _bar_series_style(key, i, len(keys), series, dataset, resolved)
+        color_position, group_name, style = _bar_series_style(key, i, len(keys), series, positions, resolved)
         if isinstance(styles, BarStyle):
             style = style.updated(styles)
         elif styles is not None:
@@ -883,15 +886,18 @@ def _group_table(groups: Group, plotrange: int | None, channels: list[int], redu
     return means.data[0].reshape(shape), spreads.data[0].reshape(shape)
 
 
-def _bar_series_style(key, index: int, count: int, series: BarDimension, dataset: DataSet,
+def _bar_series_style(key, index: int, count: int, series: BarDimension, positions: dict[int, float],
                       groups: Group | None) -> tuple[float | None, str | None, BarStyle]:
-    """一个系列的默认配色位置、分组名和分组样式（只有系列是分组时读分组的 ``color``、``hatch``）。"""
+    """
+    一个系列的默认配色位置、分组名和分组样式（只有系列是分组时读分组的 ``color``、``hatch``）。
+    *positions* 是整个数据集的 `color_positions`，由调用方算一次、各系列共用。
+    """
     if series == 'sample':
-        return color_positions(dataset.sample_idx)[key], None, BarStyle()
+        return positions[key], None, BarStyle()
     if series == 'group':
         assert groups is not None
         head = groups.sample_ids(key)[0]
-        return (color_positions(dataset.sample_idx)[head], key,
+        return (positions[head], key,
                 BarStyle(color=groups.color(key), hatch=groups.hatch(key)))
     return index / count, None, BarStyle()
 

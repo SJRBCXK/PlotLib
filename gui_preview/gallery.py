@@ -1,4 +1,4 @@
-"""Run the component preview with ``python -m plotlib_gui.panels.gallery``."""
+"""从仓库根目录运行 ``python -m gui_preview.gallery`` 预览组件。"""
 
 import argparse
 import sys
@@ -28,8 +28,8 @@ from plotlib_gui.view_types import (
     GroupConfigValues,
     GroupItem,
     PreviewColumnItem,
-    ResultFigureItem,
     ResultItem,
+    WindowState,
 )
 
 _DEMO_DATASETS: list[DatasetItem] = [
@@ -69,7 +69,9 @@ def populate_dataset_preview(window: MainWindow):
     )
 
 
-def populate_data_preview(window: MainWindow):
+def populate_data_preview(window: MainWindow, *, show_on_start: bool = True):
+    dialog: DataPreview | None = None
+
     def read_demo(row: int, sample: int, channel: int) -> float | int | None:
         if (row + sample + channel) % 17 == 6:
             return float("nan") if channel % 2 else None
@@ -79,27 +81,35 @@ def populate_data_preview(window: MainWindow):
             return 20 + row % 800
         return (sample + 1) * 0.15 + sin(row / 8 + channel) * 0.07
 
-    def open_preview():
-        dialog = DataPreview(window)
-        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+    def open_preview(dataset_id: int):
+        nonlocal dialog
+        if dialog is None:
+            dialog = DataPreview(window)
+        dataset = next(entry for entry in _DEMO_DATASETS if entry["id"] == dataset_id)
+        dialog.set_dataset(dataset_id, dataset["name"])
+        columns: list[PreviewColumnItem] = [
+            {
+                "sample": sample, "channel": channel["id"], "sample_name": f"S{sample}",
+                "unit": channel["unit"], "title": f"S{sample} · {channel['unit']}",
+            }
+            for sample in _DEMO_SAMPLE_IDS[dataset_id] for channel in _DEMO_CHANNELS[dataset_id]
+        ]
+        dialog.set_columns(columns)
+        dialog.set_source(50_000 if dataset_id == 1 else 8_000, read_demo)
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+
+    def open_current_preview():
         dataset_id = window.dataset_list.current_id()
         if dataset_id is not None:
-            dataset = next(entry for entry in _DEMO_DATASETS if entry["id"] == dataset_id)
-            dialog.set_dataset(dataset_id, dataset["name"])
-            columns: list[PreviewColumnItem] = [
-                {
-                    "sample": sample, "channel": channel["id"], "sample_name": f"S{sample}",
-                    "unit": channel["unit"], "title": f"S{sample} · {channel['unit']}",
-                }
-                for sample in _DEMO_SAMPLE_IDS[dataset_id] for channel in _DEMO_CHANNELS[dataset_id]
-            ]
-            dialog.set_columns(columns)
-            dialog.set_source(50_000 if dataset_id == 1 else 8_000, read_demo)
-        dialog.show()
+            open_preview(dataset_id)
 
     window.set_action_enabled("data_preview", True)
-    window.data_preview_requested.connect(open_preview)
-    QTimer.singleShot(0, open_preview)
+    window.data_preview_requested.connect(open_current_preview)
+    window.dataset_list.preview_requested.connect(open_preview)
+    if show_on_start:
+        QTimer.singleShot(0, open_current_preview)
 
 
 def populate_group_preview(window: MainWindow, state: str):
@@ -133,7 +143,7 @@ def populate_group_preview(window: MainWindow, state: str):
             open_editor(dataset_id)
 
     window.dataset_list.current_changed.connect(refresh)
-    window.group_list.add_requested.connect(open_editor)
+    window.dataset_list.new_group_requested.connect(open_editor)
     window.group_list.edit_requested.connect(open_editor)
     window.group_list.delete_requested.connect(
         lambda dataset_id, name: window.status_strip.show_message(ui_text("demo.delete_group", dataset=dataset_id, group=name))
@@ -150,6 +160,7 @@ def populate_group_preview(window: MainWindow, state: str):
 def populate_curve_preview(
     window: MainWindow, kind: str | None = None, *,
     on_plot: Callable[[CurveFormValues], None] | None = None, preview_appearance: bool = False,
+    preview_accumulate: bool = False,
 ):
     def open_curve(default_kind: str):
         if default_kind not in ("line", "scatter"):
@@ -170,6 +181,8 @@ def populate_curve_preview(
         second.update(x=0, y=4, side="right")
         options = dialog.values()
         options.update(dataset=dataset_id, by="sample", legend_title="{name}", layers=[first, second])
+        if preview_accumulate:
+            options.update(backend="plotly", accumulate=True)
         if default_kind == "scatter":
             first["mapping"] = {"color": 3, "size": 4, "size_range": [4, 16]}
             options["colorbar"] = {
@@ -273,22 +286,19 @@ def populate_results_preview(window: MainWindow, export_preview: str | None = No
     next_batch_id = 3
     next_window_id = 1
 
-    def refresh():
+    def refresh_windows():
         active_window = window.mdi_area.activeSubWindow()
-        window.set_action_enabled("export", active_window is not None)
-        rows: list[ResultItem] = []
-        for batch_id, batch in batches.items():
-            figures: list[ResultFigureItem] = []
-            for entry in batch["figures"]:
-                subwindow = open_windows.get((batch_id, entry["key"]))
-                visible = subwindow is not None and subwindow.isVisible()
-                figures.append({
-                    **entry,
-                    "window_state": "closed" if subwindow is None else "visible" if visible else "hidden",
-                    "active": visible and subwindow is active_window,
-                })
-            rows.append({**batch, "figures": figures})
-        window.result_tree.set_results(rows)
+        states: dict[tuple[int, FigureKey], WindowState] = {
+            token: "visible" if figure.isVisible() else "hidden"
+            for token, figure in open_windows.items()
+        }
+        active = next((token for token, figure in open_windows.items() if figure is active_window), None)
+        window.set_action_enabled("export", active is not None)
+        window.result_tree.set_window_states(states, active)
+
+    def refresh_batches():
+        window.result_tree.set_results(list(batches.values()))
+        refresh_windows()
 
     def open_figure(batch_id: int, key: FigureKey):
         nonlocal next_window_id
@@ -300,7 +310,7 @@ def populate_results_preview(window: MainWindow, export_preview: str | None = No
             elif figure_window.isHidden():
                 figure_window.show()
             window.mdi_area.setActiveSubWindow(figure_window)
-            refresh()
+            refresh_windows()
             return
 
         entry = next(figure for figure in batches[batch_id]["figures"] if figure["key"] == key)
@@ -317,7 +327,7 @@ def populate_results_preview(window: MainWindow, export_preview: str | None = No
 
         def forget(_window_id):
             open_windows.pop(token, None)
-            refresh()
+            refresh_windows()
 
         figure_window.closed.connect(forget)
         open_windows[token] = figure_window
@@ -325,18 +335,18 @@ def populate_results_preview(window: MainWindow, export_preview: str | None = No
         figure_window.resize(420, 270)
         figure_window.show()
         window.mdi_area.setActiveSubWindow(figure_window)
-        refresh()
+        refresh_windows()
 
     def hide_figure(batch_id: int, key: FigureKey):
         open_windows[(batch_id, key)].hide()
-        refresh()
+        refresh_windows()
 
     def delete_batch(batch_id: int):
         for token, figure_window in list(open_windows.items()):
             if token[0] == batch_id:
                 figure_window.close()
         batches.pop(batch_id)
-        refresh()
+        refresh_batches()
 
     def append_result(values: CurveFormValues | BarFormValues):
         nonlocal next_batch_id
@@ -356,6 +366,7 @@ def populate_results_preview(window: MainWindow, export_preview: str | None = No
                 "window_state": "closed", "active": False,
             }],
         }
+        refresh_batches()
         window.catalog_tabs.setCurrentWidget(window.result_tree)
         open_figure(batch_id, key)
         window.status_strip.show_message(ui_text("demo.add_batch", batch=batch_id), "success")
@@ -401,11 +412,11 @@ def populate_results_preview(window: MainWindow, export_preview: str | None = No
     window.result_tree.delete_batch_requested.connect(delete_batch)
     window.result_tree.export_requested.connect(open_export)
     window.export_requested.connect(export_active)
-    window.mdi_area.subWindowActivated.connect(refresh)
+    window.mdi_area.subWindowActivated.connect(refresh_windows)
     populate_curve_preview(window, on_plot=append_result)
     populate_bar_preview(window, on_plot=append_result)
     window.catalog_tabs.setCurrentWidget(window.result_tree)
-    refresh()
+    refresh_batches()
     QTimer.singleShot(0, open_examples)
 
 
@@ -416,6 +427,8 @@ def build_preview(state: str) -> MainWindow:
 
     if state in ("dataset", "import"):
         populate_dataset_preview(window)
+        if state == "dataset":
+            populate_data_preview(window, show_on_start=False)
         return window
 
     if state == "data-preview":
@@ -427,9 +440,11 @@ def build_preview(state: str) -> MainWindow:
         populate_group_preview(window, state)
         return window
 
-    if state in ("curve-line", "curve-scatter"):
+    if state in ("curve-line", "curve-scatter", "curve-plotly"):
         populate_dataset_preview(window)
-        populate_curve_preview(window, "scatter" if state == "curve-scatter" else "line")
+        populate_curve_preview(
+            window, "scatter" if state == "curve-scatter" else "line", preview_accumulate=state == "curve-plotly",
+        )
         return window
 
     if state == "appearance":
@@ -464,7 +479,7 @@ def main():
         "--state",
         choices=(
             "empty", "busy", "error", "windows", "dataset", "import", "groups", "group-new", "group-edit",
-            "curve-line", "curve-scatter", "results", "results-hidden", "bar", "appearance", "data-preview",
+            "curve-line", "curve-scatter", "curve-plotly", "results", "results-hidden", "bar", "appearance", "data-preview",
             "export", "export-plotly", "error-details",
         ),
         default="empty",

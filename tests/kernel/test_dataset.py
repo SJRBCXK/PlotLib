@@ -253,6 +253,55 @@ def test_column_sample_change_breaking_units_raises_and_rolls_back(eis_dataset):
     assert eis_dataset.channel_idx == [0, 1, 2] * 3
 
 
+def test_column_rejects_wrong_types_and_restores_on_any_error(monkeypatch):
+    """
+    经 Column 改元数据（审阅 II 的 K5）：类型不对报 TypeError、数据集原样不动；校验时抛出 RuntimeError 以外的异常，
+    元数据也完整恢复。之后合法修改照常，NumPy 整数的样品号存成 int。
+    """
+    def fresh():
+        return make([[1.0], [2.0]], ['A'], ['u'], sample_idx=0).expandata(make([[3.0], [4.0]], ['B'], ['u'], sample_idx=1))
+
+    def state(ds):
+        return (list(ds.names), list(ds.units), list(ds.sample_idx), list(ds.channel_idx), ds.num_samples,
+                ds.status, dict(ds.column_positions))
+
+    wrong = [   # 字段、错值（True 会被当成样品 1，把两个样品并成一个；None 会被自动补号）
+        ('sample_idx', 'x'), ('sample_idx', 1.5), ('sample_idx', None), ('sample_idx', True), ('sample_idx', [1]),
+        ('unit', 3), ('unit', None), ('name', 3), ('name', None),
+    ]
+    for field, value in wrong:
+        for assign in (lambda col: setattr(col, field, value), lambda col: col.__setitem__(field, value)):
+            ds = fresh()
+            before = state(ds)
+            with pytest.raises(TypeError, match=field):
+                assign(ds.column[0])
+            assert state(ds) == before, (field, value)
+
+    # 校验本身抛出 RuntimeError 以外的异常（这里模拟第一次校验出错）：恢复原值，异常原样抛出
+    for field, value in (('sample_idx', 5), ('unit', 'v')):
+        ds = fresh()
+        before = state(ds)
+        check = ds._channel_units_unify_check
+        failed = []
+
+        def fail_once(channels):
+            if not failed:
+                failed.append(True)
+                raise ValueError("校验出错")
+            return check(channels)
+
+        monkeypatch.setattr(ds, '_channel_units_unify_check', fail_once)
+        with pytest.raises(ValueError, match="校验出错"):
+            setattr(ds.column[0], field, value)
+        assert state(ds) == before, field
+
+    ds = fresh()
+    ds.column[0].sample_idx = np.int64(5)
+    ds.column[0].unit, ds.column[0].name = 'u', 'C'
+    assert ds.sample_idx == [5, 1] and type(ds.sample_idx[0]) is int
+    assert (ds.names, ds.units, ds.num_samples) == (['C', 'B'], ['u', 'u'], 2)
+
+
 def test_column_dict_access(eis_dataset):
     col = eis_dataset.column[1]
     assert col['unit'] == "Zs'(ohm)"
@@ -357,6 +406,28 @@ def test_columns_appended_to_self(eis_dataset):
     result = eis_dataset.columns_to_dataset([eis_dataset.column[1]])
     assert result is eis_dataset
     assert len(eis_dataset.names) == 10
+
+
+def test_columns_with_different_row_counts():
+    """
+    来自不同数据集、行数不同的列（审阅 II 的 K7）：columns_to_dataset 和 expandata 一样在短列末尾补 NaN（两种 extended 都是）；
+    DataTransformer 逐行计算（apply、Norm）报 ValueError，写明各列的行数；逐列汇总的 Reduce 照常。
+    """
+    from plotlib.processor import DataTransformer
+
+    two = make([1.0, 2.0], ['A'], ['u'], sample_idx=0)
+    three = make([10.0, 20.0, 30.0], ['B'], ['u'], sample_idx=1)
+    columns = [two.column[0], three.column[0]]
+    for build in (lambda: DataSet().columns_to_dataset(columns, extended=False),
+                  lambda: DataSet().columns_to_dataset(columns)):
+        built = build()
+        np.testing.assert_array_equal(built.data, [[1, 10], [2, 20], [np.nan, 30]])    # NaN 的位置也要对上
+        assert (built.names, built.sample_idx) == (['A', 'B'], [0, 1])
+
+    for compute in (lambda t: t.apply(column=columns), lambda t: t.Norm(column=columns)):
+        with pytest.raises(ValueError, match=r"A.*2 行.*B.*3 行"):
+            compute(DataTransformer(two))
+    assert DataTransformer(two).Reduce('mean', column=columns).data.tolist() == [[1.5, 20.0]]
 
 
 def test_sort_columns_sorts_by_sample_then_channel():

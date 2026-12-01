@@ -23,8 +23,8 @@ from PySide6.QtWidgets import (
 
 from plotlib.style import HATCHES, LINESTYLES, MARKERS
 from plotlib_gui.i18n import ui_text
-from plotlib_gui.panels.form_fields import preview_color, style_icon
-from plotlib_gui.theme.qt_theme import make_label, plain_tooltip
+from plotlib_gui.panels.form_fields import STYLE_LABELS, preview_color, style_icon
+from plotlib_gui.theme.qt_theme import make_dialog_footer, make_label, plain_tooltip
 from plotlib_gui.view_types import (
     ColorValue, GroupChanges, GroupConfigValues, GroupOptions, LineStyleValue, SampleItem,
 )
@@ -37,15 +37,6 @@ _STYLE_OPTIONS: dict[_StyleField, tuple[str, ...]] = {
     "marker": tuple(MARKERS),
     "hatch": tuple(HATCHES),
 }
-_STYLE_LABELS = {
-    "solid": "line.solid", "dash": "line.dash", "dot": "line.dot", "dashdot": "line.dash_dot",
-    "circle": "marker.circle", "square": "marker.square",
-    "triangle-up": "marker.triangle_up", "triangle-down": "marker.triangle_down",
-    "diamond": "marker.diamond", "cross": "marker.plus", "x": "marker.cross",
-    "slash": "hatch.slash", "backslash": "hatch.backslash",
-    "vertical": "hatch.vertical", "horizontal": "hatch.horizontal", "none": "hatch.none",
-}
-_HATCH_LABELS = {"dot": "hatch.dot", "cross": "hatch.cross", "x": "hatch.diagonal_cross"}
 _ORIGINAL = "keep-original"
 
 
@@ -57,7 +48,7 @@ class GroupEditorDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(ui_text("group_editor.new"))
         self.setProperty("role", "formDialog")
-        self.setMinimumWidth(620)
+        self.setMinimumWidth(640)
         self._dataset_id: int | None = None
         self._editing_name: str | None = None
         self._samples: list[SampleItem] = []
@@ -89,6 +80,7 @@ class GroupEditorDialog(QDialog):
         order_row.setSpacing(8)
         for button in (self._up, self._down):
             button.setProperty("density", "compact")
+            button.setProperty("variant", "neutral")
             order_row.addWidget(button)
         order_row.addStretch()
 
@@ -106,13 +98,17 @@ class GroupEditorDialog(QDialog):
             self._styles[field] = combo
             self._fill_style(field, None)
 
-        color_button = QPushButton(ui_text("common.color_picker"))
+        color_button = QPushButton("…")
+        color_button.setAccessibleName(ui_text("common.color_picker"))
+        color_button.setToolTip(ui_text("common.color_picker"))
+        color_button.setFixedWidth(36)
         color_button.setProperty("density", "compact")
+        color_button.setProperty("variant", "neutral")
         color_button.clicked.connect(self._pick_color)
-        color_layout = QVBoxLayout()
+        color_layout = QHBoxLayout()
         color_layout.setSpacing(8)
-        color_layout.addWidget(self._styles["color"])
-        color_layout.addWidget(color_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        color_layout.addWidget(self._styles["color"], 1)
+        color_layout.addWidget(color_button)
 
         style_form = QFormLayout()
         style_form.setHorizontalSpacing(12)
@@ -132,17 +128,17 @@ class GroupEditorDialog(QDialog):
         columns = QHBoxLayout()
         columns.setSpacing(24)
         columns.addLayout(members_layout, 1)
-        columns.addLayout(style_layout, 1)
+        columns.addLayout(style_layout, 2)
 
         cancel = QPushButton(ui_text("common.cancel"))
+        cancel.setProperty("variant", "neutral")
         cancel.clicked.connect(self.reject)
         self._submit = QPushButton(ui_text("common.confirm"))
         self._submit.setProperty("variant", "primary")
         self._submit.setDefault(True)
         self._submit.setEnabled(False)
         self._submit.clicked.connect(self.accept)
-        buttons = QHBoxLayout()
-        buttons.setSpacing(8)
+        footer, buttons = make_dialog_footer()
         buttons.addStretch()
         buttons.addWidget(cancel)
         buttons.addWidget(self._submit)
@@ -153,7 +149,7 @@ class GroupEditorDialog(QDialog):
         layout.addWidget(self._title)
         layout.addLayout(name_row)
         layout.addLayout(columns, 1)
-        layout.addLayout(buttons)
+        layout.addWidget(footer)
         self._update_order_buttons()
 
     def set_dataset(self, dataset_id: int):
@@ -240,8 +236,7 @@ class GroupEditorDialog(QDialog):
             combo.clear()
             combo.addItem(ui_text("common.default"), None)
             for option in _STYLE_OPTIONS[field]:
-                hatch_key = _HATCH_LABELS.get(option) if field == "hatch" else None
-                key = hatch_key or _STYLE_LABELS.get(option)
+                key = STYLE_LABELS[field].get(option)
                 label = ui_text(key) if key else option
                 combo.addItem(style_icon(field, option), label, option)
 

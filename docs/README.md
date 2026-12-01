@@ -10,8 +10,9 @@ docs/
     glossary.md                 词汇表
     kernel/   kernel_plan.md  kernel_log.md                               库：现状 / 记录
     gui/      gui_plan.md  gui_log.md  gui_components.md  gui_design_prompt.txt   桌面程序：现状 / 记录 / 组件与接口 / 设计输入
-    collab/   threads.md                                                  前后端往来（所有讨论帖）
-    reviews/  third_party.md  third_party_ii.md                           第三方审查与复核
+    collab/   threads.md  threads/YYYY-MM-DD.md                           前后端往来：索引 / 按天的帖子
+    reviews/  third_party.md  third_party_ii.md  third_party_ii_claude_reply.md  third_party_ii_gpt_reply.md  GUI_refine_review.md
+                                                                          第三方审查与复核、前后端的回复
     api/                                                                  Sphinx API 文档源文件
 ```
 
@@ -39,9 +40,13 @@ docs/
 | [`gui/gui_log.md`](gui/gui_log.md) | 用户、后端、前端 | 桌面程序的执行记录、G4 教学过程、前端绘制计划、文案迁移顺序 | 记录 | 每一步做完，追加到第 1 节 |
 | [`gui/gui_components.md`](gui/gui_components.md) | 前端、后端 | 组件约定、选项写法、组件清单、定稿的接口总表、界面文案与多语言 | 现状 | 组件、接口或文案规则变了（结论从往来里同步过来） |
 | [`gui/gui_design_prompt.txt`](gui/gui_design_prompt.txt) | 前端 | 界面风格和设计来源，作为一整段设计输入使用 | 参考 | 设计方向变了 |
-| [`collab/threads.md`](collab/threads.md) | 前端、后端、用户 | 前后端（和涉及两边的项目级事项）的讨论、通知、确认、交付 | 记录 | 每次往来追加一帖，格式见 `CLAUDE.md` 第 7 节 |
+| [`collab/threads.md`](collab/threads.md) | 前端、后端、用户 | 往来的索引：进行中和已结束的主题（首帖链接、状态）、按天的文件、发帖用法 | 现状 | 新建当天文件、开启或结束主题、主题状态变了 |
+| [`collab/threads/`](collab/threads/) | 前端、后端、用户 | 前后端（和涉及两边的项目级事项）的讨论、通知、确认、交付，一天一个文件 `YYYY-MM-DD.md`（超过 3000 行续 `-2`） | 记录 | 每次往来追加一帖，格式见 `CLAUDE.md` 第 7 节 |
 | [`reviews/third_party.md`](reviews/third_party.md) | 用户、后端、前端 | 第三方代码审查和复核（2026-11-20 起，按日期分节） | 记录 | 由复核方追加；处理结果记在对应的记录 |
-| [`reviews/third_party_ii.md`](reviews/third_party_ii.md) | 用户、后端、前端 | 第三方完整代码审阅（II，2026-12-01）：宏观架构与库、桌面程序的代码级问题 | 记录 | 同上 |
+| [`reviews/third_party_ii.md`](reviews/third_party_ii.md) | 用户、后端、前端 | 第三方完整代码审阅（II，2026-12-01）：宏观架构与库、桌面程序的代码级问题；第六节是审阅方综合两份回复后的最终提议 | 记录 | 同上 |
+| [`reviews/third_party_ii_claude_reply.md`](reviews/third_party_ii_claude_reply.md) | 审阅方、用户、前端 | 后端对审阅 II 的逐条回复：核对结果、项目背景、采纳与否；第六节是交第三方复核的修复清单（2026-12-02 追加） | 记录 | 原文不改，复核清单追加在第六节；后续讨论进 `collab/threads.md` |
+| [`reviews/third_party_ii_gpt_reply.md`](reviews/third_party_ii_gpt_reply.md) | 审阅方、用户、后端 | 前端对审阅 II 的回复：补充复现、对后端回复的意见、跨端迁移的验收条件 | 记录 | 同上 |
+| [`reviews/GUI_refine_review.md`](reviews/GUI_refine_review.md) | 前端、用户 | 界面视觉审阅与精修任务单（2026-12-01，V1～V6 和给前端的设计提示） | 记录 | 由复核方追加；精修进度记在 `gui/gui_log.md` |
 | [`api/`](api/) | 库的使用者 | Sphinx 从文档字符串生成的 API 参考（在线版由 GitHub Actions 发布） | 参考（生成） | 公开对象增删时同步 `reference.rst` |
 | [`../tests/README.md`](../tests/README.md) | 所有参与者 | 每个测试文件保证了什么，不用逐行读测试 | 现状 | 测试增删或改了保证的行为 |
 | [`../learning/`](../learning/) | 用户 | PySide6、pytest 的学习路线和练习 | 参考 | 学习进度变了 |
@@ -49,7 +54,7 @@ docs/
 ## 维护节奏
 
 - **每做完一步**：记录追加到对应的 `*_log.md` 第 1 节，更新对应 `*_plan.md` 的顶部状态和进度表；测试有变化时更新 `tests/README.md`。
-- **前后端往来**：讨论、通知、确认、交付写进 `collab/threads.md`；定下来的结论同步进 `gui/gui_components.md` 正文、需要时的 `view_types.py`，项目级约定经用户定稿进 `CLAUDE.md`。
+- **前后端往来**：讨论、通知、确认、交付写进当天的 `collab/threads/YYYY-MM-DD.md`，主题的开启、结束登记在索引 `collab/threads.md`；定下来的结论同步进 `gui/gui_components.md` 正文、需要时的 `view_types.py`，项目级约定经用户定稿进 `CLAUDE.md`。
 - **每完成一个阶段**：把计划里已经做完的部分归档进记录（原文整段搬），计划只留现状和指向记录的链接。
 - **第三方复核之后**：复核方在 `reviews/` 追加或新建一份；处理结果按条记进对应的记录，计划里只更新状态和待办。
 - **新建文档前先问**：它属于哪个领域，是现状还是记录；能并进已有文档的就不新建。确实要新建，先在 `collab/threads.md` 提议，并登记进本文。
@@ -70,7 +75,8 @@ docs/
 | `GUI_WORK_PLAN.md` 第 8 节「执行记录」（含「前端组件复核与接线待办」等小节） | [`gui/gui_log.md`](gui/gui_log.md) 第 1 节，小节标题不变 |
 | `GUI_WORK_PLAN.md` 第 5 节「下一阶段：Session（G4，教学规划）」 | [`gui/gui_log.md`](gui/gui_log.md) 第 2 节；结果摘要在 `gui_plan.md` 第 5 节「现在的结构」 |
 | `GUI_LOG.md` 第 1、2 节 | [`gui/gui_log.md`](gui/gui_log.md) 第 1、2 节 |
-| `GUI_LOG.md` 第 3 节「前后端往来」（含原 `GUI_COMPONENTS.md` 第 4 节的早期讨论） | [`collab/threads.md`](collab/threads.md) |
+| `GUI_LOG.md` 第 3 节「前后端往来」（含原 `GUI_COMPONENTS.md` 第 4 节的早期讨论） | [`collab/threads/2026-12-01.md`](collab/threads/2026-12-01.md) 开头部分 |
+| `collab/threads.md` 里的帖子和锚点（`threads.md#…`，2026-12-01 及以前） | [`collab/threads/2026-12-01.md`](collab/threads/2026-12-01.md)，原文和锚点不变，只有相对链接换算到了新位置；`threads.md` 现在是索引（2026-12-01） |
 | `GUI_LOG.md` 第 4 节、原 `GUI_COMPONENTS.md` 第 5 节「前端组件绘制计划」 | [`gui/gui_log.md`](gui/gui_log.md) 第 3 节 |
 | `GUI_COMPONENTS.md` | [`gui/gui_components.md`](gui/gui_components.md)；「组件接口定稿」与字段总表的现行版本在第 4 节 |
 | `GUI_I18N_PLAN.md` | 长期规则在 [`gui/gui_components.md`](gui/gui_components.md) 第 5 节「界面文案与多语言」；逐组件迁移顺序在 [`gui/gui_log.md`](gui/gui_log.md) 第 4 节 |

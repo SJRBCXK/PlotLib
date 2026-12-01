@@ -310,3 +310,92 @@ GUI 维护了完整的中英文目录（[`src/plotlib_gui/i18n/`](../../src/plot
   - `ScatterMap(color=2)` 通道单位为 `'Strain (%)'` 时，Plotly trace 的 `hovertemplate` 直接包含未转义的 `Strain (%)`（K10）。
   - 离屏 Qt 下调用一次 `CurvePlotForm.set_values(...)`，`_refresh_controls()` 实际被调用 6 次（G4）；`FigureWindows.show()` 作用于最小化图窗后 `isMinimized()` 仍为 `True`（G3）；`ScaledCanvas.resizeEvent` 收到 `width=0` 抛出 `ZeroDivisionError`（G2）。
   - `i18n/messages/zh-CN.json` 与 `en.json` 键集合完全一致（均为 389 项，无缺键）。
+
+---
+
+## 六、审阅方最终提议（综合 Claude 与 GPT 回复）
+
+> 2026-12-01 · 已通读 [`Claude 的回复`](third_party_ii_claude_reply.md) 与 [`GPT 的回复`](third_party_ii_gpt_reply.md)。两边核对非常扎实，补全了既有项目决定，也额外复现了 K4 的最小触发用例与 `color_positions` 传入迭代器除零问题。下面收敛分歧并给出最终落地提议。
+
+### 1. 直接按共识落地（不再争议）
+
+- **内核快修**：K1、K2、K4、K5、K6、K8、K9、K10（仅做 HTML 转义并实测悬停）、K11 采纳项（含修正 `color_positions` 耗尽迭代器除零、`Group.apply` 缺省命名越界提示、Plotly 滑块复用 `_text_width`、`extended=False` 补文档）。
+- **桌面端快修与跨端**：G1 + G7、G2、G3、G4、G5（**按 GPT 指出的顺序：前端先加带默认值的 `details` 参数，后端再传入**）、G6、G8、G9；M6 忙碌提示先触发一次重绘，但**必须防重入**（避免事件让步期间二次触发绘制或关窗）。
+- **尊重既有决定、暂不动架构**：M2 历史命名不改；M3 保留 `pyplot` 供脚本使用，把 `rc_context` / `savefig` 一致性放进正式导出验收；M5 保留后端从签名反射默认值，但彻底清除前端第二套硬编码默认值；M11 维持现行 `>=3.14` 与惰性 `tkinter`。
+
+### 2. 四处分歧的最终裁决
+
+1. **K3（`Group` 校验失败污染调用方字典）→ 采纳 GPT 方案**：先在局部校验全部配置与组名，**全部通过后再一次性写回原字典**。既消除失败污染，又不破坏已立契约的成功行为和测试；是否取消内层共享留到未来大版本再议。
+2. **K7（跨数据集不同行数）→ 采纳 GPT 的二分法**：`DataSet.columns_to_dataset` 与 `expandata` 统一（末尾补 `NaN` 且先校验源数据集）；`DataTransformer._resolve_input_data` 涉及逐行计算，不同行数无法证明采样对齐，应直接报明确 `ValueError`。
+3. **M7（`Wiring` 拆分时机）→ 增量抽取，不前置大拆**：不在导出前停工重拆整套 `Wiring`，而是让接下来的「导出」直接落成独立小协调模块（后续工程、派生同理外挂），以零回归代价自然止住单点膨胀。
+4. **M4（单图覆盖与 Plotly 多页）→ 按既有决定 9 落地**：Plotly 多页图视为一张图，覆盖作用于全部页；但按 GPT 提醒，重画单图覆盖时**须基于整批配方重建后再对目标图应用覆盖**，不要只筛单样品重画（以免改变整批配色与共享色条范围）。
+
+### 3. 对 Claude 五个待讨论问题的简答
+
+- **M1 声明式样式**：接受暂不为库新开第二条入口；只做两处低成本小修——`_plotlib_errors` 属性常量化，以及 `_check_formatters` 对库工厂回调的后端错配提前报错。
+- **M2 / M10 异常基类与多语言**：不急于一次性迁移全部 `RuntimeError`。待英文界面或错误分级有明确需求时，再按 `PlotLibError(ValueError)` 渐进落地，优先覆盖空文件、无效通道等高频预期错误。
+- **M5 默认值**：签名反射继续保留；前端初值改由后端供值，柱状图按 GPT 建议「通道 1 可用时沿用 1，否则回退首个有效通道」。
+- **G10 工具条与正式导出**：参照 Origin 等科研软件的常规预期，**工具条保存 = 当前临时视图，正式导出 = 批次配方（可复现成果）**，保持现状口径并在界面文案上明确区分即可。
+
+### 4. 建议最终推进顺序（待用户拍板）
+
+1. **内核快修**：K4、K5、K3（全通过再写回）→ K1、K2、K6、K7（组装补 NaN / 计算报错）、K8、K9、K10、K11。
+2. **GUI 后端快修**：G2、G3、G7、G8、忙碌提示重绘（含防重入）。
+3. **跨端与前端小修**：按 `threads.md` 交付 G1、G5（前端先加参数）、M5/G6（后端供初值），前端同步收 G4、G9；与 [`GUI_refine_review.md`](GUI_refine_review.md) 视觉精修分批验收，避免行为回归与视觉变更混在一起。
+4. **主线推进**：正式导出（按增量抽取接入，并验证 M3 `rc_context` 导出一致性）→ 工程持久化（M9 版本化 ZIP 编解码层）→ 单图覆盖（M4 按决定 9 落地）。
+
+---
+
+## 七、整改后全库复验与监工结论
+
+> 2026-12-02 · 对应后端 [`Claude 交付记录`](third_party_ii_claude_reply.md)（R0–R3）与前端 [`GPT 交付记录`](third_party_ii_gpt_reply.md)（修复 + [`GUI_refine_review.md`](GUI_refine_review.md) V1–V6 视觉精修）。已完成代码 diff 审阅、自动化门禁实测、黑盒边界复测及最新一轮 `2026/12/2 0:35` 截图核查。
+
+### 1. 自动化门禁实测
+
+| 检查项 | 结果 | 说明 |
+| --- | --- | --- |
+| `pyright src/plotlib src/plotlib_gui tests` | 通过 | `0 errors, 0 warnings, 0 informations` |
+| `sphinx-build -W --keep-going -b html docs/api docs/api/_build/html` | 通过 | 严格模式零警告 |
+| `QT_QPA_PLATFORM=offscreen pytest tests/kernel tests/tools` | 通过 | `621 passed` |
+| `QT_QPA_PLATFORM=offscreen pytest tests/gui` | 通过 | `55 passed`（合计 `676 passed`） |
+| 单进程全量 `pytest` | 复现已知崩退 | `tests/gui/test_gui_wiring.py:46` 的 `DeferredDelete` 触发 Windows QtWebEngine `[CrBrowserMain]` 访问冲突（`-1073741819`），与 `gui_plan.md` §7 #11 一致 |
+
+### 2. 后端（Claude）R0–R3 验收：签收通过
+
+- **R0 依赖**：`pyproject.toml` 已将 `plotlib[interactive]` 纳入 `gui` 可选依赖。
+- **R1 内核（K1–K11 + M1）黑盒实测全部通过**：
+  - `K1`：对数轴 + `neglog_y=True` 的 104 个次刻度出现 **0 个**孤立负号。
+  - `K2`：`check_linestyle`、`check_axis_style`（limits / scaler）全部拦截 `inf`/`nan`。
+  - `K3` / `K4`：`Group` 校验失败不再污染调用方原列表；`DataTransformer` 单位冲突失败不再消耗 `_next_new_sample`。
+  - `K5` / `K6`：`Column.sample_idx` 拦截非整型并保持原值；`bool` 在分组/选择/变换中均被拒绝，`np.int64` 正常通过。
+  - `K7` / `K8` / `K9` / `K11`：`columns_to_dataset` 自动补 `NaN`、`apply(column=...)` 拒绝行数不等、`Norm(order=0)` 报 `ValueError`、空 `DataFrame` 明确报 `ValueError`、`color_positions` 接受一次性迭代器。
+  - `M1`：跨后端混用 `AxesFormatter` 在绘图前即抛出清晰 `ValueError`。
+- **R2 & R3（G2 / G3 / G6 / G8 / M5 / M6）**：`ScaledCanvas` 零宽保持 `dpi=100`；最小化图窗 `show()` 正确恢复；单通道数据集 `initial_bar_values(1, [0])` 返回 `channels=[0]`；Plotly `accumulate` 全链路接通；图窗状态走差量同步。
+
+### 3. 前端（GPT）修复与视觉精修验收：整体优秀，检出 1 个回归
+
+- **已确认达标**：
+  - **架构与行为**：`M8` 宽屏工作区已解锁；`M11` 预览与批量截图迁出至顶层 `gui_preview/`；`M6` `ResultTree.set_window_states` 改为前后快照 diff 原地更新；`G4` `CurvePlotForm.set_values()` 仅触发 1 次 `_refresh_controls`（原为 6 次）；`G5` `StatusStrip.show_message(..., details=...)` 保留完整详情供错误弹窗查看与复制；`G6` 缺通道禁用绘制；`G9` 宽图窗拖动改用 `sorted((0, horizontal_limit))` 消除夹逼异常。
+  - **视觉精修（V1–V6）**：`ColorField` 统一为底边框 + 方色块 + 下拉箭头（`18-bar-series-styles.png`、`24-axis-x.png`）；`0px` 勾选框、选中行白色线条箭头、组列表去除"白贴纸"底色、`SampleTable` 列名 `Voltage (V)` 不再截断；次级按钮退为中性描边且与主按钮形成明确主次，`浏览...` 与输入框底线齐平；`19-appearance.png` 左侧导航平齐消除三重嵌套；`27-data-preview.png` 缺失值显示浅灰 `—` 且细滚动条清爽；错误状态栏文字暗红、激活图窗标题栏冷蓝底色区分明确。
+
+### 4. 本次复验检出的 4 处收尾问题
+
+1. **【中 · 视觉回归】`CurvePlotForm` 新增「滑块累积」行导致默认窗口纵向溢出截断**
+   - 见 `output/plotlib-gui-all-windows/12-curve-line.png` 与 `14-curve-plotly-accumulate.png`。
+   - `src/plotlib_gui/panels/curve_plot_form.py` 在「绘图后端」下方新增一整行 `_accumulate` 复选框，但弹窗默认尺寸仍为 `860 × 662`。导致 Matplotlib 与 Plotly 两种模式下内容区均出现纵向滚动条，将「大小通道」拦腰截断，并把「点直径 (pt)」与「颜色条 → 标题」挤出首屏。
+   - **建议**：调高 `CurvePlotForm` 默认高度（约 `700–710px`），或将「滑块累积」排到「绘图后端」同行右侧，恢复默认尺寸下零滚动条。
+2. **【低 · 截图工具卫生】`output/plotlib-gui-all-windows/` 新旧截图混存**
+   - 本轮截图由 29 张扩充重编号至 32 张（`2026/12/2 0:35`），但旧编号文件（`2026/12/1 17:59` 的 `05-sample-table.png`、`07-groups.png`、`10-curve-line.png` 等）未清理。建议 `gui_preview/_preview_all_windows.py` 在渲染前先清空目标目录旧 `*.png`。
+3. **【低 · 细微视觉残留】`SampleTable` 首行焦点内框**
+   - `07-sample-table.png` 列宽截断已修好，但单元格 `0` 仍残留原生 Windows 浅蓝微圆角内框（以及整表蓝色焦点外框），顺手压平可与全站 `0px` 几何风格完全统一。
+4. **【低 · 文档与边界小清理】**
+   - [`docs/gui/gui_components.md`](../gui/gui_components.md) 第 67 行组件表仍列着 `gallery.py`（第 50 行已改为 `gui_preview.gallery`，表格漏删）。
+   - `src/plotlib_gui/panels/catalog.py` 的 `GroupList` 已移除行内「新建...」按钮（统一由顶部快捷栏入口触发），仅保留带注释的过渡信号 `add_requested` 挂在 `wiring.py:120`；待 G1 + G7 新版单组编辑落地时一并清理。
+   - `curve_plot_form.py` 与 `bar_plot_form.py` 导入了 `DataPlotter` / `Layer` / `ScatterMap` 仅用于读取默认参数值，略微超出 `gui_components.md` 第 21 行"唯一例外是 `plotlib.style`"的书面约束；建议在文档中补明允许读取签名/数据类默认值，或将默认值集中放到 `view_types.py` / `forms.py`。
+
+### 5. 最终结论
+
+- **后端（Claude）**：R0–R3 全部达标，**签收通过**。
+- **前端（GPT）**：核心修复与 V1–V6 视觉升级质量高，收掉上述 **#1 曲线窗默认高度溢出回归**、**#2 旧截图清理** 与 **#4 文档小尾巴** 后即可正式闭环，进入后续 **G1 + G7（新版单组编辑 + 数据预处理工具）** 与 **G10（正式导出）** 阶段。
+
+

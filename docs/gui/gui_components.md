@@ -18,8 +18,7 @@
 
 G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`](../../src/plotlib_gui/view_types.py) 的 `TypedDict`。Qt 信号继续传普通字典。显示数据用 `…Item` 或 `…Option`，表单提交和回填用 `…Values`。字段含义和适配规则见第 4 节。
 
-**不导入** `plotlib_gui.session`，不调用 plotlib 的方法；唯一例外是可以从 `plotlib.style` 读选项表的键当作下拉框选项（第 2 节），
-这样选项只有一份来源。
+**与内核的边界。** 组件通过接线层取得数据和表单初值，绘图、业务校验和数据操作交给接线层及 Session。组件可以只读复用 `plotlib.style` 的选项表（第 2 节），以及库函数签名和绘图数据类的默认值，用于下拉选项、空字段提示和新建局部草稿。首次打开表单的完整初值由接线层提供。
 
 **「不指定」是一个合法的值。** 库里大多数样式字段写 `None` 表示「不改，沿用默认」。所以：
 
@@ -47,7 +46,7 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 **凡是作用于某个数据集的组件，在显示或打开时记住它的编号，发出的信号都带上这个编号**；不要在发信号时才去问「现在目录里选的是哪个」，
 因为用户可能在窗口打开期间切换了目录里的选择。
 
-**组件预览。** 用 `python -m plotlib_gui.panels.gallery` 查看单个演示状态，用 `python -m plotlib_gui._preview_all_windows` 批量生成截图。预览使用演示数据。
+**组件预览。** 在源码仓库根目录运行 `python -m gui_preview.gallery` 查看单个演示状态，或运行 `python -m gui_preview._preview_all_windows` 批量生成截图。预览使用演示数据。每次完整渲染后，脚本更新对应语言和尺寸的输出目录，清理旧的编号截图。请为自留文件使用不带预览编号的名称。
 
 ### 组件文件
 
@@ -64,7 +63,8 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 | `bar_plot_form.py` | 柱状图设置、通道顺序、系列样式 |
 | `plot_style_dialog.py` | 绘图外观、坐标轴设置和公共样式对话框 |
 | `group_editor.py`、`figure_window.py` | 分组编辑器、图窗外框 |
-| `gallery.py` | 组件画廊与演示数据 |
+
+组件画廊与演示数据在仓库根目录的 [gui_preview/gallery.py](../../gui_preview/gallery.py)。
 
 ## 2. 选项的标准写法
 
@@ -129,6 +129,7 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
   定稿接口 `set_datasets(datasets: Sequence[DatasetItem])` 接收 `id`、`name` 和必填的 `parent`。导入条目的 `parent` 为 `None`，派生条目保留来源数据集的编号。父项已删除时，派生条目显示在顶层。
   可选的 `source` 显示在悬停提示第二行。导入条目传文件路径，派生条目传父数据集名称。
 - `set_current(id)` 刷新选中项。用户单击时发出 `current_changed(id)`，接线层据此刷新组页。当前选择属于界面状态。
+- **目录操作（已接通）**：`preview_requested(dataset_id: int)` 由双击、回车或右键发出，打开或复用数值预览。`manage_groups_requested(dataset_id: int)` 由主窗口处理，切到「组」页。`new_group_requested(dataset_id: int)` 请求新建分组。`delete_requested(dataset_id: int)` 在用户确认后发出。右键动作使用菜单所在行的数据集编号。刷新后，选中项仍存在则按编号保留，当前项被删除则清空选择。 [数据集目录交互](gui_plan.md#数据集目录交互已接通)
 
 #### 3.3 样品表 `SampleTable`（独立组件）
 
@@ -148,8 +149,8 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
   `set_groups(dataset_id: int | None, groups: Sequence[GroupItem])`，组件记住这个编号。条目如 `{'name': 'A', 'num': [0, 3], 'color': '#1e40af', 'linestyle': 'dash'}`，默认样式可省略。
   传 `None` 表示目录里没有选中数据集，此时禁用分组按钮。
   刚由分组计算（`Group.apply`）等处理得到的子数据集没有分组，显示为空列表即可。
-- 按钮：新建、编辑、删除。
-- 信号都带上数据集编号：`add_requested(dataset_id)`（打开 3.5 的对话框）、`edit_requested(dataset_id, name: str)`、`delete_requested(dataset_id, name: str)`。
+- 按钮是「编辑」和「删除」。新建分组从数据集右键菜单、顶栏或分组主菜单进入。
+- 组件发出 `edit_requested(dataset_id, name: str)` 和 `delete_requested(dataset_id, name: str)`。旧 `add_requested(dataset_id)` 暂供现有接线兼容，待接线层迁移后清理。
 
 #### 3.5 分组编辑对话框 `GroupEditorDialog`
 
@@ -173,13 +174,14 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 
 | 字段 | 控件 | 说明 |
 |---|---|---|
-| `dataset` | 下拉 | 值为 `dataset_id`，选项由 `set_datasets` 给出。首次打开由接线层用目录选择初始化，之后以下拉选择为准。切换时发出 `dataset_changed(dataset_id)`，接线层调用 `set_channels(channels)` 和 `set_groups(groups)` 更新通道与分组信息。缺失的通道保留原编号并标为「通道缺失」，可重新选择。 |
+| `dataset` | 下拉 | 值为 `dataset_id`，选项由 `set_datasets` 给出。首次打开由接线层用目录选择初始化，之后以下拉选择为准。切换时发出 `dataset_changed(dataset_id)`，接线层更新通道与分组信息。X、Y 和散点启用的映射通道缺失时保留原值、标记缺失并禁用「绘制」。 |
 | `by` | 三选一 | 分图方式。多图层时提示按样品分图。 |
 | `merge_groups` | 勾选 | 只在 `by='group'` 时可用：所有分组画在一张图上 |
 | `legend_title` | 下拉 + 文本 | 「自动」= `'auto'`，「不加」= `None`，或自定义文字（可含 `{name}`，会换成每张图的名字） |
 | `layers` | 图层列表（3.7） | |
 | `colorbar` | 颜色条设置 | 只在有图层用了颜色映射时可用：色带、范围（下限、上限，各自可空 = 自动）、刻度类型、标题。标题是三选一：「自动」= `None`（用颜色通道的列标题）、「无标题」= `''`、「自定义」+ 文本。关掉最后一个颜色映射时不要清空这些设置，下次再开映射还在；要不要传给库由翻译层判断 |
 | `backend` | 二选一 | matplotlib / plotly |
+| `accumulate` | 勾选 | 「滑块累积」位于绘图后端下方，仅 Plotly 可操作。切换到 Matplotlib 保留勾选草稿。旧值缺省为 `False`。 |
 
 从折线或散点菜单首次打开时，通过 `default_kind` 指定画法。复用窗口时调用 `set_default_kind(kind)`，更新「添加图层」的默认画法，保留已有图层和草稿。`set_values` 和选项刷新不发操作信号。「绘制」发出 `plot_requested(values: dict)`，设置窗口保持打开，便于继续修改。
 
@@ -212,13 +214,14 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
   `{'id': 2, 'title': '#2 piezo.csv · 按分组 · 9 张', 'dataset': 1, 'figures': [{'key': 'A', 'title': 'A', 'window_state': 'visible', 'active': True}, ...]}`（标题里带上画的是哪个数据集）。
   `key` 可能是字符串（分组名、`'main'`）也可能是整数（样品号）。Plotly 批次只有一条 `{'key': None, 'title': '全部页', ...}`。
   `window_state` 和 `active` 由接线层按实际窗口回填。目录以实线空心图标表示可见、实心图标表示当前图窗、虚线空心图标表示隐藏，关闭的图窗不显示图标。悬停时显示对应状态。
+- 窗口状态变化用 `set_window_states(states, active)` 刷新已有图形行。两项分别接收窗口管理器的 `states()` 和 `active()`，键为 `(batch_id, key)`。快照缺失的窗口视为关闭，未收录的键忽略，只有可见行显示激活状态。刷新保留当前选择、展开状态和滚动位置。批次、题名或成员有变化时用 `set_results(batches)`。
 - 交互：**单击只选中**，双击或回车才打开（已打开的就激活那个窗口），避免浏览目录时连续开窗。
 - 信号为 `open_requested(batch_id, key)`、`delete_batch_requested(batch_id)` 和 `export_requested(batch_id, scope, key)`。右键图形传 `scope="figure"`，其中 Plotly「全部页」的图键为 `None`。右键导出整批传 `scope="batch"` 和 `key=None`。
   删除批次时，接线层先关掉这批的窗口，再释放图。
 
 #### 3.10 状态栏 `StatusStrip`
 
-- `show_message(text: str, level: str)`，`level` 为 `'info'`、`'success'`、`'error'`；错误信息可能较长（库的报错是一整句话），要能完整看到（如悬停提示或点开详情）。
+- `show_message(text: str, level: str = 'info', details: str = '')` 显示状态摘要。`level` 为 `'info'`、`'success'`、`'error'`。错误时「详情」发出 `details or text`，信息和成功消息清空旧详情。
 - `set_busy(bool)`：正在绘图时显示忙碌状态。
 - 右侧常驻：数据集概况，`set_summary(text)`。
 
@@ -262,7 +265,7 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 | `styles` | 「系列样式」页设置填充、描边、纹理、误差棒颜色和线宽，以及端帽半长。定稿接口提交形如 `[(1, {'hatch': 'slash'}), (4, {'edge_width': 0.5})]`。样品号和通道号保留为整数，组名保留为字符串。 |
 | `legend_title`、`backend` | 同 3.6 |
 
-接线层用 `set_channels(channels)`、`set_samples(samples)` 和 `set_groups(groups)` 提供当前数据集的选项。表单回填时由接线层主动提供选项，用户切换数据集时发出 `dataset_changed(dataset_id)`。各数据集和系列维度分别保留样式草稿，只提交当前系列中有设置的条目。
+接线层用 `set_channels(channels)`、`set_samples(samples)` 和 `set_groups(groups)` 提供当前数据集的选项。表单回填时由接线层主动提供选项，用户切换数据集时发出 `dataset_changed(dataset_id)`。通道顺序随草稿保留，选中通道缺失时标记并禁用「绘制」。各数据集和系列维度分别保留样式草稿，只提交当前系列中有设置的条目。
 
 #### 3.14 导出对话框 `ExportDialog`
 
@@ -286,7 +289,7 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 
 - 数据前处理：导入向导（从一个文件夹的多个文件抽列拼表）、样品挑选与排序（现有两个 Qt 工具会并入这里）；
 - 计算：归一化、分组汇总等；
-- Plotly 交互图的滑块设置。
+- Plotly 滑块的其他设置。曲线累积开关见 3.6。
 
 ## 4. 组件接口（G4.5 定稿）
 
@@ -316,7 +319,7 @@ G4.5b 定义窗口状态三态，G4.5f 接入隐藏窗口及其目录显示。�
 
 **绘图表单与嵌套样式**
 
-表单的 `values()` 和 `plot_requested` 提交完整的外层键，画廊也使用同一套类型。已有适用的上次成功设置时，接线层将 `forms.py` 转出的完整值交给 `set_values()`。新开表单时若没有适用的设置，接线层只传当前的 `dataset`，其余键由表单取默认值。柱状图默认选通道 1，曲线图默认添加与菜单画法对应的图层。
+表单的 `values()`、`plot_requested`、`set_values()` 和画廊使用同一套完整外层键。接线层有适用的上次成功设置时，回填 `forms.py` 转出的值；首次打开则传入按库默认值和可用通道计算的完整初值。回填时屏蔽所写入的子控件信号，完成后刷新一次控件状态。
 
 嵌套样式允许省略字段。初始化草稿可以是空字典，`PlotStyleButton.values()` 会按后端和轴可用性筛掉部分键，柱图的外观也没有 `lines`。这些样式字典用 `TypedDict(total=False)` 表达，省略与显式 `None` 都表示由下一层选默认。颜色条作为例外始终给出完整的四个键，其中的 `title=None` 和 `title=""` 各有独立含义。
 
@@ -333,7 +336,7 @@ G4.5b 定义窗口状态三态，G4.5f 接入隐藏窗口及其目录显示。�
 | `AppearanceValues` | 可省 `font_family`、`font_weight`、`cmap`（`str \| None`），`font_size`、`plotrange`（`int \| None`），`dpi: float \| None`、`figsize: list[float \| None] \| None`、`lines: LineValues`、`frame: FrameValues`、`legend: LegendValues`、`ticks: TickValues` | 对应 `PlotAppearanceSettings`。字体、字号、字重和 DPI 留空时取库默认；`figsize` 非空须为完整的宽高两值才可应用。 |
 | `PlotStyleValues` | `plot_appearance: AppearanceValues`、`y_axis: AxisValues` | 柱图外观与坐标轴。 |
 | `CurvePlotStyleValues` | 继承 `PlotStyleValues`，加 `x_axis: AxisValues`、`y2_axis: AxisValues` | 曲线图外观与坐标轴。无右轴图层时仍随请求提交当前后端可用的右轴设置，绘图翻译在右轴存在时应用。 |
-| `CurveFormValues` | 继承 `CurvePlotStyleValues`，加 `dataset: int \| None`、`backend: str`、`legend_title: str \| None`、`by: str`、`merge_groups: bool`、`layers: list[LayerValues]`、`colorbar: ColorbarValues` | `dataset` 转 `dataset_id`，`None` 表示界面尚未选择，不能转成已提交请求。分图方式为按组时才提交合并。图例用 `"auto"`、`None` 和自定义文字区分。 |
+| `CurveFormValues` | 继承 `CurvePlotStyleValues`，加 `dataset: int \| None`、`backend: str`、`legend_title: str \| None`、`by: str`、`merge_groups: bool`、`layers: list[LayerValues]`、`colorbar: ColorbarValues`，可省 `accumulate: bool` | `dataset` 转 `dataset_id`，`None` 表示界面尚未选择，不能转成已提交请求。分图方式为按组时才提交合并。图例用 `"auto"`、`None` 和自定义文字区分。`accumulate` 缺省按 `False`，仅在 Plotly 曲线结果应用，随配方保存。 [Plotly 滑块累积](gui_plan.md#plotly-滑块累积已交付) |
 | `BarStyleValues` | 可省 `color`、`edge_color`、`error_color`（`ColorValue`），`edge_width`、`error_width`、`capsize`（`float`），`hatch: str` | 对应 `BarStyle`，只提交已设置的字段。 |
 | `BarSeriesStyleEntry` | `tuple[int \| str, BarStyleValues]` | 两项成对，明确区分系列键与样式。建议把现有内部的二元素列表改为元组，外层仍为列表。已用 PySide6 实测 `Signal(dict)` 保留内层元组和键类型。样品／通道用整数，分组用字符串。 |
 | `BarFormValues` | 继承 `PlotStyleValues`，加 `dataset: int \| None`、`backend: str`、`legend_title: str \| None`、`channels: list[int]`、`x: str`、`series: str`、`reduce: str \| None`、`errors: str \| None`、`mode: str`、`width: float`、`styles: list[BarSeriesStyleEntry]` | 对应 `BarRequest`。`reduce=None` 表示不汇总，`errors=None` 表示无误差棒。通道顺序原样传递，样式只提交当前系列，系列键跟所选维度一致。 |
@@ -344,6 +347,7 @@ G4.5b 定义窗口状态三态，G4.5f 接入隐藏窗口及其目录显示。�
 
    - `Request → Values` 产出规范形式：样式对象里为 `None` 的字段省略；颜色、线型的 tuple 转成 list；`limits` 为 `None` 时写成 `[None, None]`（颜色条）或省略（坐标轴）。
    - `Values → Request` 把省略和 `None` 同样处理；list 转回 tuple；两端都空的 `limits` 转成 `None`。所以「规范化请求」往返后完全相等，`Values` 一侧往返也逐键相等。
+   - 顶层可省的 `CurveFormValues.accumulate`：省略按 `False` 处理；`Request → Values` 总是写出这个键（2026-12-01）。
    - 超出 GUI 字段范围的设置在反向转换时报 `ValueError`，不静默丢弃。目前有两种：`LineStyle.color`（界面不开放）和回调型 `reduce`。
    - 正向转换时 `dataset` 为 `None`、`figsize` 只填了一边，都报 `ValueError`，由接线层弹窗。表单最好在这两种情况下先禁用「绘制」，`forms.py` 是兜底。
    - 选项值标 `str`，转成请求时由 `forms.py` 用库的 `Literal`（`typing.get_args`）检查，不合法报 `ValueError`，不在 GUI 里另抄一份选项表。
@@ -378,8 +382,8 @@ G4.5b 定义窗口状态三态，G4.5f 接入隐藏窗口及其目录显示。�
 ### 启动与预览
 
 - `plotlib-gui` 默认启动简体中文界面。使用 `plotlib-gui --language en` 启动英文界面，模块入口 `python -m plotlib_gui` 接受相同参数。
-- `python -m plotlib_gui.panels.gallery --state curve-scatter --language en` 可单独预览英文散点设置。
-- `python -m plotlib_gui._preview_all_windows --language en --compact` 在最小工作台尺寸生成英文总预览。省略 `--compact` 可检查正常尺寸，省略 `--language en` 可检查中文。预览输出目录带相应后缀。
+- `python -m gui_preview.gallery --state curve-scatter --language en` 可单独预览英文散点设置。
+- `python -m gui_preview._preview_all_windows --language en --compact` 在最小工作台尺寸生成英文总预览。省略 `--compact` 可检查正常尺寸，省略 `--language en` 可检查中文。预览输出目录带相应后缀。
 
 ## 6. 往来记录
 

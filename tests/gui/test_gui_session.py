@@ -96,18 +96,42 @@ def test_build_plotter_matches_direct_calls(dataset):
         plt.close('all')
 
 
-def test_build_plotter_adds_page_slider_to_plotly_batches(dataset):
-    """Plotly 的多页结果画完就带翻页滑块（GUI 用一个窗口显示整批），一页一档；只有一页时不加。"""
+def sliders(fig):
+    """Plotly 图上的滑块：每个滑块各档的标签和参数（可见性、标题）。"""
+    return [[(step.label, step.args) for step in slider.steps] for slider in fig.layout.sliders]
+
+
+def test_build_plotter_adds_plotly_sliders(dataset, make_dataset):
+    """
+    Plotly 的滑块和手写库调用一致。多页（GUI 用一个窗口显示整批）总带翻页滑块，累积开关决定逐页还是累积；
+    单页只在开启累积、曲线多于一条时加累积的曲线滑块。Matplotlib 忽略这个开关。
+    """
     groups = make_groups(dataset)
+    one_sample = make_dataset(UNITS, {"S0": np.column_stack([np.arange(5.0)] * 3).tolist()}, fmt='txt')
+    plotly = lambda: DataPlotter(dataset, groups, backend='plotly')
+    scenarios = [   # 数据集、按什么分图、累积开关、档数（0 表示没有滑块）、手写的库调用
+        (dataset, 'sample', False, 4, lambda: plotly().plot(by='sample').add_page_slider(mode='single')),
+        (dataset, 'sample', True, 4, lambda: plotly().plot(by='sample').add_page_slider(mode='cumulative')),
+        (dataset, 'all', False, 0, None),
+        (dataset, 'all', True, 4, lambda: plotly().plot(by='all').add_slider(mode='cumulative')),
+        (one_sample, 'all', True, 0, None),       # 只有一条曲线
+    ]
+    for data, by, accumulate, steps, direct in scenarios:
+        request = CurveRequest(dataset_id=1, backend='plotly', by=by, accumulate=accumulate)
+        plotter = build_plotter(data, Group(data, {}), request) if data is one_sample else \
+            build_plotter(data, groups, request)
+        [fig] = {id(drawn.fig): drawn.fig for drawn in plotter.figures.values()}.values()    # 各页共用一个 Figure
+        built = sliders(fig)
+        assert [len(slider) for slider in built] == ([steps] if steps else []), request
+        if direct is not None:
+            assert built == sliders(direct()), request
+    # 逐页和累积的档位确实不同，上面的对照能分辨模式传没传对
+    assert sliders(plotly().plot(by='sample').add_page_slider(mode='single')) != \
+        sliders(plotly().plot(by='sample').add_page_slider(mode='cumulative'))
+    # Matplotlib：开关打开也照常画（给它加滑块库会报错）
     for by in ('sample', 'all'):
-        plotter = build_plotter(dataset, groups, CurveRequest(dataset_id=1, backend='plotly', by=by))
-        pages = list(plotter.figures.values())
-        [fig] = {id(page.fig): page.fig for page in pages}.values()      # 各页共用一个 Figure
-        sliders = fig.layout.sliders
-        if len(pages) > 1:
-            assert len(sliders) == 1 and len(sliders[0].steps) == len(pages), by
-        else:
-            assert len(sliders) == 0, by
+        build_plotter(dataset, groups, CurveRequest(dataset_id=1, by=by, accumulate=True))
+    plt.close('all')
 
 
 def test_build_plotter_passes_library_errors_through(dataset):

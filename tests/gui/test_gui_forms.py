@@ -11,7 +11,8 @@ from plotlib import DataPlotter
 from plotlib.plot_spec import (AxisStyle, BarStyle, ColorbarStyle, FrameStyle, Layer, LegendStyle, LineStyle,
                                ScatterMap, TickStyle)
 from plotlib_gui import view_types
-from plotlib_gui.forms import bar_request, bar_values, curve_request, curve_values
+from plotlib_gui.forms import (bar_request, bar_values, curve_request, curve_values, initial_bar_values,
+                               initial_curve_values)
 from plotlib_gui.requests import BarRequest, CurveRequest, PlotAppearanceSettings
 from plotlib_gui.session import Session
 
@@ -28,7 +29,7 @@ def test_requests_round_trip_through_form_values():
     """规范化的设置 → 表单值 → 设置完全相等；表单值再走一圈也逐键相等。"""
     curves = [
         CurveRequest(dataset_id=1),
-        CurveRequest(dataset_id=2, backend='plotly', legend_title=None, by='group', merge_groups=True,
+        CurveRequest(dataset_id=2, backend='plotly', accumulate=True, legend_title=None, by='group', merge_groups=True,
                      layers=(Layer(0, 1),
                              Layer(0, 2, kind='scatter', side='right', neglog_y=True,
                                    mapping=ScatterMap(color=1, size=None, size_range=(3.0, 9.0)))),
@@ -69,11 +70,12 @@ def test_requests_round_trip_through_form_values():
     assert curve_values(curves[0])['colorbar'] == {'cmap': None, 'limits': [None, None], 'scale': None,
                                                     'title': None}
     assert curve_values(curves[0])['plot_appearance'].get('lines') == {}       # 嵌套样式总是给出，可能为空
+    assert curve_values(curves[0]).get('accumulate') is False                   # 可省的开关也总是写出
     assert bar_values(bars[1])['styles'][0] == (2, {'color': [0, 128, 255], 'edge_width': 0.0, 'hatch': 'slash'})
 
 
 def test_panel_values_in_other_forms_convert_the_same():
-    """面板发来的值不一定是规范形式：省略的键、显式 None、两端都空的范围、tuple，都转成同一个设置。"""
+    """面板发来的值不一定是规范形式：省略的键（含滑块累积）、显式 None、两端都空的范围、tuple，都转成同一个设置。"""
     loose: view_types.CurveFormValues = {
         'dataset': 1, 'backend': 'matplotlib', 'legend_title': 'auto', 'by': 'all', 'merge_groups': False,
         'layers': [{'x': 0, 'y': 1, 'kind': 'line', 'side': 'left', 'neglog_x': False, 'neglog_y': False,
@@ -107,6 +109,29 @@ def test_converted_requests_plot(tmp_path):
         batch_id = session.plot(converted)
         assert session.batches[batch_id].recipe.request == request
         session.delete_batch(batch_id)
+
+
+def test_initial_form_values():
+    """
+    首次打开表单的初值：全部字段取库的默认值，只按数据集换掉通道。库的默认通道不在数据集里时取第一个存在的通道，
+    曲线的 Y 尽量和 X 不同；曲线首个图层的画法跟着入口。转回设置后等于「库默认值的设置只换掉图层或通道」。
+    """
+    scenarios = [   # 数据集编号、数据集的通道、曲线首个图层 (X, Y)、柱状图通道
+        (3, [0, 1, 2], (0, 1), (1,)),
+        (3, [0], (0, 0), (0,)),
+        (3, [2, 3], (2, 3), (2,)),
+        (None, [], (0, 1), (1,)),       # 没有选中数据集：用库的默认通道
+    ]
+    for dataset_id, channels, (x, y), bar_channels in scenarios:
+        for kind in ('line', 'scatter'):
+            curve = initial_curve_values(dataset_id, channels, kind)
+            assert curve['dataset'] == dataset_id
+            curve['dataset'] = 0        # 没有数据集的初值转不成设置，换一个编号再比
+            assert curve_request(curve) == CurveRequest(dataset_id=0, layers=(Layer(x, y, kind=kind),)), (channels, kind)
+        bar = initial_bar_values(dataset_id, channels)
+        assert bar['dataset'] == dataset_id
+        bar['dataset'] = 0
+        assert bar_request(bar) == BarRequest(dataset_id=0, channels=bar_channels), channels
 
 
 def test_invalid_values_raise_value_error():

@@ -1,5 +1,6 @@
-"""
-将绘图计划渲染为 Plotly 交互图，并提供曲线滑块和翻页滑块。
+"""将绘图计划渲染为 Plotly 交互图，并提供滑块。
+
+绘图结果保存 trace 引用，便于后续按系列应用格式或控制显示。滑块按计划的图页或曲线顺序构造。
 
 `PlotlyBackend.draw_pages` 在同一个 Figure 中渲染多张图，每页对应一份绘图计划。
 ``DrawnFigure.axes`` 保存布局中的轴名，例如 ``{'left': 'yaxis', 'right': 'yaxis2'}``，

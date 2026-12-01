@@ -1,4 +1,7 @@
-"""图窗管理（figure_windows.py）：窗口三态、先进先出的名额、当前图窗，以及两种后端的窗口内容。offscreen 运行。"""
+"""验证绘图子窗口的状态、名额和画布生命周期。
+
+通过离屏 Qt 验证 Matplotlib 与 Plotly 窗口，检查显示、隐藏、关闭和再次打开后的状态。
+"""
 
 import io
 import os
@@ -76,7 +79,7 @@ def test_states_limit_and_active_window(area):
         assert len(changes) > before                                  # 每一步都通知了目录刷新
         assert set(live_windows(area)) == {name for name, state in expected.items() if state == 'visible'}
 
-    # 最小化的窗口从目录再打开：还原并成为当前图窗（审阅 II 的 G3）
+    # 从目录重新打开最小化的窗口时，应还原并激活同一个图窗。
     window = live_windows(area)['e']
     window.showMinimized()
     show('e')
@@ -145,7 +148,7 @@ def test_matplotlib_window_scales_figure_without_resizing_it(area):
     # 文字随图等比缩放：轴标题占图宽的比例在各尺寸下相同（取宽度，受像素取整影响小；小 dpi 下字形取整，留 10%）
     assert label_fractions == pytest.approx([label_fractions[0]] * len(label_fractions), rel=0.1)
 
-    # 画布被压成零宽：跳过这次换算，不除零；恢复正常尺寸后 dpi 照常跟着宽度（审阅 II 的 G2）
+    # 零宽时跳过尺寸换算，恢复后 DPI 继续随画布宽度变化。
     canvas.resizeEvent(QResizeEvent(QSize(0, canvas.height()), canvas.size()))
     window.resize(700, 560)
     QApplication.processEvents()
@@ -154,7 +157,7 @@ def test_matplotlib_window_scales_figure_without_resizing_it(area):
     window.close()
     QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)      # 让 Qt 真正销毁窗口和画布
     assert fig.dpi == 100 and tuple(fig.get_size_inches()) == (8.0, 6.0)
-    # 窗口没了，批次里的图仍能单独保存，尺寸是画好时的 800 × 600（第三方复核第 4 条）
+    # Qt 销毁子窗口后，批次仍可将同一个 Figure 保存为原来的 800 × 600 像素。
     buffer = io.BytesIO()
     fig.savefig(buffer, format='png')
     assert struct.unpack('>II', buffer.getvalue()[16:24]) == (800, 600)

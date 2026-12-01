@@ -1,5 +1,6 @@
-"""
-测试对象：src/plotlib/dataset.py —— DataSet（数据容器）、Column / ColumnList（列视图）
+"""验证数据集、列视图和元数据索引。
+
+覆盖构造、拼接、赋值、按属性遍历及无效修改后的状态恢复。
 
 DataSet 的核心约定（各测试围绕它们展开）：
   1. 元数据长度一致：data 的列数 == len(names) == len(units) == len(sample_idx) ...
@@ -24,6 +25,7 @@ def make(data, names, units, sample_idx=0):
 # form_array：由数组 + 元信息创建 DataSet
 # ══════════════════════════════════════════════
 def test_empty_dataset():
+    """新建空数据集准备好空数值矩阵和元数据。"""
     ds = DataSet()
     assert ds.status == 'empty'
     assert ds.data.shape == (0, 0)
@@ -31,6 +33,7 @@ def test_empty_dataset():
 
 
 def test_form_array_fills_metadata():
+    """数组构造时填充与列数一致的样品、通道及来源元数据。"""
     ds = make([[1, 2], [3, 4]], ['a', 'b'], ['x', 'y'], sample_idx=5)
 
     assert ds.status == 'written'
@@ -47,14 +50,16 @@ def test_form_array_fills_metadata():
     (np.array([1.0, 2, 3]),  (3, 1)),    # 一维 → 一列
 ], ids=['scalar', '1d'])
 def test_form_array_reshapes_to_2d(data, shape):
+    """标量和一维输入按约定整理成二维矩阵。"""
     ds = DataSet().form_array(data, ['a'], ['u'], 0)
     assert ds.data.shape == shape
 
 
 def test_metadata_length_mismatch_raises(capsys):
     """
-    2 列数据只给 1 个名字 → 约定 1 被破坏；各项长度写在异常信息里，不打印到标准输出。
-    回归（2026-11-20 全面评审发现）：曾先 print 六行长度、再抛一个不带细节的异常。
+    列名个数与数据列数不一致时，异常信息包含两者的实际长度。
+
+    同时检查标准输出为空，保证调用方能从异常本身获取诊断信息。
     """
     with pytest.raises(RuntimeError, match=r"不匹配.*数据 2 列.*names 1"):
         DataSet().form_array(np.ones((3, 2)), ['a'], ['x', 'y'], 0, repeat_times=2)
@@ -90,6 +95,7 @@ def test_none_sample_idx_after_existing_samples():
 # expandata：横向拼接
 # ══════════════════════════════════════════════
 def test_expandata_appends_columns_and_samples():
+    """追加数据时按列拼接，并更新样品和通道元数据。"""
     ds = DataSet()
     ds.expandata(make([1, 2], ['a'], ['u'], 0)).expandata(make([3, 4], ['b'], ['u'], 1))
 
@@ -147,9 +153,9 @@ def test_expandata_all_zero_rows():
 
 def test_zero_row_dataset_columns_and_samples():
     """
-    零行数据集（有列、没有行）照样能按列、按样品访问：列数看列，不看元素个数。
-    回归（2026-11-20 全面评审发现）：ColumnList 的长度曾用 data.size 判断，零行时为 0，
-    column 一列都取不到，for 逐样品遍历时 IndexError。
+    有列的零行数据仍支持按列和按样品访问。
+
+    元素总数为零时仍须使用数据的列维度，从而保留列视图及样品分组。
     """
     ds = DataSet().expandata(zero_rows(0)).expandata(zero_rows(1))
     assert len(ds.column) == 4
@@ -188,6 +194,7 @@ def test_expandata_failure_leaves_dataset_unchanged():
 # Column / ColumnList：列视图
 # ══════════════════════════════════════════════
 def test_column_reads_metadata(eis_dataset):
+    """列视图从原数据集读取当前位置的样品和通道信息。"""
     col = eis_dataset.column[4]          # S1 的 Zs'
     assert (col.name, col.unit, col.sample_idx, col.channel_idx) == ('S1', "Zs'(ohm)", 1, 1)
     np.testing.assert_array_equal(col.data, [20, 40, 60])
@@ -255,8 +262,9 @@ def test_column_sample_change_breaking_units_raises_and_rolls_back(eis_dataset):
 
 def test_column_rejects_wrong_types_and_restores_on_any_error(monkeypatch):
     """
-    经 Column 改元数据（审阅 II 的 K5）：类型不对报 TypeError、数据集原样不动；校验时抛出 RuntimeError 以外的异常，
-    元数据也完整恢复。之后合法修改照常，NumPy 整数的样品号存成 int。
+    通过列视图修改元数据时，类型错误及其他校验异常都保留原数据。
+
+    随后的合法修改仍可提交，NumPy 整数样品号归一成 Python 的 int。
     """
     def fresh():
         return make([[1.0], [2.0]], ['A'], ['u'], sample_idx=0).expandata(make([[3.0], [4.0]], ['B'], ['u'], sample_idx=1))
@@ -303,6 +311,7 @@ def test_column_rejects_wrong_types_and_restores_on_any_error(monkeypatch):
 
 
 def test_column_dict_access(eis_dataset):
+    """字典式访问使用与属性相同的列数据和元数据。"""
     col = eis_dataset.column[1]
     assert col['unit'] == "Zs'(ohm)"
     col['name'] = 'X'
@@ -315,6 +324,7 @@ def test_column_dict_access(eis_dataset):
     ('set', 'local_idx'),       # 索引类属性只读
 ], ids=['get_unknown', 'set_unknown', 'set_readonly'])
 def test_column_bad_key_raises(eis_dataset, action, key):
+    """未知映射键给出明确的键错误。"""
     col = eis_dataset.column[0]
     with pytest.raises(KeyError):
         if action == 'get':
@@ -324,12 +334,14 @@ def test_column_bad_key_raises(eis_dataset, action, key):
 
 
 def test_column_to_dict_is_a_copy(eis_dataset):
+    """修改列导出的字典内数值不会写回数据集。"""
     d = eis_dataset.column[1].to_dict()
     d['data'][:] = 0
     assert eis_dataset.data[0, 1] == 10      # 原数据未变
 
 
 def test_column_list_indexing(eis_dataset):
+    """检查列列表按整数和切片返回对应的列视图。"""
     cols = eis_dataset.column
     assert len(cols) == 9
     assert cols[-1].local_idx == 8
@@ -350,6 +362,7 @@ def test_iter_by_units(eis_dataset):
 
 
 def test_iter_unknown_method_raises(eis_dataset):
+    """按未知属性分组遍历时报告参数错误。"""
     with pytest.raises(ValueError, match="不支持的遍历方式"):
         next(eis_dataset.iter('colors'))
 
@@ -410,8 +423,9 @@ def test_columns_appended_to_self(eis_dataset):
 
 def test_columns_with_different_row_counts():
     """
-    来自不同数据集、行数不同的列（审阅 II 的 K7）：columns_to_dataset 和 expandata 一样在短列末尾补 NaN（两种 extended 都是）；
-    DataTransformer 逐行计算（apply、Norm）报 ValueError，写明各列的行数；逐列汇总的 Reduce 照常。
+    行数不同的列在拼接、逐行计算和逐列汇总中遵循各自的契约。
+
+    拼接给短列补 NaN，逐行计算的 ValueError 列出实际行数，逐列汇总仍能计算。
     """
     from plotlib.processor import DataTransformer
 

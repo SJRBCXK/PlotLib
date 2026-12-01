@@ -1,4 +1,7 @@
-"""Bar chart settings, channel order and series styles."""
+"""编辑柱状图设置、通道顺序和系列样式。
+
+表单按当前数据集和系列维度保存样式草稿，提交时带上通道顺序及可用的系列配置。
+"""
 
 from collections.abc import Iterable, Sequence
 from copy import deepcopy
@@ -45,6 +48,7 @@ _ID_ROLE = Qt.ItemDataRole.UserRole
 
 
 class ChannelOrder(QWidget):
+    """按用户指定的顺序保存柱状图的通道号。"""
     changed = Signal(list)
 
     def __init__(self):
@@ -93,18 +97,22 @@ class ChannelOrder(QWidget):
         self._update_buttons()
 
     def set_channels(self, channels: Sequence[ChannelItem]):
+        """更新可用通道，并用缺失标记保留原选择。"""
         self._names = {
             channel["id"]: f"{channel['id']}  {channel['unit']}".rstrip() for channel in channels
         }
         self.set_values(self.values())
 
     def values(self) -> list[int]:
+        """按列表顺序返回绘图使用的通道号。"""
         return [self._list.item(row).data(_ID_ROLE) for row in range(self._list.count())]
 
     def has_missing_channels(self) -> bool:
+        """返回是否有已选通道在当前数据集中缺失。"""
         return any(channel not in self._names for channel in self.values())
 
     def set_values(self, channels: list[int]):
+        """静默回填一组有序通道号。"""
         current = self._list.currentItem()
         selected = current.data(_ID_ROLE) if current is not None else None
         with QSignalBlocker(self._list):
@@ -116,6 +124,7 @@ class ChannelOrder(QWidget):
         self._update_buttons()
 
     def series_options(self) -> list[tuple[str, int]]:
+        """返回当前通道作为柱状图系列时显示的选项。"""
         return [(self._channel_label(channel), channel) for channel in self.values()]
 
     def _make_item(self, channel: int) -> QListWidgetItem:
@@ -185,6 +194,7 @@ type _Context = tuple[int | None, str]
 type _DraftValue = ColorValue | float
 
 class BarSeriesStyles(QWidget):
+    """按数据集和系列维度保存柱体样式草稿。"""
     changed = Signal()
 
     def __init__(self):
@@ -246,6 +256,7 @@ class BarSeriesStyles(QWidget):
         self.set_context(self._context, [])
 
     def set_context(self, context: _Context, options: Iterable[tuple[str, _SeriesKey]] | None):
+        """切换数据集和系列维度，并加载相应系列的草稿。"""
         if options is None:
             options = [(str(key), key) for key in self._drafts.get(context, {})]
         options = list(options)
@@ -261,6 +272,7 @@ class BarSeriesStyles(QWidget):
         self._load_fields()
 
     def set_values(self, context: _Context, styles: Sequence[BarSeriesStyleEntry]):
+        """以给定系列设置替换当前保存的样式草稿。"""
         drafts: dict[_SeriesKey, dict[str, _DraftValue]] = {
             key: cast(dict[str, _DraftValue], {
                 field: deepcopy(value) for field, value in fields.items() if value is not None
@@ -271,6 +283,7 @@ class BarSeriesStyles(QWidget):
         self._load_fields()
 
     def values(self) -> list[BarSeriesStyleEntry]:
+        """按当前系列的顺序返回已设置且有效的样式覆盖。"""
         drafts = self._drafts.get(self._context, {})
         styles: list[BarSeriesStyleEntry] = []
         for key in self._keys:
@@ -283,6 +296,7 @@ class BarSeriesStyles(QWidget):
         return styles
 
     def input_complete(self) -> bool:
+        """检查当前系列的数值字段是否编辑完整。"""
         drafts = self._drafts.get(self._context, {})
         return not any(
             isinstance(drafts.get(key, {}).get(field), str) for key in self._keys for field in self._numbers
@@ -336,6 +350,7 @@ _DEFAULT_WIDTH = float(signature(DataPlotter.plot_bars).parameters["width"].defa
 
 
 class BarPlotForm(QDialog):
+    """收集柱状图绘制所需的选项和系列覆盖。"""
     changed = Signal(dict)
     dataset_changed = Signal(object)
     plot_requested = Signal(dict)
@@ -457,26 +472,31 @@ class BarPlotForm(QDialog):
         self._refresh_controls()
 
     def set_datasets(self, datasets: Sequence[DatasetOption]):
+        """更新可供选择的数据集并重新检查提交状态。"""
         self._datasets = list(datasets)
         self._select_dataset(self._dataset.currentData())
         self._refresh_controls()
 
     def set_channels(self, channels: Sequence[ChannelItem]):
+        """给当前数据集提供可绘制的通道选项。"""
         self.channels.set_channels(channels)
         self._refresh_series()
         self._refresh_controls()
 
     def set_samples(self, samples: Sequence[SampleItem]):
+        """提供按样品作系列时使用的样品编号与名称。"""
         self._samples = list(samples)
         self._refresh_series()
         self._refresh_controls()
 
     def set_groups(self, groups: Sequence[GroupItem]):
+        """提供按分组汇总和分组系列所需的分组信息。"""
         self._groups = list(groups)
         self._refresh_series()
         self._refresh_controls()
 
     def values(self) -> BarFormValues:
+        """返回当前绘图选项及当前上下文的系列样式。"""
         title_mode = self._legend_mode.currentData()
         width = self._width.number()
         style = self.plot_style.values()
@@ -491,6 +511,7 @@ class BarPlotForm(QDialog):
         }
 
     def set_values(self, values: BarFormValues):
+        """静默回填柱状图设置，并补齐表单所需的初值。"""
         with blocked_signals(self._x, self._series, self._reduce, self._errors, self._mode,
                              self._width, self._backend, self._legend_mode, self._legend_title):
             self._select_dataset(values["dataset"])

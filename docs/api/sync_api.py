@@ -1,5 +1,11 @@
 """
-API 文档的自动同步。每次构建前由 conf.py 调用（本地和 GitHub Actions 都会），也可以单独运行::
+维护 API 参考索引。
+
+检查公开接口和参考条目是否一致::
+
+    python docs/api/sync_api.py --check
+
+补登记新导出的对象并写回索引::
 
     python docs/api/sync_api.py
 
@@ -8,12 +14,14 @@ API 文档的自动同步。每次构建前由 conf.py 调用（本地和 GitHub
   （同模块里优先找导出的对象，比如 plot_spec 的新样式对象进「样式对象」节而不是 DrawnFigure 所在的「绘图」节）；
   没有同模块分节的，放进末尾的「其他」节（没有就新建），之后可以手动挪到合适的位置。
 
-只增不删：对象删掉了而 reference.rst 里还写着时，构建会报导入失败，按提示删掉那一行。
+检查会列出缺少的公开对象、重复条目和无法解析的路径。改名或删除的对象需要同步处理旧条目和引用。
 """
+import argparse
 import importlib
 import re
 import sys
 import tomllib
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -93,11 +101,39 @@ def _resolve(path: str) -> Any:
     raise ImportError(f"找不到 {path}")
 
 
-def _registered(lines: list[str], blocks: list[_Block]) -> set[str]:
-    """已经写进 reference.rst 的名字（autosummary 条目和 auto* 指令的目标，只看最后一段）。"""
-    names = {entry.rsplit('.', 1)[-1] for block in blocks for _, entry in block.entries}
-    names |= {m.group(1).rsplit('.', 1)[-1] for line in lines if (m := _DIRECTIVE_TARGET.match(line))}
+def _qualified(module: str, entry: str) -> str:
+    """将当前模块下的条目转换为完整的导入路径。"""
+    entry = entry.removeprefix('~')
+    return entry if entry.startswith(f'{PACKAGE}.') else f'{module}.{entry}'
+
+
+def _registered(lines: list[str], blocks: list[_Block]) -> list[str]:
+    """列出汇总表和 autodoc 指令登记的完整导入路径。"""
+    names = [_qualified(block.module, entry) for block in blocks for _, entry in block.entries]
+    module = PACKAGE
+    for line in lines:
+        if line.startswith('.. currentmodule::'):
+            module = line.split('::', 1)[1].strip()
+        elif match := _DIRECTIVE_TARGET.match(line):
+            names.append(_qualified(module, match.group(1)))
     return names
+
+
+def reference_problems(text: str) -> list[str]:
+    """列出缺失的公开对象、重复条目和无法导入的参考路径。"""
+    package = importlib.import_module(PACKAGE)
+    lines = text.splitlines()
+    registered = Counter(_registered(lines, _parse(lines)))
+    problems = [f'缺少公开接口：{PACKAGE}.{name}'
+                for name in package.__all__ if f'{PACKAGE}.{name}' not in registered]
+    for target, count in registered.items():
+        if count > 1:
+            problems.append(f'重复登记：{target}')
+        try:
+            _resolve(target)
+        except (AttributeError, ImportError):
+            problems.append(f'无法导入：{target}')
+    return problems
 
 
 def _target_block(blocks: list[_Block], module: str, exported: set[str]) -> _Block | None:
@@ -107,7 +143,7 @@ def _target_block(blocks: list[_Block], module: str, exported: set[str]) -> _Blo
     best, best_score = None, 0
     for block in blocks:
         for _, entry in block.entries:
-            if getattr(_resolve(f'{block.module}.{entry}'), '__module__', None) != module:
+            if getattr(_resolve(_qualified(block.module, entry)), '__module__', None) != module:
                 continue
             score = 2 if entry in exported else 1
             if score > best_score:
@@ -143,7 +179,7 @@ def sync_reference(text: str, names: list[str] | None = None) -> tuple[str, list
     added = []
     for name in names:
         blocks = _parse(lines)              # 每加一个重新解析：插入会挪动后面的行号
-        if name in _registered(lines, blocks):
+        if f'{PACKAGE}.{name}' in _registered(lines, blocks):
             continue
         module = getattr(package, name).__module__
         block = _target_block(blocks, module, exported)
@@ -166,6 +202,15 @@ def sync_reference_file(path: Path = REFERENCE) -> list[str]:
 
 if __name__ == '__main__':
     sys.path.insert(0, str(ROOT / 'src'))       # 没安装包也能导入 plotlib
+    parser = argparse.ArgumentParser(description='同步或检查 PlotLib 的 API 参考索引。')
+    parser.add_argument('--check', action='store_true', help='检查索引并在发现问题时返回失败状态。')
+    args = parser.parse_args()
     print(f"版本：{read_version()}")
+    if args.check:
+        problems = reference_problems(REFERENCE.read_text(encoding='utf-8'))
+        if problems:
+            parser.exit(1, '\n'.join(problems) + '\n')
+        print('reference.rst 索引检查通过')
+        sys.exit(0)
     new = sync_reference_file()
     print(f"已登记到 reference.rst：{'、'.join(new)}" if new else "reference.rst 已是最新，无需登记")

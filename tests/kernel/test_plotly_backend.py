@@ -1,5 +1,6 @@
-"""
-验证 PlotlyBackend 的绘图、回调及滑块行为。
+"""验证 Plotly 渲染、格式回调及曲线和翻页滑块。
+
+检查共享绘图计划如何进入 Plotly 的 Figure、轴布局和 trace，并核对滑块步骤控制的曲线。
 
 与 matplotlib 后端同一个接口：draw(计划, figsize, formatters, figure_formatter) -> DrawnFigure，
 DataPlotter(backend='plotly') 的四种绘图方法结果形状与 matplotlib 相同（figures = {key: DrawnFigure}）。
@@ -44,6 +45,7 @@ def plotly_backend(**appearance):
 # 后端只读计划（与 test_plotter.py 的 test_backend_draws_only_from_plan 同一形状）
 # ══════════════════════════════════════════════
 def test_backend_draws_only_from_plan():
+    """后端以绘图计划作为输入，读取其中的轴和曲线数据。"""
     spec = FigureSpec(key='hand', x_unit='X(u)', y_unit='Y(u)', curves=[
         LineSpec(sample_idx=7, x=np.array([0, 1, 2]), y=np.array([3, 4, 5]), label='手写一',
                  group_name=None, color_position=None, style=LineStyle(color=(255, 0, 0))),
@@ -69,6 +71,7 @@ def test_backend_draws_only_from_plan():
 # 双 Y 轴：右轴是 layout 里的 yaxis2，右线挂到 y2；左红右蓝来自排版预设
 # ══════════════════════════════════════════════
 def test_dual_y(eis_dataset):
+    """双 Y 轴曲线分别使用各自通道及布局轴。"""
     drawn = DataPlotter(eis_dataset, backend='plotly').plot(
         [Layer(0, 1), Layer(FREQ, ZS_IM, side='right')],
         by='sample',
@@ -80,7 +83,7 @@ def test_dual_y(eis_dataset):
     # 右轴按自己的数据选整齐的刻度（Plotly 对叠加轴默认 'sync' 对齐左轴，刻度值不整齐；对照 matplotlib twinx）
     assert lay['yaxis2']['tickmode'] == 'auto'
     assert right.yaxis == 'y2' and left.yaxis in (None, 'y')
-    # 图例（2026-11-20，参照 Origin 图）：两条线都进图例、各写自己的单位，标题是样品名；图外上方、右对齐
+    # 两条线各用对应通道的单位，图例以样品名为标题，位于图外上方并右对齐。
     assert right.showlegend is not False
     assert (left.name, right.name) == ("Zs'(ohm)", "Zs''(ohm)")
     assert lay['legend']['title']['text'] == 'S0'
@@ -251,6 +254,7 @@ def test_figure_formatter_gets_axis_names(eis_dataset):
 # 画法：散点也按计划上色（6.5 颜色一次赋值；柱状图在 plot_bars 测）
 # ══════════════════════════════════════════════
 def test_scatter_group_color(eis_dataset):
+    """分组颜色覆盖能应用到 Plotly 散点图。"""
     groups = Group(eis_dataset, {'A': {'num': [0, 1], 'color': (255, 0, 0)}})
     trace = DataPlotter(eis_dataset, groups=groups, backend='plotly').plot(
         Layer(kind='scatter'),
@@ -353,6 +357,7 @@ def test_log_format_keeps_minor_labels_hidden(eis_dataset):
 
 
 def test_empty_dataset_has_clear_error():
+    """通过 Plotly 入口绘制空数据集时报告清楚的错误。"""
     from plotlib.dataset import DataSet
     with pytest.raises(RuntimeError, match='数据集为空'):
         DataPlotter(DataSet(), backend='plotly').plot()
@@ -366,6 +371,7 @@ def test_empty_dataset_has_clear_error():
     ("cumulative", [[True, False, False], [True, True, False], [True, True, True]]),
 ])
 def test_slider_steps(eis_dataset, mode, expected):
+    """核对滑块初始状态及每个步骤的曲线可见性。"""
     plotter = plotly_plotter(eis_dataset).plot()
     fig = plotter.add_slider(mode)
     assert fig is plotter.figures['main'].fig
@@ -403,8 +409,8 @@ def test_slider_hides_crowded_labels():
     assert slider['font']['color'] == 'rgba(0,0,0,0)'
     assert slider['currentvalue']['font']['color'] == 'black'
 
-    # 中文按全角宽度估算（审阅 II 的 K11）：宽 1000、10 档，档距 100 像素；8 个字符的标签，
-    # 中文约 8 × 16 = 128 像素放不下要隐藏（曾按字符数估成 83 像素），英文约 77 像素照常显示
+    # 十档均分 1000 像素。八个全角汉字约占 128 像素，需要隐藏，
+    # 而同样字数的英文标签约占 77 像素，仍可显示。
     for names, color in ((['样品甲乙丙丁戊己'] * 10, 'rgba(0,0,0,0)'), (['sample-a'] * 10, 'black')):
         fig = go.Figure(layout=dict(width=1000))
         for i, name in enumerate(names):

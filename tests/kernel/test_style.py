@@ -1,5 +1,6 @@
-"""
-验证公共样式配置和后端参数转换。
+"""验证标准样式的校验与多后端参数转换。
+
+用有效值、边界值和非法值覆盖校验路径，并核对不同后端收到的对应参数。
 
 约定：程序入口只接受一套标准写法（与后端无关），不认识就报错，也不替用户改写；
       翻译只发生在后端：translate_* 把标准写法换成 matplotlib / Plotly 的原生值。
@@ -29,11 +30,13 @@ from plotlib.style import (check_color, check_linestyle, check_marker,
 @pytest.mark.parametrize("value", ['solid', 'dash', 'dot', 'dashdot', (3, 5), [3, 5], (2, 1.5, 0.5, 1.5)],
                          ids=['solid', 'dash', 'dot', 'dashdot', 'tuple', 'list', 'four_segments'])
 def test_check_linestyle_accepts_standard(value):
+    """接受标准线型词及支持的自定义虚线段长。"""
     check_linestyle(value)
 
 
 @pytest.mark.parametrize("value", ['circle', 'square', 'triangle-up', 'triangle-down', 'diamond', 'cross', 'x'])
 def test_check_marker_accepts_standard(value):
+    """接受跨后端共用的标记名称。"""
     check_marker(value)
 
 
@@ -42,6 +45,7 @@ def test_check_marker_accepts_standard(value):
                          ids=['name', 'name_capital', 'name_long', 'name_grey',
                               'hex', 'hex_upper', 'rgb_tuple', 'rgb_list'])
 def test_check_color_accepts_standard(value):
+    """接受通用颜色名称、色号及 RGB 组合。"""
     check_color(value)
 
 
@@ -62,6 +66,7 @@ def test_check_color_accepts_standard(value):
 ], ids=['mpl_symbol', 'mpl_word', 'int', 'None', 'odd', 'empty', 'negative', 'zero',
         'mpl_tuple', 'str_elements'])
 def test_check_linestyle_rejects(value, error):
+    """拒绝后端专用写法和非法的虚线段长。"""
     with pytest.raises(error):
         check_linestyle(value)
 
@@ -74,8 +79,9 @@ def test_check_linestyle_message_lists_words():
 
 def test_non_finite_style_values_raise():
     """
-    虚线段长、坐标轴 limits 的非空端点、scaler 不能是 inf、-inf、nan（审阅 II 的 K2）：报 ValueError。
-    nan 和任何数比较都是 False，inf 又大于 0，原来的「大于 0」「是数字」检查都放过了它们。limits 的 None 仍表示自动。
+    虚线段长、轴范围端点和缩放系数拒绝正负无穷大与 NaN。
+
+    仅判断是否为数字或是否大于零无法覆盖这些值。轴范围仍接受 None 表示自动取值。
     """
     from plotlib.formatters import make_axes_formatter
     from plotlib.plot_spec import AxisStyle
@@ -100,11 +106,13 @@ def test_non_finite_style_values_raise():
     (None, TypeError),
 ], ids=['mpl_symbol', 'unknown', 'int', 'None'])
 def test_check_marker_rejects(value, error):
+    """拒绝非标准标记和类型错误的输入。"""
     with pytest.raises(error):
         check_marker(value)
 
 
 def test_check_marker_message_lists_words():
+    """非法标记的提示包含可用的标准词。"""
     with pytest.raises(ValueError, match="circle"):
         check_marker('o')
 
@@ -126,6 +134,7 @@ def test_check_marker_message_lists_words():
 ], ids=['mpl_tab', 'mpl_letter', 'mpl_cycle', 'unknown_name', 'short_hex', 'no_hash', 'not_hex',
         'over_255', 'negative', 'two_values', 'float', 'int', 'None'])
 def test_check_color_rejects(value, error):
+    """拒绝无法由两个后端共同解释的颜色输入。"""
     with pytest.raises(error):
         check_color(value)
 
@@ -140,6 +149,7 @@ def test_check_color_rejects(value, error):
     ('dashdot', '-.', 'dashdot'),
 ])
 def test_translate_linestyle_words(value, matplotlib, plotly):
+    """同一个标准线型转换为各后端的原生参数。"""
     assert translate_linestyle(value, 'matplotlib') == matplotlib
     assert translate_linestyle(value, 'plotly') == plotly
 
@@ -165,6 +175,7 @@ def test_translate_custom_dash():
     ('x',             'x', 'x'),
 ])
 def test_translate_marker(value, matplotlib, plotly):
+    """按后端分别转换点标记及关闭标记的设置。"""
     assert translate_marker(value, 'matplotlib') == matplotlib
     assert translate_marker(value, 'plotly') == plotly
 
@@ -178,6 +189,7 @@ def test_translate_marker(value, matplotlib, plotly):
     ([0, 51, 255], (0.0, 0.2, 1.0),    'rgb(0,51,255)'),
 ], ids=['name', 'name_capital', 'hex', 'hex_upper', 'rgb_tuple', 'rgb_list'])
 def test_translate_color(value, matplotlib, plotly):
+    """颜色翻译遵循各后端的 RGB 表示。"""
     result = translate_color(value, 'matplotlib')
     if isinstance(matplotlib, tuple):
         assert result == pytest.approx(matplotlib)     # 浮点数：近似相等
@@ -203,6 +215,7 @@ def test_translate_rejects_non_standard(translate, value):
     (translate_color,     '#ff0000'),
 ], ids=['linestyle', 'marker', 'color'])
 def test_translate_unknown_backend_raises(translate, value):
+    """未知绘图后端在样式转换入口报错。"""
     with pytest.raises(ValueError, match="backend"):
         translate(value, 'svg')
 
@@ -229,7 +242,7 @@ def test_translate_tick_format():
                       {'x': 1.02, 'y': 0.5, 'xanchor': 'left', 'yanchor': 'middle'}),
     ('lower right',   {'loc': 'lower right'},
                       {'x': 0.98, 'y': 0.02, 'xanchor': 'right', 'yanchor': 'bottom'}),
-    # 图外上方、右边与绘图区对齐（双 Y 轴，2026-11-20 参照 Origin 图）
+    # 双 Y 轴图的图例位于绘图区上方，右侧与绘图区对齐。
     ('outside top right', {'loc': 'lower right', 'bbox_to_anchor': (1, 1.02), 'borderaxespad': 0},
                           {'x': 1, 'y': 1.02, 'xanchor': 'right', 'yanchor': 'bottom'}),
 ])
@@ -277,7 +290,7 @@ def test_tick_style_defaults():
 
 
 # ══════════════════════════════════════════════
-# 样式对象化（2026-11-20）：LineStyle / AxisStyle / FrameStyle / LegendStyle 与 TickStyle 同一套做法
+# 线条、坐标轴、边框、图例与刻度样式共用默认值和覆盖规则。
 # ══════════════════════════════════════════════
 def test_style_defaults_and_layers():
     """

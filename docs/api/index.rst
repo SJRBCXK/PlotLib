@@ -1,29 +1,42 @@
-PlotLib |version|
+PlotLib |release|
 =================
 
-PlotLib 是多样品实验数据的读取、计算和批量绘图库。同一份数据、同一套代码，
-换一个参数就能输出 matplotlib 静态图或 Plotly 交互图。
+读取多样品实验数据，汇总和分组，绘制 Matplotlib 静态图或 Plotly 交互图。
+也可以用 Qt 桌面程序完成导入、预览、分组和绘图。
 
-典型流程是「读数据 → 选列、计算 → 分组 → 画图」：
+.. container:: api-start-grid
 
-.. code-block:: python
+   .. container:: api-start-card
 
-   from plotlib import Dataloader, DataPlotter, Group, AxesFormatter, AxisStyle, make_axes_formatter
+      :doc:`快速开始 <quickstart>`
 
-   data = Dataloader(columns_per_sample=4).load_data('eis.csv')       # 每个样品 4 列（含 1 列标识）
-   groups = Group(data, {'Ref': {'num': [0, 1]}, 'Doped': {'num': [2, 3], 'linestyle': 'dash'}})
+      下载一份示例数据，从安装走到第一张图。
 
-   fmt = make_axes_formatter(x=AxisStyle(scale='log'))
-   DataPlotter(data, groups=groups, channel_x=0, channel_y=1).plot(by='group', formatters=AxesFormatter(axes=fmt))
+   .. container:: api-start-card
 
-   # 交互图：只换后端，再加一个滑块
-   fig = DataPlotter(data, backend='plotly').plot().add_slider()
+      :doc:`API 参考 <reference>`
 
-使用说明、各绘图方法的效果和完整示例见项目根目录的 ``README.md``；
-本文档是从源码文档字符串生成的 API 参考。
+      按数据读取、计算、图层、样式和导出查阅对象、参数与返回值。
+
+   .. container:: api-start-card
+
+      :doc:`桌面程序 <desktop>`
+
+      在界面中导入数据、编辑组和管理绘图结果。
+
+   .. container:: api-start-card
+
+      :doc:`内部结构 <internals>`
+
+      查找内核、渲染后端、桌面程序和开发预览的源码入口。
 
 .. toctree::
+   :hidden:
    :maxdepth: 2
 
+   quickstart
+   data
+   plotting
    reference
+   desktop
    internals

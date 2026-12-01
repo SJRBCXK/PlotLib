@@ -1,4 +1,7 @@
-"""桌面程序写方向（plotlib_gui.forms）的测试：表单字典 ⇄ 绘图设置。不需要 Qt。"""
+"""验证绘图请求与表单字典之间的双向转换。
+
+用同一设置做往返转换，并和库样式字段核对，以发现新增字段未传递或语义发生改变。
+"""
 
 import inspect
 from dataclasses import fields

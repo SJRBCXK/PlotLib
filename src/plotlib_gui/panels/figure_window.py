@@ -1,4 +1,7 @@
-"""Styled MDI window for an externally supplied plot canvas."""
+"""为绘图画布提供样式一致的 MDI 子窗口。
+
+图窗负责标题栏、拖动、窗口操作与布局。画布及可选工具栏由窗口管理层提供。
+"""
 
 from collections.abc import Callable
 from math import ceil
@@ -170,6 +173,7 @@ class _FigureTitleBar(QFrame):
 
 
 class FigureWindow(QMdiSubWindow):
+    """为由外部提供的画布和工具栏管理 MDI 子窗口外观。"""
     closed = Signal(object)
     activated = Signal(object)
 
@@ -212,9 +216,11 @@ class FigureWindow(QMdiSubWindow):
         self.setWidget(chrome)
 
     def set_window_id(self, window_id: int | str):
+        """设置激活及关闭信号所携带的窗口标识。"""
         self._window_id = window_id
 
     def set_content(self, widget: QWidget):
+        """把新的绘图控件装入内容区并移除先前内容。"""
         if widget is self._content:
             return
         if self._content is not None:
@@ -227,6 +233,7 @@ class FigureWindow(QMdiSubWindow):
         self._grip.raise_()
 
     def set_toolbar(self, widget: QWidget | None):
+        """替换画布上方的工具栏，传入 None 时隐藏工具栏区域。"""
         if widget is self._toolbar:
             return
         if self._toolbar is not None:
@@ -240,12 +247,14 @@ class FigureWindow(QMdiSubWindow):
         self._toolbar_host.setVisible(widget is not None and not self.isMinimized())
 
     def toggle_maximized(self):
+        """在正常显示和最大化之间切换子窗口。"""
         if self.isMaximized() or self.isMinimized():
             self.showNormal()
         else:
             self.showMaximized()
 
     def changeEvent(self, event: QEvent):
+        """状态变化时更新标题栏与最小化窗口的排布。"""
         super().changeEvent(event)
         if event.type() != QEvent.Type.WindowStateChange or not hasattr(self, "_toolbar_host"):
             return
@@ -264,11 +273,13 @@ class FigureWindow(QMdiSubWindow):
             self.activated.emit(self._window_id)
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        """在 MDI 视口尺寸变化后重新排布最小化窗口。"""
         if self._minimized and isinstance(watched, QMdiArea) and event.type() == QEvent.Type.Resize:
             self._queue_arrangement()
         return super().eventFilter(watched, event)
 
     def showEvent(self, event: QShowEvent):
+        """显示时监听 MDI 尺寸变化，供最小化窗口重新排布。"""
         super().showEvent(event)
         area = self.mdiArea()
         if area is not None:
@@ -277,11 +288,13 @@ class FigureWindow(QMdiSubWindow):
             self._queue_arrangement()
 
     def hideEvent(self, event: QHideEvent):
+        """窗口隐藏后请求刷新其他最小化窗口的位置。"""
         super().hideEvent(event)
         if self._minimized:
             self._queue_arrangement()
 
     def closeEvent(self, event: QCloseEvent):
+        """关闭时发出窗口标识供管理层回收资源。"""
         super().closeEvent(event)
         if event.isAccepted() and self._window_id is not None:
             self.closed.emit(self._window_id)

@@ -1,5 +1,6 @@
-"""
-scripts/ 里实验脚本的冒烟测试：每个脚本用一份列数、列标题与脚本一致的小数据跑完 main()。
+"""用合成实验数据验证各分析脚本的入口。
+
+运行脚本的 ``main`` 并核对数值或绘图输出。显式传入数据和输出位置便于在测试环境复现。
 
 脚本的入口是 ``main(path=None, show=True)``：直接运行时弹窗选文件、最后 ``plt.show()``；
 测试传入文件路径和 ``show=False``，所以不弹窗也不阻塞（测试用的 Agg 后端没有窗口，
@@ -58,6 +59,7 @@ CASES = [
 
 
 def test_scripts_run(tmp_path, monkeypatch, capsys):
+    """把小规模合成测量数据传给各脚本，核对汇总结果和图数。"""
     monkeypatch.setitem(plt.rcParams, 'figure.max_open_warning', 0)     # 压电脚本一次开约 50 张图
     for i, (name, units, count, overrides, figures) in enumerate(CASES):
         path = write_samples_file(tmp_path / f'{name}_{i}.csv', units,

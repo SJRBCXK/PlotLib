@@ -1,5 +1,6 @@
-"""
-测试对象：src/plotlib/processor.py 的 DataTransformer —— 对列做数学变换（apply / Norm）
+"""验证列变换、逐行范数、逐列汇总及其元数据。
+
+用可手算的输入核对计算值、样品编号、缺失数据、累加结果和失败回滚。
 
 结果的命名规则（未手动指定时）：
   - 名字：只有一列 → 沿用原名；多列同名 → Results_i_of_<名>；否则 Results_i_of_<名1>_<名2>
@@ -22,6 +23,7 @@ ZS_RE = "Zs'(ohm)"
 # apply：任意函数
 # ══════════════════════════════════════════════
 def test_apply_single_column_inherits_metadata(eis_dataset):
+    """单列变换默认沿用输入列的样品名、单位和编号。"""
     result = DataTransformer(eis_dataset).apply(lambda d: d * 2, indicies=1)
 
     np.testing.assert_array_equal(result.data.ravel(), [20, 40, 60])
@@ -56,6 +58,7 @@ def test_apply_cross_group_different_units(eis_dataset):
 
 
 def test_apply_without_indices_uses_all_columns(eis_dataset):
+    """省略列索引时，计算回调接收输入数据的所有列。"""
     received = []
 
     def spy(data):                    # 记下 func 收到的数据形状
@@ -67,6 +70,7 @@ def test_apply_without_indices_uses_all_columns(eis_dataset):
 
 
 def test_apply_explicit_name_and_unit(eis_dataset):
+    """显式提供的名称和单位覆盖自动推导的元数据。"""
     result = DataTransformer(eis_dataset).apply(
         lambda d: d.sum(axis=1), indicies=[1, 4], input_name=['sum'], input_unit='ohm')
     assert (result.names, result.units) == (['sum'], ['ohm'])
@@ -99,8 +103,9 @@ def test_new_sample_skips_ids_already_in_results(eis_dataset, explicit):
 @pytest.mark.parametrize("sample_idx", [[3, 4], 1.5, True], ids=['list', 'float', 'bool'])
 def test_apply_naming_func_sample_idx_must_be_one_int(eis_dataset, sample_idx):
     """
-    一次计算只产出一个样品（逐样品、逐分组、跨样品合成都如此），naming_func 的 sample_idx 只收一个整数，
-    写错 → 中文 TypeError。回归（2026-11-20 全面评审）：标注曾写 int | list[int]，传列表在深处报「unhashable type」。
+    每次计算生成一个样品，命名函数须返回一个整数样品号。
+
+    列表、小数和布尔值触发带字段名的 TypeError，便于定位命名函数的返回值。
     """
     with pytest.raises(TypeError, match='sample_idx 只收一个整数'):
         DataTransformer(eis_dataset).apply(lambda d: d, indicies=[1, 2],
@@ -173,14 +178,16 @@ def test_apply_input_name_as_str(eis_dataset, indicies, expected):
     (2, np.sqrt([101, 404, 909])),                      # √(10²+1²) ...
 ], ids=['L1', 'L2'])
 def test_norm_values(eis_dataset, order, expected):
+    """逐行范数的结果与手工计算相符。"""
     result = DataTransformer(eis_dataset).Norm(order=order, indicies=[1, 2])
     np.testing.assert_allclose(result.data.ravel(), expected)
 
 
 def test_norm_order_must_be_nonzero_integer(eis_dataset):
     """
-    阶数按文档是非零整数（审阅 II 的 K8）：0 报 ValueError（原来在 1 / order 崩出 ZeroDivisionError）；
-    小数、bool、字符串报 TypeError；失败时不留结果。负阶、NumPy 整数照常算。
+    范数的阶数支持非零整数，包括负数和 NumPy 整数。
+
+    零触发 ValueError，小数、布尔值和字符串触发 TypeError。参数校验失败时不新增结果。
     """
     t = DataTransformer(eis_dataset)
     wrong: list[tuple[Any, type[Exception]]] = [      # 故意传错类型，标成 Any
@@ -196,6 +203,7 @@ def test_norm_order_must_be_nonzero_integer(eis_dataset):
 
 
 def test_norm_extended(eis_dataset):
+    """范数支持累加及用最近一次结果替换历史结果。"""
     t = DataTransformer(eis_dataset)
     t.Norm(indicies=[1, 2])
     assert len(t.Norm(indicies=[4, 5]).names) == 2                     # 累加
@@ -203,6 +211,7 @@ def test_norm_extended(eis_dataset):
 
 
 def test_norm_unit_and_group(eis_dataset):
+    """显式的范数单位与结果样品号用于输出元数据。"""
     result = DataTransformer(eis_dataset).Norm(indicies=[1, 2], norm_unit='ohm', norm_sample_idx=7)
     assert (result.units, result.sample_idx) == (['ohm'], [7])
 
@@ -257,8 +266,10 @@ def test_cross_sample_results_get_new_samples():
 
 def test_failed_transform_keeps_sample_counter():
     """
-    计算失败时不占样品号（审阅 II 的 K4）：失败之后再做一次合法计算，样品号和计数与从没失败过的变换器一致，
-    累计结果也没多出东西。失败覆盖拼接时单位冲突（apply、Norm）、naming_func 报错、名字个数与列数不符。
+    计算失败时保留样品编号和累计结果。
+
+    覆盖拼接时单位冲突、命名函数报错、返回的名字个数与列数不符。失败后再次计算，
+    将结果、编号和计数与直接成功的变换器比较。
     """
     from plotlib.dataset import DataSet
 

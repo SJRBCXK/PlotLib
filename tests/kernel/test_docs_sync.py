@@ -1,5 +1,6 @@
-"""
-测试对象：docs/api/sync_api.py（API 文档的自动同步，构建前由 docs/api/conf.py 调用）
+"""验证 API 参考的版本号与导出项自动同步。
+
+通过内存文本和临时配置核对新增接口的归类、重复同步以及构建时读取的版本。
 
 - 版本号从 pyproject.toml 读，conf.py 用它设 release 和网页标题；
 - plotlib.__all__ 里没写进 reference.rst 的名字自动登记：放进同一模块的对象所在的分节（导出的对象优先），
@@ -17,6 +18,18 @@ def test_reference_is_in_sync():
     text, added = sync_api.sync_reference(REFERENCE_TEXT)
     assert added == []
     assert text == REFERENCE_TEXT
+    assert sync_api.reference_problems(REFERENCE_TEXT) == []
+
+
+def test_reference_check_reports_missing_duplicate_and_unresolvable_entries():
+    """同名的模块级引用不能替代公开入口，任一索引问题都可在构建前发现。"""
+    changed = REFERENCE_TEXT.replace('   DataSet\n', '   dataset.DataSet\n')
+    changed = changed.replace('   Dataloader\n', '   Dataloader\n   Dataloader\n   MissingObject\n')
+    assert sync_api.reference_problems(changed) == [
+        '缺少公开接口：plotlib.DataSet',
+        '重复登记：plotlib.Dataloader',
+        '无法导入：plotlib.MissingObject',
+    ]
 
 
 def test_new_name_placement():
@@ -56,4 +69,4 @@ def test_version_from_pyproject(tmp_path):
     release = sync_api.read_version()
     assert conf['release'] == release
     assert conf['version'] == '.'.join(release.split('.')[:2])
-    assert conf['html_title'] == f"PlotLib {conf['version']} 文档"
+    assert conf['html_title'] == f'PlotLib {release} 文档'

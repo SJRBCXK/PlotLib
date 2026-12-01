@@ -34,6 +34,20 @@ VS Code：侧边栏烧杯图标 → 顶部 ▶ 跑全部；列表不全时点 �
 
 结果里如果出现 `x`，是标了 `xfail` 的「已知会失败」测试，不算失败（目前没有）。
 
+### 开发临时文件
+
+前后端的临时测试数据、复现脚本、诊断截图和打包验证副本按任务放到仓库根目录的 `temp/`。正式回归用例与固定样例归 `tests/`。供复核的当前界面预览和正式绘图导出归 `output/`。`temp/` 的内容由 Git 忽略。
+
+本地协作测试用独立的 `--basetemp`，使 pytest 的 `tmp_path` 产物也进 `temp/`。pytest 会清理已有的同名基目录，所以每轮用一个新子目录。PowerShell 示例：
+
+```powershell
+New-Item -ItemType Directory -Path 'temp' -Force | Out-Null
+$plotlibTestRun = Join-Path 'temp' ('pytest-' + [guid]::NewGuid().ToString('N'))
+python -m pytest -q --basetemp $plotlibTestRun
+```
+
+每周第一次测试或联调前检查一次，已确认结束且最近 7 天没有更新的临时项可移入回收站。正在运行的测试和仍用来追查问题的复现材料继续保留。 [清理约定](../docs/collab/threads/2026-12-02.md#2026-12-02--仓库临时文件与定期清理--前端--提议)
+
 ## 文件与被测模块
 
 测试按被测代码分三个目录（2026-12-01）：
@@ -61,7 +75,7 @@ VS Code：侧边栏烧杯图标 → 顶部 ▶ 跑全部；列表不全时点 �
 | `kernel/test_plotter.py` | `src/plotlib/plotter.py` | matplotlib 把计划画对（每张计划一张图、位置 → 颜色、样式翻译）；formatter、图例、`linestyle`、`figsize`、负对数刻度（对数轴上原格式器给空标签时不补孤立负号）、x-y 单线图 / 双 Y 轴 |
 | `kernel/test_formatters.py` | `src/plotlib/formatters.py` | 三种格式化器工厂设置的坐标轴、线条、图例属性（matplotlib 与 Plotly） |
 | `kernel/test_plotly_backend.py` | `src/plotlib/backends/plotly_backend.py` | Plotly 后端把计划画对；排版预设、外观（按 dpi 换算）、双 Y 轴、回调、滑块（档位挤时隐藏标签，中文按全角宽度估算） |
-| `kernel/test_docs_sync.py` | `docs/api/sync_api.py` | API 文档同步：reference.rst 登记齐全；新名字放进同模块分节（导出的优先）或「其他」节；版本号来自 pyproject.toml |
+| `kernel/test_docs_sync.py` | `docs/api/sync_api.py` | API 索引覆盖公开导入路径，检查缺失、重复和无效条目。新增条目优先登记到同模块的分节，版本从 `pyproject.toml` 读取 |
 | `kernel/test_backend_parity.py` | `DataPlotter` 换 `backend` 对照 | 两个后端的分组参数约定相同；同一个 `Group` 画出的图和曲线一致（五种画法）；渲染前校验回调配置，工厂为另一个后端造的回调（含合并后的）提前报「后端不一致」 |
 | `kernel/test_html_export.py` | `src/plotlib/html_export.py` | 导出页面的画框尺寸、侧边面板位置、占位符全部填写、不修改 Figure |
 | `kernel/test_scripts.py` | `scripts/` 下的 6 个实验脚本 | 每个脚本用列标题相符的小数据跑完 `main(path, show=False)`，图的数量对、不关调用方的图窗；导入不画图；Bode 全部无峰时跳过峰图并提示，多峰时柱状图与汇总图用同一个峰；交互图脚本把页面写到指定位置 |

@@ -12,6 +12,7 @@
 | `src/plotlib_gui/` | 桌面程序：库的调用方，和 `scripts/` 地位相同；后端模块与前端模块的分工见第 5、6 节 |
 | `gui_preview/` | 桌面程序开发预览，入口见第 8 节 |
 | `tests/` | 自动化测试，按被测代码分 `kernel/`（库、脚本）、`gui/`（桌面程序）、`tools/`（小工具），`conftest.py` 在根部共用；每个文件保证了什么见 `tests/README.md` |
+| `temp/` | 前后端共用的临时测试数据、复现脚本和诊断产物。用法见 [测试说明](tests/README.md#开发临时文件) |
 | `scripts/` | 实验分析脚本（阻抗谱、压电、拉伸），由 `tests/kernel/test_scripts.py` 覆盖 |
 | `tools/` | 数据预处理小工具（Qt 版；Tk 版 2026-12-01 已删） |
 | `learning/` | 用户学 PySide6、pytest 的路线和练习 |
@@ -20,7 +21,7 @@
 ## 2. 文档在哪
 
 见 [`docs/README.md`](docs/README.md)：每份文档写给谁、讲什么、什么时候更新，以及搬过家的旧位置去哪找。
-每个领域只有两份主文档：`*_plan.md`（现状：架构、决定、路线、待办）和 `*_log.md`（记录：只追加）；另有少量参考文档（如组件清单、词汇表）。
+每个领域保留一份计划（`*_plan.md`）和一组执行记录（`*_log/`）。计划写架构、决定、路线和待办，执行记录按日期追加。另有组件清单、词汇表等参考文档。
 用词按 [`docs/glossary.md`](docs/glossary.md)：样品（一次测量）、通道（样品内的列）、分组（若干样品的集合）。
 
 ## 3. 对所有人的约定
@@ -41,6 +42,10 @@
 - **`DataSet` 的平行列表是有意的设计**：可以自由改，`update_attributes()` 是统一检查点；不要提议合成元数据表。
 - **文档字符串**：numpydoc 格式，节标题英文、正文中文；公开接口写完整并配 Examples；不写开发历史（历史进计划的执行记录）。
   中文和 reStructuredText 行内标记之间要有空格或标点。改了公开接口的文档字符串，跑 Sphinx 保持零警告。
+- **API 文档与注释的分工**（2026-12-02 用户定，主题 `2026-12-02-api-docs-maintenance`）：
+  - 前端维护 `docs/api/`、发布工作流，以及源码和测试的文档字符串与注释的措辞、结构和示例；
+  - 后端负责公开接口的语义、默认值、异常和兼容性，改代码时在同一步写出文档字符串和必要注释的初稿，前端在交付后整理；
+  - 后端交付公开接口的新增、改名、删除或行为变化时，在交付帖写明对象名、参数与默认值变化、异常、兼容期限或迁移用法。
 
 ## 5. 桌面程序：后端（Session、翻译、接线、图窗）
 
@@ -49,7 +54,7 @@
 - **Session 的动作**：先算好、再提交、再通知；编号只增不重用；失败时状态不变、不通知。
 - **两种失败**：动作失败由接线层接住并弹「…失败」；面板刷新失败交给 `sys.excepthook`，弹「界面出错」，不能误报成动作失败。
 - **界面状态不进 Session**：当前选中的数据集、开着的对话框、窗口状态都存在接线层或面板里。
-- 细节和来龙去脉：`docs/gui/gui_plan.md` 第 3、5 节，`docs/gui/gui_log.md`。
+- 设计细节见 `docs/gui/gui_plan.md` 第 3、5 节，执行过程见 [桌面程序日志索引](docs/gui/gui_log/README.md)。
 
 ## 6. 桌面程序：前端（主窗口、组件、样式、文案）
 
@@ -89,8 +94,10 @@
 | `docs/kernel/kernel_plan.md` | 后端（库的改动按内核流程由用户定） | — |
 | `docs/gui/gui_plan.md` | 后端；3.5.1 样式规范前端 | 待办可直接追加 |
 | `docs/collab/threads/` 和索引 `docs/collab/threads.md` | 两边追加 | 帖子只追加，不改别人的帖子；索引两边都可更新 |
-| `docs/gui/gui_log.md`、`docs/kernel/kernel_log.md` | 各自追加自己做完的记录 | 只追加，不改别人的记录 |
+| `docs/gui/gui_log/`、`docs/kernel/kernel_log/` | 各自追加自己完成的记录 | 新建日期文件或续卷时更新该目录的 `README.md` |
 | `tests/` 和 `tests/README.md` | 各自的测试文件和对应的行 | — |
+| `docs/api/`、`.github/workflows/docs.yml` | 前端 | 后端交付接口变化时提供信息（第 4 节） |
+| 源码与测试的文档字符串、注释 | 前端（措辞、结构、示例）；后端写初稿并负责语义 | 前端整理后端文件只动注释和文档字符串；对方有未交付改动的文件先约定顺序 |
 | `CLAUDE.md`、`AGENTS.md`、`docs/README.md` | 先提议，用户定稿 | — |
 
 纯布局、样式、内部实现，所属方在现有约定内直接调整。涉及对方正在改的文件、接口、文案键或占位符时，先在 `docs/collab/threads.md`约定编辑人和先后。
@@ -114,8 +121,8 @@
 
 ## 9. 做完一步之后
 
-- **库**：更新 `docs/kernel/kernel_plan.md` 顶部状态、第 5 节进度表，执行记录追加到 `docs/kernel/kernel_log.md` 第 1 节。
-- **桌面程序**：改动和验证记进 `docs/gui/gui_log.md` 第 1 节；有进度变化时更新 `docs/gui/gui_plan.md` 顶部状态和第 6 节进度表。跨端的通知、回复和确认追加到 `docs/gui/gui_log.md` 第 3 节。
+- **执行记录**：按工作完成日期追加到对应目录的 `YYYY-MM-DD.md` 末尾。内核用 [`docs/kernel/kernel_log/`](docs/kernel/kernel_log/README.md)，桌面程序用 [`docs/gui/gui_log/`](docs/gui/gui_log/README.md)。沿用往来帖的 3000 行分卷规则，当前卷超过 3000 行后，下一条写入当天的 `YYYY-MM-DD-2.md`，后续依次续卷。每个新卷在该目录的 `README.md` 登记。既有记录在各自的同名历史归档中。
+- **计划**：内核更新 `docs/kernel/kernel_plan.md` 顶部状态和第 5 节进度表；桌面程序有进度变化时更新 `docs/gui/gui_plan.md` 顶部状态和第 6 节进度表。跨端往来按第 7 节发帖。
 - **测试**：覆盖的行为有变化时同步 `tests/README.md`。
 - **阶段结束**：计划里做完的部分归档进记录，保留原文；现状页只留当前规则和指向记录的链接。
 - **新建文档前先问**：它属于哪个领域，是现状还是记录；能并进已有文档的就不新建。确实要新建，先在 `docs/collab/threads.md` 提议，并登记进文档地图。

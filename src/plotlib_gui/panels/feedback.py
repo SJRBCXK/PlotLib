@@ -1,4 +1,7 @@
-"""Workbench status messages and error details."""
+"""显示工作台的状态消息、忙碌提示与错误详情。
+
+状态栏显示摘要并保留同一次错误的完整详情。详情窗口支持查看和复制原始文本。
+"""
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
@@ -18,7 +21,7 @@ from plotlib_gui.theme.qt_theme import ElidedLabel, make_dialog_footer, make_lab
 # Status bar
 
 class StatusStrip(QStatusBar):
-    """Show messages, a busy indicator and dataset information."""
+    """显示当前操作的结果、忙碌状态和数据集摘要。"""
 
     error_details_requested = Signal(str)
 
@@ -54,6 +57,17 @@ class StatusStrip(QStatusBar):
         self.set_summary(ui_text("status.no_dataset"))
 
     def show_message(self, text: str, level: str = "info", details: str = ""):
+        """显示摘要，并保存当前错误可供重复打开的详情。
+
+        Parameters
+        ----------
+        text : str
+            显示在状态栏中的操作摘要。
+        level : {'info', 'success', 'error'}, default: 'info'
+            决定摘要的文案和视觉状态。错误级别可打开详情。
+        details : str, optional
+            错误详情正文。省略时使用摘要作为详情。
+        """
         key = {"info": None, "success": "status.success", "error": "status.error"}[level]
         if self._message.property("level") != level:
             self._message.setProperty("level", level)
@@ -70,9 +84,11 @@ class StatusStrip(QStatusBar):
             self.error_details_requested.emit(self._error_text)
 
     def set_busy(self, busy: bool):
+        """切换执行操作期间的忙碌提示。"""
         self._busy.setVisible(busy)
 
     def set_summary(self, text: str):
+        """更新右侧摘要，并将完整文字保留在悬停提示中。"""
         self._summary.setText(text)
         self._summary.setToolTip(plain_tooltip(text))
 
@@ -80,6 +96,7 @@ class StatusStrip(QStatusBar):
 # Error details
 
 class ErrorDialog(QDialog):
+    """按纯文本显示可供复制的错误详情。"""
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.setWindowTitle(ui_text("error.title"))
@@ -115,6 +132,7 @@ class ErrorDialog(QDialog):
         layout.addWidget(footer)
 
     def set_text(self, text: str):
+        """替换详情文字，并根据内容更新复制按钮状态。"""
         self._full_text = text
         self._text.setPlainText(text)
         self._copy.setText(ui_text("error.copy"))

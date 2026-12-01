@@ -1,4 +1,7 @@
-"""Curve plot settings, layer editing and colorbar controls."""
+"""编辑曲线绘图设置、图层及散点颜色条。
+
+折线与散点共用表单，通过入口指定新增图层的默认画法。图层顺序、轴归属与映射设置随表单提交。
+"""
 
 from collections.abc import Sequence
 from inspect import signature
@@ -51,6 +54,7 @@ _DEFAULT_Y = int(_PLOTTER_PARAMETERS["channel_y"].default)
 
 
 def default_layer(kind: str) -> LayerValues:
+    """创建一个使用全局通道且尚未设置映射的默认图层。"""
     layer = Layer(kind=cast(CurveKind, kind))
     return {
         "x": layer.x, "y": layer.y, "kind": layer.kind, "side": layer.side,
@@ -221,6 +225,7 @@ class _LayerEditor(QWidget):
 
 
 class LayerList(QWidget):
+    """编辑一组有序图层及各图层的通道与映射。"""
     changed = Signal(list)
 
     def __init__(self, default_kind: str = "line"):
@@ -267,13 +272,15 @@ class LayerList(QWidget):
         self.set_values([default_layer(default_kind)])
 
     def set_default_kind(self, kind: str) -> None:
-        """Choose the kind used by the Add Layer button."""
+        """设定「添加图层」生成新图层时使用的画法。"""
         self._default_kind = kind
 
     def values(self) -> list[LayerValues]:
+        """按界面顺序返回所有图层的设置。"""
         return [editor.values() for editor in self._editors]
 
     def set_values(self, values: Sequence[LayerValues]):
+        """静默替换图层列表并刷新选中图层。"""
         with QSignalBlocker(self._rows):
             self._rows.clear()
             for editor in self._editors:
@@ -286,14 +293,17 @@ class LayerList(QWidget):
         self._select_layer(self._rows.currentRow())
 
     def set_channels(self, channels: Sequence[ChannelItem]):
+        """更新已有图层的可选通道。"""
         self._channels = list(channels)
         for editor in self._editors:
             editor.set_channels(self._channels)
 
     def input_complete(self) -> bool:
+        """检查每个图层的编辑值是否完整。"""
         return all(editor.input_complete() for editor in self._editors)
 
     def channels_available(self) -> bool:
+        """检查所有图层所选通道是否仍可用。"""
         return all(editor.channels_available() for editor in self._editors)
 
     def _append_editor(self, value: LayerValues):
@@ -426,6 +436,7 @@ class _ColorbarFields(QWidget):
 # Curve plot settings
 
 class CurvePlotForm(QDialog):
+    """收集折线或散点的绘图设置并提交表单字典。"""
     changed = Signal(dict)
     dataset_changed = Signal(object)  # dataset ID or None
     plot_requested = Signal(dict)
@@ -549,23 +560,27 @@ class CurvePlotForm(QDialog):
         self._refresh_controls()
 
     def set_default_kind(self, kind: str) -> None:
-        """Change the default for layers added to the open draft."""
+        """切换后续新增图层的默认画法，保留当前草稿中的已有图层。"""
         self.layers.set_default_kind(kind)
 
     def set_datasets(self, datasets: Sequence[DatasetOption]):
+        """更新可供选择的数据集，并保留当前草稿的选择。"""
         self._datasets = list(datasets)
         self._select_dataset(self._dataset.currentData())
         self._refresh_controls()
 
     def set_channels(self, channels: Sequence[ChannelItem]):
+        """为当前数据集的所有图层和颜色条提供通道选项。"""
         self.layers.set_channels(channels)
         self._refresh_controls()
 
     def set_groups(self, groups: Sequence[GroupItem]):
+        """提供当前数据集的分组，以校验分组绘图模式。"""
         self._group_count = len(groups)
         self._refresh_controls()
 
     def values(self) -> CurveFormValues:
+        """返回整份曲线设置，包括图层、分图、颜色条与外观。"""
         mode = self._legend_mode.currentData()
         by = self._by.currentData()
         # This form constructs the style button with all three axes.
@@ -581,6 +596,7 @@ class CurvePlotForm(QDialog):
         }
 
     def set_values(self, values: CurveFormValues):
+        """批量回填曲线设置，待子控件就绪后刷新提交状态。"""
         with blocked_signals(self._by, self._merge_groups, self._legend_mode, self._legend_title,
                              self._backend, self._accumulate):
             self._select_dataset(values["dataset"])

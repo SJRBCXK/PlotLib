@@ -1,6 +1,7 @@
-/* Corporate Clean palette with Minimalist Flat geometry.
-   Names: workspace, sectionRule, settingsPanel, plotPanel, statusStrip.
-   Register this folder via QDir.setSearchPaths("plotlibtheme", [folder]). */
+/* 工作台与对话框的共享 Qt 样式。
+   部件名用于匹配目录、绘图区和状态栏，role、variant 与 density 用于匹配控件语义和密度。
+   选中、禁用和焦点状态分别由 Qt 状态选择器控制。
+   XPM 资源通过 qt_theme.apply_theme 注册的 plotlibtheme 搜索路径加载。 */
 
 QWidget {
     color: #0f172a;

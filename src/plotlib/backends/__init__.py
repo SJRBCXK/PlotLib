@@ -1,5 +1,6 @@
-"""
-根据 `~plotlib.plot_spec.FigureSpec` 渲染图形并返回 `~plotlib.plot_spec.DrawnFigure`。
+"""按名称取得实现绘图协议的渲染后端。
+
+后端根据所选名称延迟导入，调用方依赖计划和结果协议即可选择静态或交互渲染。
 
 `~plotlib.backends.matplotlib_backend.MatplotlibBackend` 渲染静态图，
 `~plotlib.backends.plotly_backend.PlotlyBackend` 渲染交互图并提供分页和滑块。

@@ -1,5 +1,7 @@
-"""
-测试对象：src/plotlib/dataloader.py 的 Dataloader.load_data()
+"""验证不同表格格式的读取、校验和加载失败处理。
+
+将同一批合成样品写成多种输入格式，检查解析后的数值与样品、通道元数据。
+
 重点：tools/ 输出格式的文件，读进来后 names / units / sample_idx / data 是否正确。
 
 本文件用到的新写法（Step 4）：
@@ -53,6 +55,7 @@ def test_eis_dataset_values(eis_dataset):
 @pytest.mark.parametrize("columns_per_sample", [6, 8, 10],
                          ids=['piezo', 'eis_nyquist', 'eis_bode'])
 def test_various_sample_widths(make_dataset, columns_per_sample):
+    """按每个样品的源文件列数拆分，首列样品名不计作数值通道。"""
     n_units = columns_per_sample - 1
     units = [f"U{i}" for i in range(n_units)]
     row = list(range(n_units))
@@ -76,6 +79,7 @@ ALL_FORMATS = ['csv', 'xlsx', 'txt']
 
 @pytest.mark.parametrize("fmt", ALL_FORMATS)
 def test_all_formats_load_identically(make_dataset, fmt):
+    """各支持格式解析出的样品名、单位和数值一致。"""
     rows = [[1, 10.0, -1.0], [10, 20.0, -2.0]]
     ds = make_dataset(EIS_UNITS, {'S0': rows, 'S1': rows}, fmt=fmt)
 
@@ -106,8 +110,9 @@ def test_empty_sample_name_raises(tmp_path):
 
 def test_empty_tables(tmp_path):
     """
-    空表（审阅 II 的 K9）：0 列（空的 CSV、TXT、Excel）和 0 行但有列，都报明确的中文 ValueError，不再崩出 pandas / NumPy 的原始错误；
-    只有表头的文件合法，得到 0 行数据，样品名和单位照读。
+    空文件或没有表头的空表给出明确的中文 ValueError。
+
+    同时验证只含完整表头的文件可加载为零行，并保留样品名和单位。
     """
     import openpyxl
     import pandas as pd
@@ -241,6 +246,7 @@ def test_sample_count_exact_for_any_width(make_dataset):
 # monkeypatch.setattr 在本测试内把它换成直接返回路径的函数，测试结束自动还原。
 # ──────────────────────────────────────────────
 def test_load_without_path_uses_file_dialog(tmp_path, monkeypatch):
+    """省略路径时采用文件选择器返回的文件参与加载。"""
     from plotlib.dataloader import Dataloader
 
     path = write_samples_file(tmp_path / 'picked.csv', EIS_UNITS, {'S0': [[1, 2, 3]]})

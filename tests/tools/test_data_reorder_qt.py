@@ -1,4 +1,7 @@
-"""Qt reorder interactions; runnable headlessly without experimental data."""
+"""离屏验证 Qt 重排工具的拖动和改序。
+
+使用合成条目检查插入位置、勾选状态和编辑后的顺序。
+"""
 import os
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
@@ -29,6 +32,7 @@ def widget():
 
 
 def test_insert_and_preserve_checks(widget):
+    """插入移动条目时，其余条目的勾选状态与身份保持一致。"""
     widget.move_item(0, 3)
     assert widget.get_all_indices() == [1, 2, 3, 0, 4]
     assert widget.get_checked_indices() == [2, 3, 0, 4]
@@ -41,6 +45,7 @@ def test_insert_and_preserve_checks(widget):
 
 
 def test_snap_at_midpoint(widget):
+    """拖过目标行中点时，插入位置在该行前后切换。"""
     widget._pressed_item = widget.item(0)
     center = widget.visualItemRect(widget.item(1)).center()
     widget._snap_to_position(center - QPoint(0, 1))
@@ -54,6 +59,7 @@ def test_snap_at_midpoint(widget):
 
 
 def test_edit_number(widget):
+    """编辑顺序号会按新位置重新排列条目。"""
     pos = widget.visualItemRect(widget.item(0)).topLeft() + QPoint(20, 18)
     QTest.mouseDClick(widget.viewport(), Qt.MouseButton.LeftButton, pos=pos)
     QApplication.processEvents()
@@ -69,6 +75,7 @@ def test_edit_number(widget):
 
 
 def test_mouse_drag(widget):
+    """用鼠标事件拖动条目，验证最终提交的顺序。"""
     start = widget.visualItemRect(widget.item(0)).center()
     end = widget.visualItemRect(widget.item(3)).center() + QPoint(0, 2)
     QTest.mousePress(widget.viewport(), Qt.MouseButton.LeftButton, pos=start)

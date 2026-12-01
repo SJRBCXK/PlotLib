@@ -1,5 +1,6 @@
-"""
-验证散点第三通道映射（ScatterMap）和颜色条（ColorbarStyle）在两个后端的画法、回调和结果。
+"""验证散点的颜色与点径映射在两个后端中的含义。
+
+对照实际映射值、图形对象及颜色条，区分坐标数据和用于着色、缩放的额外通道。
 
 计划层（范围、直径、去掉 NaN 点、入口校验）由 test_plot_plan.py 验证，这里核对后端照着计划画：
 - 颜色：matplotlib 各样品共用一个 norm，Plotly 各 trace 指向共享的 coloraxis；描边跟随填充的逐点颜色；
@@ -142,8 +143,8 @@ def test_scatter_map_backends():
         warnings.simplefilter('error')
         np.testing.assert_allclose(mpl_faces(points), viridis([0, 0.5, 1]))
 
-    # 悬停的标签放在 trace 的 meta 里，模板只写 %{meta[0]}（审阅 II 的 K10）：单位里的模板标记不会被 Plotly 当成模板替换掉
-    # 颜色条标题写 '' 时，悬停仍用颜色通道的列标题标明数值（复审：曾显示无标签的「: 数值」）
+    # 通过 meta 引用标签，以保留单位里的 Plotly 模板标记原文。
+    # 颜色条标题为空时，悬停仍用颜色通道的列标题标明数值含义。
     trace = plotter('plotly').plot(BOTH, colorbar=ColorbarStyle(title='')).figures['main'].fig.data[0]
     assert '<br>%{meta[0]}: %{customdata' in trace.hovertemplate and list(trace.meta) == ['T(K)']
     marked = map_data()

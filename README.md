@@ -407,19 +407,19 @@ plt.show()
 | `tools/` | 使用 Qt 的数据预处理工具 |
 | `learning/` | GUI 和测试相关的学习示例 |
 | `docs/` | 开发文档：计划、记录、组件清单、词汇表、第三方复核和 API 文档源文件。 [文档地图](docs/README.md) |
-| `CLAUDE.md` | 协作说明：参与开发的人和 Agent 先读（起草中） |
+| `CLAUDE.md` | 项目分工、测试与文档维护约定 |
 | `tests/` | 自动化测试。 [测试说明](tests/README.md) |
 
 ## API 文档
 
-在线文档从源码中的 NumPy 风格文档字符串生成。在仓库根目录可以构建本地版本。
+在线文档包含快速开始、数据与绘图指南、API 参考、桌面程序和内部结构。参考页从源码的 numpydoc 文档字符串生成。 [在线文档](https://sjrbcxk.github.io/PlotLib/)
 
 ```bash
 python -m pip install -e ".[docs,interactive]"
-sphinx-build -b html docs/api docs/api/_build/html
+sphinx-build -W --keep-going -b html docs/api docs/api/_build/html
 ```
 
-构建后打开 `docs/api/_build/html/index.html`。API 参考列出公开对象，内部结构页按模块介绍实现。构建会读取 `pyproject.toml` 中的版本号，并将 `plotlib.__all__` 中尚未登记的公开对象写入 `docs/api/reference.rst`。删除公开对象时，应同步移除对应条目。
+在仓库根目录运行上述命令，再打开 `docs/api/_build/html/index.html`。索引更新、示例验证和发布步骤见 [API 文档维护说明](docs/api/README.md)。
 
 ## 许可证
 

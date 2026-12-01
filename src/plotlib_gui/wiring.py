@@ -1,19 +1,9 @@
-"""接线：把面板接到 Session 上。整个程序里只有这个模块同时认识 Qt 和 Session。
+"""连接 Qt 面板、会话动作和绘图窗口。
 
-两个方向：
+面板操作经接线转成会话动作，状态变化再转换为面板可读的显示数据。
 
-- **改**：面板发信号 → 这里调用 Session 的动作（绘图表单先经 ``forms.py`` 转成设置）；
-- **读**：Session 发通知 → 桥转成 Qt 信号 → 这里按话题和编号，用 ``views.py`` 现算普通数据交给面板；
-- **图窗**：画完和从目录打开时，从批次里取图交给 ``figure_windows.py``；窗口状态变了只更新结果目录里的窗口状态。
-
-两种失败分开处理（GUI 计划决定 3）：
-
-- **动作失败**：Session 在提交前报错，状态不变、不通知。这里接住异常，状态栏记一条、弹出错误详情；
-- **刷新失败**：通知已经发出、状态已经改好，是某个面板的刷新出了错。它发生在桥发出的 Qt 信号的槽里，
-  Qt 把它和其他槽隔开、交给 ``sys.excepthook``，不会冒到动作那里被误报成「绘图失败」。
-  ``install_error_hook`` 让这类错误也弹窗。
-
-窗口开没开、哪个激活、当前选中哪个数据集、打开着哪些对话框，都是界面状态，存在这里或面板里，不进 Session。
+动作失败需报告业务操作的结果。面板在刷新时出错，仍可从错误详情查看原因。
+窗体忙碌、当前选择和临时对话框由界面管理。
 """
 
 import sys
@@ -167,7 +157,10 @@ class Wiring(QObject):
         self._window.result_tree.set_results(result_items(self._session, figures.states(), figures.active()))
 
     def _refresh_window_states(self) -> None:
-        """只有窗口变了：不重建目录，保留选中和折叠（审阅 II 的 M6）。批次和标题的变化仍由 ``_refresh_results`` 整树刷新。"""
+        """仅更新图窗状态，保留目录的选中项和折叠状态。
+
+        批次和标题发生变化时，由 ``_refresh_results`` 刷新整棵结果树。
+        """
         self._window.result_tree.set_window_states(self._figures.states(), self._figures.active())
 
     def _show_dataset(self, dataset_id: int | None) -> None:
@@ -258,9 +251,8 @@ class Wiring(QObject):
     def _open_group_editor(self, dataset_id: int, name: str | None = None) -> None:
         """新建（``name`` 为 None）或编辑一个分组。
 
-        编辑器创建时就记住了数据集编号，确认时随信号带回来；这里不去读目录的当前选择，
-        所以编辑器开着时在目录里切到别的数据集，修改仍然落在原来的数据集上。
-        编辑器不挡主窗口（非模态），开着时也能在目录里浏览别的数据集（第三方复核 2026-11-30 第 2 条）。
+        非模态编辑器允许用户继续浏览目录。确认信号携带打开编辑器时绑定的
+        数据集编号，因此切换目录选中项时，提交仍指向原数据集。
         """
         entry = self._session.entry(dataset_id)
         editor = GroupEditorDialog(self._window)
@@ -302,12 +294,11 @@ class Wiring(QObject):
     # ------------------------------------------------------------------
 
     def _open_plot_form(self, kind: str) -> None:
-        """打开绘图设置窗口。同种表单已经开着就把它提到前面（草稿留在窗口里，GUI 计划决定 1 甲）。
+        """打开绘图设置窗口，或激活同类表单以保留当前草稿。
 
-        新开的表单回填「上次成功提交的设置」；曲线图只在上次的图层里有菜单选的这种图（折线 / 散点）时才回填，
-        否则给一张新表单，只预先选好目录里的当前数据集。
-        复用开着的曲线表单时，把这次菜单选的画法交给它，之后「添加图层」按这种画法，已有图层和草稿不动
-        （第三方复核 2026-11-30 第 3 条）。
+        新表单回填上次成功提交的设置。对于曲线表单，历史设置中的图层须包含
+        菜单选定的画法（折线或散点），否则使用默认设置并预选目录中的当前数据集。
+        复用曲线表单时，菜单只决定之后添加的图层采用哪种画法。
         """
         form_type = BarPlotForm if kind == 'bar' else CurvePlotForm
         form = self._plot_forms.get(form_type)
@@ -373,9 +364,9 @@ class Wiring(QObject):
     def _plot(self, build_request: Callable[[], PlotRequest]) -> None:
         """转成设置并绘图。转换（``forms.py``）和绘图（库）报的错都算绘图失败。
 
-        绘图是同步的，会占住主线程（GUI 计划决定 3）。所以先显示忙碌提示和等待光标，让事件循环处理一次布局和重绘，
-        提示真正画出来以后再画图（审阅 II 的 M6）。这一次不处理鼠标、键盘，用户这时的点击留到画完再交付；
-        但定时器、投递的事件仍可能在这里执行，所以用 ``_plotting`` 防重入：正在绘图时又进来的请求直接忽略。
+        绘图会占用主线程，因此先处理一次布局和重绘，让忙碌提示和等待光标可见。
+        此时延后处理鼠标和键盘输入，定时器和已投递事件仍可执行。``_plotting``
+        用于忽略忙碌期间再次进入的绘图请求。
         """
         if self._plotting:
             return
@@ -434,11 +425,11 @@ class Wiring(QObject):
 def install_error_hook(window: MainWindow) -> None:
     """让没人接住的异常（主要是面板刷新出错）也弹窗。只在程序入口调用一次。
 
-    原来的钩子照常调用（打印到终端）；之后状态栏记一条「界面出错」，弹出错误详情。
-    这类错误发生时 Session 的动作通常已经成功提交，所以提示用户核对，而不是说操作失败。
+    先调用原钩子保留终端记录，再更新状态栏并弹出错误详情。会话操作可能已经
+    提交，因此提示用户核对结果。
 
-    钩子自己出问题时只留终端里的记录（审阅 II 的 G8）：主窗口已经销毁、或者弹窗过程中又进来一个异常（防重入，
-    否则会无限递归），就不再提示；写状态栏、弹窗本身出错时，把这个错误也打印出来，不再抛出。
+    主窗口已经销毁或钩子重入时，仅保留终端记录。状态栏或弹窗本身的异常也
+    写到终端，以免错误提示再次触发钩子。
     """
     previous = sys.excepthook
     reporting = False
@@ -460,7 +451,7 @@ def install_error_hook(window: MainWindow) -> None:
 
 
 def _report_error(window: MainWindow, message: str, trace: str) -> None:
-    """状态栏记一条错误，再弹出错误详情。两处是同一段全文（摘要 + 调用栈），之后点「查看详情」看到的和自动弹窗一样（审阅 II 的 G5）。"""
+    """在状态栏和错误弹窗中共用错误摘要和调用栈，供稍后查看同一份详情。"""
     full_text = f"{message}\n\n{trace}"
     window.status_strip.show_message(message, 'error', full_text)
     dialog = ErrorDialog(window)

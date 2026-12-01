@@ -1,4 +1,7 @@
-"""Plot appearance, axis fields and the shared style dialog."""
+"""编辑图形外观与坐标轴样式。
+
+曲线图与柱状图共用表单。按钮保存样式草稿，提交时按后端提供相应字段。
+"""
 
 from collections.abc import Iterable
 from copy import deepcopy
@@ -52,6 +55,7 @@ def _text(placeholder: str | None = None) -> QLineEdit:
 
 
 class AppearanceForm(QWidget):
+    """编辑图形尺寸、字体、图例、边框和刻度外观。"""
     changed = Signal(dict)
 
     def __init__(self, *, include_lines: bool = True):
@@ -130,12 +134,14 @@ class AppearanceForm(QWidget):
         self._sections.setCurrentRow(0)
 
     def set_backend(self, backend: str):
+        """更新当前后端决定的控件可用状态。"""
         restricted = [self._fields["legend"]["draggable"], *(self._fields["ticks"][key] for key in MATPLOTLIB_TICK_FIELDS)]
         for field in restricted:
             field.setEnabled(backend != "plotly")
             field.setToolTip(ui_text("appearance.mpl_only") if backend == "plotly" else "")
 
     def values(self) -> AppearanceValues:
+        """返回外观设置，未设字段交给适配层取默认。"""
         values = {
             section: {key: self._field_value(field) for key, field in fields.items()}
             for section, fields in self._fields.items()
@@ -147,6 +153,7 @@ class AppearanceForm(QWidget):
         return cast(AppearanceValues, {**overall, "figsize": size, **values})
 
     def set_values(self, values: AppearanceValues):
+        """静默回填外观配置并刷新依赖控件。"""
         width, height = values.get("figsize") or (None, None)
         sections = {
             "overall": {**values, "fig_width": width, "fig_height": height},
@@ -161,6 +168,7 @@ class AppearanceForm(QWidget):
                     self._set_field_value(field, sections[section].get(key))
 
     def input_complete(self) -> bool:
+        """检查已填写的外观数值是否都已编辑完整。"""
         if bool(self._fig_width.text()) != bool(self._fig_height.text()):
             return False
         return all(
@@ -227,6 +235,7 @@ _MATPLOTLIB_SCALES = (("axis.scale_symlog", "symlog"), ("common.scale_logit", "l
 
 
 class AxisForm(QWidget):
+    """编辑一根坐标轴的范围、尺度、颜色和刻度格式。"""
     changed = Signal(dict)
 
     def __init__(self, direction: str = "y"):
@@ -275,12 +284,14 @@ class AxisForm(QWidget):
         self.set_backend("matplotlib")
 
     def set_backend(self, backend: str):
+        """根据绘图后端更新可用的轴设置。"""
         self._backend = backend
         self._set_scale(self._scale.currentData())
         self._scaler.setEnabled(backend != "plotly")
         self._plotly_hint.setVisible(backend == "plotly")
 
     def values(self) -> AxisValues:
+        """返回单轴设置，范围的空端点仍交给后端处理。"""
         lower, upper = self._lower.number(), self._upper.number()
         return {
             "scale": self._scale.currentData(),
@@ -291,6 +302,7 @@ class AxisForm(QWidget):
         }
 
     def set_values(self, values: AxisValues):
+        """从轴样式字典静默回填控件。"""
         with blocked_signals(self._lower, self._upper, self._format, self._scaler, self._color):
             self._set_scale(values.get("scale"))
             lower, upper = values.get("limits") or (None, None)
@@ -301,6 +313,7 @@ class AxisForm(QWidget):
             self._color.set_value(deepcopy(values.get("color")))
 
     def input_complete(self) -> bool:
+        """检查当前可用的轴数值项是否完整。"""
         return (
             self._lower.input_complete() and self._upper.input_complete()
             and (self._backend == "plotly" or self._scaler.input_complete())
@@ -334,6 +347,7 @@ def _style_values(appearance: AppearanceValues, axes: dict[_AxisKey, AxisValues]
 
 
 class PlotStyleDialog(QDialog):
+    """按图形类型提供共享外观与坐标轴设置对话框。"""
     def __init__(
         self, parent: QWidget, *, axis_keys: tuple[_AxisKey, ...], backend: str, has_right_axis: bool,
     ):
@@ -386,10 +400,12 @@ class PlotStyleDialog(QDialog):
         self._refresh_controls()
 
     def values(self) -> PlotStyleValues | CurvePlotStyleValues:
+        """返回外观和当前图形使用的轴配置。"""
         return _style_values(self.appearance.values(), {key: axis.values() for key, axis in self.axes.items()})
 
     def set_values(self, values: PlotStyleValues):
         # A curve adds X and right Y to the common style payload.
+        """按照当前表单包含的轴键回填外观和轴设置。"""
         axis_values = cast(CurvePlotStyleValues, values)
         self.appearance.set_values(values.get("plot_appearance") or {})
         for key, axis in self.axes.items():
@@ -397,6 +413,7 @@ class PlotStyleDialog(QDialog):
         self._refresh_controls()
 
     def accept(self):
+        """仅当外观与可用轴设置编辑完整时接受。"""
         if self._apply.isEnabled():
             super().accept()
 
@@ -419,6 +436,7 @@ class PlotStyleDialog(QDialog):
 
 
 class PlotStyleButton(QPushButton):
+    """保存绘图设置中的样式草稿，并按需打开编辑窗口。"""
     changed = Signal(dict)
 
     def __init__(self, axis_keys: tuple[_AxisKey, ...]):
@@ -433,19 +451,23 @@ class PlotStyleButton(QPushButton):
         self.clicked.connect(self.open_editor)
 
     def set_context(self, backend: str, *, has_right_axis: bool = False):
+        """记录图形后端和右轴可用性，供下次编辑与提交使用。"""
         self._backend = backend
         self._has_right_axis = has_right_axis
 
     def set_values(self, values: PlotStyleValues):
+        """复制当前外观与轴设置作为按钮持有的草稿。"""
         axis_values = cast(CurvePlotStyleValues, values)
         self._appearance = deepcopy(values.get("plot_appearance") or {})
         self._axes = {key: deepcopy(axis_values.get(key) or {}) for key in self._axis_keys}
 
     def input_complete(self) -> bool:
+        """检查填写的图形尺寸是否包含完整的宽和高。"""
         figsize = self._appearance.get("figsize")
         return figsize is None or (len(figsize) == 2 and all(value is not None for value in figsize))
 
     def values(self) -> PlotStyleValues | CurvePlotStyleValues:
+        """返回可提交的样式副本，并按当前后端过滤不支持的设置。"""
         appearance = deepcopy(self._appearance)
         axes = deepcopy(self._axes)
         if self._axis_keys == ("y_axis",):
@@ -461,6 +483,7 @@ class PlotStyleButton(QPushButton):
         return _style_values(appearance, axes)
 
     def open_editor(self):
+        """以当前草稿打开样式对话框，接受时保存编辑结果。"""
         dialog = PlotStyleDialog(
             self, axis_keys=self._axis_keys, backend=self._backend, has_right_axis=self._has_right_axis,
         )

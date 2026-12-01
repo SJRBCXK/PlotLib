@@ -1,5 +1,7 @@
-"""
-测试对象：src/plotlib/group.py 的 Group.apply()、Group.reduce()
+"""验证分组回调与统计汇总。
+
+用可手算的分组数据对照计算值，同时检查输出样品、通道和缺失数据语义。
+
 apply 的数据来自 conftest.py 的 eis_dataset：S1 = S0 × 2，S2 = S0 × 3，频率相同。
 所以每个测试的「正确答案」都能心算出来——这就是手工设计测试数据的意义。
 """
@@ -86,7 +88,7 @@ def test_custom_naming_with_extra_result_column(eis_dataset):
     assert result.names == ['a', 'b', 'c']
     assert result.units == ['u1', 'u2', 'u3']
 
-    # 不给 naming：默认命名没有第 3 列的单位可取，报错并提示提供 naming（审阅 II 的 K11：曾是 IndexError）
+    # 计算多出一列时，默认命名无法推导其单位，异常应提示提供 naming。
     with pytest.raises(ValueError, match=r"'A'.*3 列.*2 列.*naming"):
         Group(eis_dataset, {'A': {'num': [0, 1]}}).apply(diff_and_flag, select=ZS)
 
@@ -115,6 +117,7 @@ def test_sample_index_out_of_range_raises(eis_dataset):
     (lambda *s: np.float64(s[1].data.sum()),        (1, 1)),   # 标量 → 1×1
 ], ids=['1d', 'scalar'])
 def test_callback_result_is_reshaped_to_2d(eis_dataset, callback, shape):
+    """将回调返回的标量及各维数组整理为测试指定的二维形状。"""
     result = Group(eis_dataset, {'d': {'num': [0, 1]}}).apply(callback, select=ZS)
     assert result.data.shape == shape
 

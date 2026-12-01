@@ -1,4 +1,7 @@
-"""前端组件的离屏回归测试。"""
+"""验证桌面程序前端组件的离屏交互和回填。
+
+用合成条目检查控件尺寸、按钮可用性、数据身份和信号。真实接线的状态传播由接线测试覆盖。
+"""
 
 import os
 import sys
@@ -37,6 +40,7 @@ from plotlib_gui.view_types import ChannelItem, DatasetItem, ExportScope, Figure
     ("linux", None, [], False),
 ])
 def test_qt_application_args_respect_platform_overrides(monkeypatch, system, platform, extra_args, use_freetype):
+    """平台由参数或环境变量显式指定时，启动器沿用该设置。"""
     monkeypatch.setattr(sys, "platform", system)
     if platform is None:
         monkeypatch.delenv("QT_QPA_PLATFORM", raising=False)
@@ -60,6 +64,7 @@ def app():
 
 @pytest.mark.parametrize("form_type", [CurvePlotForm, BarPlotForm])
 def test_plot_buttons_require_available_dataset_and_plot_content(app, form_type):
+    """绘图按钮只在数据集可用且提交内容完整时启用。"""
     form = form_type()
     form.set_datasets([{"id": 1, "name": "first"}])
     form.set_channels([{"id": 0, "unit": ""}, {"id": 1, "unit": ""}])
@@ -98,6 +103,7 @@ def test_plot_buttons_require_available_dataset_and_plot_content(app, form_type)
 
 
 def test_curve_form_changes_only_the_kind_of_future_layers(app):
+    """切换曲线入口只影响新增图层的画法。"""
     form = CurvePlotForm(default_kind="line")
     form.set_datasets([{"id": 1, "name": "first"}])
     form.set_values({**form.values(), "dataset": 1, "by": "sample", "legend_title": "Draft"})
@@ -124,6 +130,7 @@ def test_curve_form_changes_only_the_kind_of_future_layers(app):
 
 
 def test_curve_form_preserves_plotly_accumulate_draft(app):
+    """旧草稿默认关闭累积，切换后端后保留已选的 Plotly 累积选项。"""
     form = CurvePlotForm()
     form.set_datasets([{"id": 1, "name": "data.csv"}])
     form.set_channels([{"id": 0, "unit": ""}, {"id": 1, "unit": ""}])
@@ -158,6 +165,7 @@ def test_curve_form_preserves_plotly_accumulate_draft(app):
 
 
 def test_curve_form_default_size_shows_all_controls(app, monkeypatch):
+    """默认表单大小能容纳主要绘图选项和底部按钮。"""
     original_font = app.font()
     configure_fonts(app)
     theme_font = app.font()
@@ -192,6 +200,7 @@ def test_curve_form_default_size_shows_all_controls(app, monkeypatch):
 
 
 def test_plot_form_refill_quiets_child_controls(app):
+    """静默回填也阻止子控件发出选择、文字和开关变化信号。"""
     curve = CurvePlotForm()
     bar = BarPlotForm()
     appearance = AppearanceForm()
@@ -222,6 +231,7 @@ def test_plot_form_refill_quiets_child_controls(app):
 
 
 def test_plot_forms_keep_missing_channels_and_block_submission(app):
+    """缺失通道的原编号保留在草稿里，同时阻止提交。"""
     first: list[ChannelItem] = [{"id": channel, "unit": ""} for channel in (0, 1, 3, 4)]
     second: list[ChannelItem] = [{"id": channel, "unit": ""} for channel in (0, 2)]
     curve = CurvePlotForm()
@@ -259,6 +269,7 @@ def test_plot_forms_keep_missing_channels_and_block_submission(app):
 
 
 def test_catalog_shows_dataset_source_only_in_tooltip(app):
+    """同名数据集的来源只显示在悬停提示里。"""
     catalog_page = DataSetList()
     name = "data.csv"
     source = "G:/Data/A & B/data.csv"
@@ -284,6 +295,7 @@ def test_catalog_shows_dataset_source_only_in_tooltip(app):
 
 
 def test_dataset_catalog_actions_keep_their_target(app, monkeypatch):
+    """目录动作沿用操作触发时的目标编号。"""
     window = MainWindow()
     panel = window.dataset_list
     first: DatasetItem = {"id": 4, "name": "data.csv", "parent": None, "source": "G:/Data/A & B/data.csv"}
@@ -368,6 +380,7 @@ def test_dataset_catalog_actions_keep_their_target(app, monkeypatch):
 
 
 def test_result_tree_distinguishes_export_scope_and_window_state(app, monkeypatch):
+    """图形操作能区分单图与整批，以及窗口的三种显示状态。"""
     panel = ResultTree()
     panel.set_results([{
         "id": 1, "dataset": 1, "title": "Plotly",
@@ -418,6 +431,7 @@ def test_result_tree_distinguishes_export_scope_and_window_state(app, monkeypatc
 
 
 def test_result_window_states_update_rows_without_resetting_tree(app):
+    """窗口状态局部刷新保留原行对象、选择和折叠状态。"""
     panel = ResultTree()
     results: list[ResultItem] = [
         {"id": 1, "title": "Plotly", "dataset": 1, "figures": [
@@ -456,6 +470,7 @@ def test_result_window_states_update_rows_without_resetting_tree(app):
 
 
 def test_figure_title_drag_reaches_both_edges_of_wide_window(app):
+    """视口较窄时仍能拖动较宽的图窗查看两侧。"""
     workbench = MainWindow()
     workbench.show()
     area = workbench.mdi_area
@@ -488,6 +503,7 @@ def test_figure_title_drag_reaches_both_edges_of_wide_window(app):
 
 
 def test_minimized_windows_fit_and_hidden_windows_can_close(app):
+    """最小化窗口留在绘图区内，关闭全部也能清理隐藏窗口。"""
     window = MainWindow()
     window.resize(window.minimumSize())
     window.show()
@@ -515,6 +531,7 @@ def test_minimized_windows_fit_and_hidden_windows_can_close(app):
 
 
 def test_wide_workspace_gives_tiled_figures_most_of_the_extra_width(app):
+    """宽屏增加的空间主要分给平铺图窗，目录保持可用宽度。"""
     window = MainWindow()
     window.resize(1240, 820)
     window.show()
@@ -546,6 +563,7 @@ def test_wide_workspace_gives_tiled_figures_most_of_the_extra_width(app):
 
 
 def test_workspace_shortcuts_fit_and_share_menu_state(app):
+    """快捷栏在最小窗口高度合适，并与菜单共用动作及状态。"""
     window = MainWindow()
     window.resize(window.minimumSize())
     window.show()
@@ -574,6 +592,7 @@ def test_workspace_shortcuts_fit_and_share_menu_state(app):
 
 
 def test_status_strip_retains_error_details_until_next_message(app):
+    """状态栏详情保留调用栈，并兼容只含摘要的旧调用。"""
     status = StatusStrip()
     emitted: list[str] = []
     status.error_details_requested.connect(emitted.append)
@@ -595,6 +614,7 @@ def test_status_strip_retains_error_details_until_next_message(app):
 
 
 def test_multiline_tooltips_keep_literal_text():
+    """带换行和尖括号的提示在 Qt 中按原字符显示。"""
     text = "<b>Sample</b> &  Control\nSecond line"
     document = QTextDocument()
     document.setHtml(plain_tooltip(text))

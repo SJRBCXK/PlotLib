@@ -1,37 +1,28 @@
-"""
-Sphinx 配置：从 src/plotlib 的文档字符串（numpydoc 格式）生成 API 文档。
-
-构建（在项目根目录）::
-
-    pip install -e ".[docs,interactive]"
-    sphinx-build -b html docs/api docs/api/_build/html
-
-生成的网页在 docs/api/_build/html/index.html。
-
-构建前先运行同一目录的 sync_api.py：版本号从 pyproject.toml 读；
-``plotlib.__all__`` 里新加的名字自动登记进 reference.rst（会改动这个文件，提交时一起带上）。
-"""
+"""生成 PlotLib 使用指南、API 参考和内部结构说明。"""
 import sys
 from pathlib import Path
 
-# 直接从源码导入，不要求先安装；sync_api.py 与本文件同目录
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'src'))
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+DOCS_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(DOCS_DIR.parents[1] / 'src'))
+sys.path.insert(0, str(DOCS_DIR))
 
-from sync_api import read_version, sync_reference_file  # noqa: E402  要先设好 sys.path
+from sync_api import REFERENCE, read_version, reference_problems  # noqa: E402
 
 project = 'PlotLib'
 author = 'PlotLib'
-release = read_version()                            # 完整版本号，如 1.0.0（来自 pyproject.toml）
-version = '.'.join(release.split('.')[:2])          # 短版本号，如 1.0（index.rst 标题里的 |version|）
+release = read_version()
+version = '.'.join(release.split('.')[:2])
 language = 'zh_CN'
 
-for _name in sync_reference_file():
-    print(f"sync_api：已把 {_name} 登记到 reference.rst")
+problems = reference_problems(REFERENCE.read_text(encoding='utf-8'))
+if problems:
+    details = '\n'.join(problems)
+    raise ValueError(f'API 索引需要同步。可运行 python docs/api/sync_api.py 补登记，再核对旧条目。\n{details}')
 
 extensions = [
     'sphinx.ext.autodoc',        # 从文档字符串生成说明
     'sphinx.ext.autosummary',    # 汇总表，每个对象一页
+    'sphinx.ext.doctest',        # 执行指南中使用示例文件的代码块
     'sphinx.ext.napoleon',       # 解析 numpydoc 格式（Parameters / Returns / Notes ...）
     'sphinx.ext.viewcode',       # 每页附「源码」链接
 ]
@@ -56,13 +47,24 @@ napoleon_attr_annotations = True
 # 文档字符串里用单反引号 `name` 引用对象（numpydoc 惯例），找得到就生成链接
 default_role = 'py:obj'
 
+# 仅执行指南中明确选定的示例，部分 API 片段依赖调用方的数据或窗口。
+doctest_test_doctest_blocks = ''
+doctest_global_setup = '\n'.join([
+    'from pathlib import Path',
+    'from matplotlib import pyplot as plt',
+    'plt.switch_backend("Agg")',
+    f'sample_csv = Path({str(DOCS_DIR / "examples" / "two-samples.csv")!r})',
+])
+doctest_global_cleanup = 'plt.close("all")'
+
 # ── HTML ──────────────────────────────────────────────────────
 html_theme = 'pydata_sphinx_theme'          # numpy、pandas 使用的主题
-html_title = f'PlotLib {version} 文档'
+html_title = f'PlotLib {release} 文档'
+html_static_path = ['_static']
+html_css_files = ['site.css']
 html_theme_options = {
     'navigation_with_keys': False,
     'show_toc_level': 2,
     'github_url': 'https://github.com/SJRBCXK/PlotLib',     # 页面右上角的 GitHub 图标
 }
-templates_path = ['_templates']
 exclude_patterns = ['_build']

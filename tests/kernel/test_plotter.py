@@ -1,5 +1,6 @@
-"""
-测试对象：src/plotlib/plotter.py 的 DataPlotter
+"""验证 DataPlotter 公开绘图入口及结果状态。
+
+用可控数据检查绘图范围、分图、轴和回调，同时覆盖失败操作是否保留原结果。
 
 思路（Step 5）：不看图、不比像素，而是检查 matplotlib 对象的属性。
 DataPlotter 把画出的东西都存在 self.figures 里（{计划的 key: DrawnFigure}，6.5 起四种方法同一形状），测试就从这里取：
@@ -11,9 +12,8 @@ DataPlotter 把画出的东西都存在 self.figures 里（{计划的 key: Drawn
 
 后端在 conftest.py 里切到了 Agg（不弹窗），每个测试结束自动 plt.close('all')。
 
-分层（2026-11-19 整理）：分组规则（去重、先到先得、组首色、样式归属、色带位置）只在 test_plot_plan.py 测；
-这里只测 matplotlib 把计划画对（每张 FigureSpec 一张图、位置 → 颜色、样式翻译）和它独有的功能
-（formatter、图例、linestyle、figsize、负对数刻度、x-y 单线图 / 双 Y 轴）。与 Plotly 的对照在 test_backend_parity.py。
+绘图计划的分组与配色规则见 ``test_plot_plan.py``，双后端对照见 ``test_backend_parity.py``。
+本文件从 Matplotlib 图形对象检查图数、颜色、样式、回调、图例、尺寸和坐标轴。
 
 数据来自 eis_dataset：每个样品 3 列 [Frequency(Hz), Zs'(ohm), Zs''(ohm)]，
 S1 = S0 × 2，S2 = S0 × 3。
@@ -55,6 +55,7 @@ def test_by_all_labels(eis_dataset):
 
 
 def test_plotrange_limits_points(eis_dataset):
+    """绘图点数上限截断参与绘制的数据。"""
     plotter = DataPlotter(eis_dataset, plotrange=2).plot()
     for line in plotter.figures['main'].artists:
         assert len(line.get_xdata()) == 2
@@ -275,6 +276,7 @@ def test_by_group_without_groups_raises(eis_dataset):
 # 按样品分图时，每个样品对应一张图。
 # ══════════════════════════════════════════════
 def test_by_sample_xy(eis_dataset):
+    """按样品分图时使用对应的 X、Y 通道。"""
     plotter = DataPlotter(eis_dataset).plot(Layer(ZS_RE, ZS_IM), by='sample')
 
     assert list(plotter.figures) == [0, 1, 2]           # 以样品号为键
@@ -298,6 +300,7 @@ def test_by_sample_keeps_default_color(eis_dataset):
     ((6, 4), (6, 4)),        # 传了：xy 与双 Y 轴也用它（以前写死 (12, 8)，忽略了 figsize）
 ], ids=['default', 'override'])
 def test_figsize_xy_and_dual_y(eis_dataset, figsize, expected):
+    """显式图形尺寸同时适用于 XY 和双 Y 轴图。"""
     plotter = DataPlotter(eis_dataset, figsize=figsize)
     xy = plotter.plot(Layer(ZS_RE, ZS_IM), by='sample').figures[0].fig
     assert tuple(xy.get_size_inches()) == expected
@@ -310,6 +313,7 @@ def test_figsize_xy_and_dual_y(eis_dataset, figsize, expected):
 # ══════════════════════════════════════════════
 def test_dual_y(eis_dataset):
     # 两侧故意用不同的 X 列：用同一列的话，右轴错用左轴的 X 也看不出来
+    """双 Y 轴曲线分别绑定正确的 X、Y 通道和坐标轴。"""
     plotter = DataPlotter(eis_dataset).plot([Layer(FREQ, ZS_RE), Layer(ZS_RE, ZS_IM, side='right')], by='sample')
 
     assert list(plotter.figures) == [0, 1, 2]
@@ -437,8 +441,10 @@ def test_neglog_ticks_render_numbers(eis_dataset, draw, axis):
 
 def test_neglog_log_axis_has_no_lone_minus():
     """
-    对数轴上的负对数（审阅 II 的 K1）：内层格式器给空标签时，包装后仍是空的，不出现孤立的 '-'；有数值的标签只带一个负号。
-    次刻度用 Matplotlib 默认的 LogFormatterSciNotation：跨 8 个数量级时它把多数次刻度写成空字符串。
+    负对数轴保留空标签，数值标签只加一个负号。
+
+    取八个数量级的范围，使 Matplotlib 的默认对数格式器跳过大多数次刻度标签，
+    以检验这些位置不会留下孤立的负号。
     """
     from matplotlib.ticker import LogFormatterSciNotation
 
@@ -689,7 +695,7 @@ def test_dual_y_legend_follows_right_lines_and_keeps_legend_formatter(eis_datase
 
 
 # ══════════════════════════════════════════════
-# 刻度 TickStyle（2026-11-20）：DataPlotter(ticks=...) 全局，axes formatter 的 ticks 单轴覆盖。渲染后断言
+# 从渲染结果验证全局 TickStyle 和坐标轴回调中设置的单轴覆盖。
 # ══════════════════════════════════════════════
 def drawn_ticks(drawn, side='left', axis='x'):
     """渲染后取一根轴的 (主刻度, 次刻度位置, 次刻度文字)。"""

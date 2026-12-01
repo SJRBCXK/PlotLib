@@ -1,4 +1,5 @@
 /* XPM */
+/* 复选框选中时使用的白色勾号，背景透明。 */
 static const char *check_mark[] = {
 "11 9 2 1",
 "  c None",

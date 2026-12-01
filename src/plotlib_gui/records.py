@@ -1,4 +1,7 @@
-"""Session 里存的记录：数据集条目和绘图批次。不导入 Qt。"""
+"""定义会话中的数据集条目、绘图配方和批次结果。
+
+配方保存重画所需的输入，渲染对象与后端实例由绘图批次持有。
+"""
 
 from dataclasses import dataclass, field
 from datetime import datetime

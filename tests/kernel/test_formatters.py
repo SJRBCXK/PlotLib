@@ -1,9 +1,10 @@
-"""
-测试对象：src/plotlib/formatters.py —— 格式化器工厂
+"""验证标准样式经格式化器应用到两个绘图后端。
+
+同时检查样式对象的公开调用、生成的原生属性以及需要实际渲染才能判断的显示结果。
 
 make_xxx_formatter(...) 返回一个函数，交给 DataPlotter 的 axes_formatter /
 lines_formatter / legend_formatter 参数使用。测试直接在一张空图上调用它，再检查属性。
-2026-11-20 样式对象化：参数是样式对象（AxisStyle、FrameStyle、LineStyle、LegendStyle、TickStyle），没写的字段不改。
+工厂函数接收样式对象，仅应用显式设置的字段。
 """
 import math
 from typing import Any
@@ -59,6 +60,7 @@ def test_axes_scaler_without_format(fig_ax):
 
 
 def test_axes_scale_and_limits(fig_ax):
+    """同时设置对数尺度和范围时，轴保留两者的预期值。"""
     fig, ax = fig_ax
     make_axes_formatter(
         x=AxisStyle(scale='log', limits=(1, 1000)),
@@ -176,6 +178,7 @@ def test_plotly_lines_color_on_markers_only_trace():
 
 
 def test_lines_custom_formations(fig_ax):
+    """样式应用后仍可执行针对原生线对象的自定义回调。"""
     _, ax = fig_ax
     line = ax.get_lines()[0]
     # 显式给 marker：不给时会触发下面 test_lines_without_marker 记录的 bug
@@ -298,9 +301,9 @@ def test_plotly_axis_bounds(axis, kwargs, expected):
 
 def test_plotly_frame_on_single_axis_figure():
     """
-    单轴图上用轴工厂画完整的框：上边 = X 轴镜像，右边 = Y 轴镜像（没有右轴，左 Y 轴自己镜像）。
-    回归：判断「有没有叠加的右轴」时直接读 fig.layout.yaxis2，没有右轴的图上抛 AttributeError
-    （2026-11-20 把 Plotly 的样式应用挪进 backends/plotly_styles.py 时发现）。
+    Plotly 单轴图用 X 轴镜像补上边框，用左 Y 轴镜像补右边框。
+
+    用例只创建一个 Y 轴，覆盖缺少 ``layout.yaxis2`` 时的边框配置。
     """
     go = pytest.importorskip("plotly.graph_objects")
     fig = go.Figure(go.Scatter(x=[1, 2], y=[3, 4]))

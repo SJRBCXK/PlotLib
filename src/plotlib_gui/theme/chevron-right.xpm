@@ -1,4 +1,5 @@
 /* XPM */
+/* 浅色背景上用于表示目录已折叠的深色箭头。 */
 static const char *chevron_right[] = {
 "6 9 2 1",
 "  c None",

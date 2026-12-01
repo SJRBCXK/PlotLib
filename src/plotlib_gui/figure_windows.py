@@ -1,13 +1,9 @@
-"""图窗：把画好的图放进主窗口的 MDI 子窗口，管理窗口的打开、关闭、隐藏和同时打开的名额。
+"""在 MDI 工作区管理绘图子窗口与画布。
 
-只认识 Qt 和画好的图对象，不认识 Session：图从哪来、标题叫什么由接线层给。
-窗口开没开、隐没隐藏、哪个是当前图窗，都是界面状态，只存在这里（GUI 计划决定 4、4b、G4.3 第 5 条）。
+以批次号和图键标识窗口。最小化或临时隐藏的窗口保留绘图对象，窗口关闭时解除界面画布的占用。
 
-导入本模块有两个副作用，都必须发生在建 ``QApplication`` 和第一次画图之前，所以放在模块顶部：
-
-- ``matplotlib.use('Agg')``：库用 pyplot 建图。不切到 Agg 的话，pyplot 会按已安装的 Qt 选交互后端、自己弹出窗口；
-  切到 Agg 后图只留在内存里，由这里把它改挂到 Qt 画布上；
-- 导入 ``QWebEngineView``：Qt 要求在建 ``QApplication`` 之前导入它。程序入口在顶部导入接线（进而导入本模块），满足这一点。
+模块在创建 QApplication 前准备 QtWebEngine，并切换 Matplotlib 的非交互后端。
+绘图对象由调用方提供，窗口管理器负责将画布挂载到子窗口，以及回收网页预览使用的资源。
 """
 
 import contextlib
@@ -55,6 +51,7 @@ class ScaledCanvas(FigureCanvasQTAgg):
         super().__init__(figure)
 
     def resizeEvent(self, event: QResizeEvent) -> None:
+        """按有效画布宽度调整显示 DPI 并保留图的英寸尺寸。"""
         if event.size().width() <= 0 or event.size().height() <= 0:
             # 窗口被压成一条线时跳过：dpi 不能是 0（matplotlib 会除零）；恢复尺寸后下一次 resize 照常换算
             return
@@ -71,10 +68,9 @@ class ScaledCanvas(FigureCanvasQTAgg):
         return QSize(round(self._inches[0] * self._base_dpi), round(self._inches[1] * self._base_dpi))
 
     def restore(self) -> None:
-        """窗口关闭时把图还原成画好时的样子：dpi、英寸还原，并换回一个独立的 Agg 画布。
+        """关闭图窗时恢复图形原有的 DPI 和英寸尺寸，并换用独立的 Agg 画布。
 
-        不换画布的话，图还挂在这个马上要被 Qt 销毁的画布上，之后对批次里的图 ``savefig`` 会报画布已销毁
-        （第三方复核 2026-11-30 第 4 条）。
+        批次仍然持有这个图形。独立画布使 Qt 销毁子窗口后仍可调用 ``savefig``。
         """
         figure = self.figure
         figure._original_dpi = self._base_dpi  # type: ignore[attr-defined]
@@ -93,12 +89,14 @@ class AspectHost(QWidget):
         self._ratio = canvas.sizeHint().width() / canvas.sizeHint().height()
 
     def resizeEvent(self, event: QResizeEvent) -> None:
+        """将画布按原图宽高比放入宿主控件的可用区域。"""
         width = min(self.width(), self.height() * self._ratio)
         height = width / self._ratio
         self._canvas.setGeometry(round((self.width() - width) / 2), round((self.height() - height) / 2),
                                  round(width), round(height))
 
     def sizeHint(self) -> QSize:
+        """返回图形原始像素尺寸对应的建议窗口大小。"""
         return self._canvas.sizeHint()
 
 
@@ -124,7 +122,7 @@ class FigureWindows(QObject):
         self._queue: list[WindowKey] = []           # 可见窗口，先打开的在前；隐藏的不在里面
         self._next_id = 1
         area.subWindowActivated.connect(self._activated)
-        # Plotly 页面写成临时文件再加载（setHtml 有 2 MB 上限，G3）；plotly.js 只写一份，各页面引用它
+        # 临时文件避开 setHtml 的 2 MB 限制，各页面引用同一份本地 plotly.js。
         self._pages = tempfile.TemporaryDirectory(prefix='plotlib-gui-', ignore_cleanup_errors=True)
         self._plotlyjs: Path | None = None
 

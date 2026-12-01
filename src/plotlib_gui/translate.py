@@ -1,4 +1,7 @@
-"""翻译：绘图设置 → 库的调用。GUI 里只有这里调用库来绘图。不导入 Qt。"""
+"""把桌面绘图请求翻译为 PlotLib 调用。
+
+根据请求绑定数据集及分组，把保留的轴样式转成对应后端的回调。
+"""
 
 from collections.abc import Mapping
 from dataclasses import fields

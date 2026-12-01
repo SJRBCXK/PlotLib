@@ -1,6 +1,7 @@
-"""PlotLib 桌面程序入口：``plotlib-gui`` 或 ``python -m plotlib_gui``。
+"""解析桌面程序的启动选项并启动 Qt 事件循环。
 
-这里只负责启动：建 Session 和主窗口，用 ``wiring.py`` 把两者接起来。
+用 ``plotlib-gui`` 或 ``python -m plotlib_gui`` 启动。语言、Qt 样式和字体在创建
+主窗口前应用，之后建立会话与窗口并连接操作。
 """
 
 import argparse
@@ -16,6 +17,15 @@ from plotlib_gui.wiring import Wiring, install_error_hook
 
 
 def main():
+    """启动桌面程序并返回 Qt 的退出状态码。
+
+    用 ``--language`` 选择界面语言。其余启动选项交给 Qt 解析。
+
+    Returns
+    -------
+    int
+        应用事件循环结束时返回的状态码。
+    """
     parser = argparse.ArgumentParser(prog="plotlib-gui", allow_abbrev=False)
     parser.add_argument("--language", choices=LANGUAGES, default=DEFAULT_LANGUAGE)
     args, qt_args = parser.parse_known_args()

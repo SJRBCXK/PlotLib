@@ -1,4 +1,7 @@
-"""Shared appearance for the desktop window and the theme preview."""
+"""配置 Qt 字体、样式表和通用视觉部件。
+
+由桌面程序和开发预览共用，以便字体回退、提示文本和样式表匹配规则保持一致。
+"""
 
 import os
 import sys
@@ -14,7 +17,7 @@ FONT_DIR = THEME_DIR / "fonts"
 
 
 def qt_application_args(argv: list[str]) -> list[str]:
-    """Use FreeType for consistent Source Han weights on the Windows Qt platform."""
+    """为 Windows 上的默认 Qt 平台选择 FreeType，以稳定显示思源字体字重。"""
     platform = os.environ.get("QT_QPA_PLATFORM", "")
     explicit_platform = any(arg.split("=", 1)[0] in ("-platform", "--platform") for arg in argv[1:])
     if sys.platform == "win32" and platform in ("", "windows") and not explicit_platform:
@@ -23,14 +26,14 @@ def qt_application_args(argv: list[str]) -> list[str]:
 
 
 def plain_tooltip(text: str) -> str:
-    """Keep names and multiline messages literal in Qt tooltips."""
+    """处理 Qt 提示中的特殊字符和换行，以原文本显示名称与消息。"""
     if "<" in text or "&" in text or "\n" in text:
         return f'<div style="white-space: pre-wrap">{escape(text, quote=False)}</div>'
     return text
 
 
 class ElidedLabel(QLabel):
-    """Display available text width and expose the full text on hover."""
+    """按可用宽度省略显示文字，并在悬停提示中保留全文。"""
 
     def __init__(self):
         super().__init__()
@@ -39,15 +42,18 @@ class ElidedLabel(QLabel):
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
 
     def set_full_text(self, text: str):
+        """设置完整文本，并使提示和当前显示保持同步。"""
         self._full_text = text
         self.setToolTip(plain_tooltip(text))
         self._update_text()
 
     def resizeEvent(self, event: QResizeEvent):
+        """根据调整后的可用宽度更新省略文本。"""
         super().resizeEvent(event)
         self._update_text()
 
     def changeEvent(self, event: QEvent):
+        """字体改变时重新计算显示宽度。"""
         super().changeEvent(event)
         if event.type() == QEvent.Type.FontChange:
             self._update_text()
@@ -60,6 +66,7 @@ class ElidedLabel(QLabel):
 
 
 def user_inter_fonts():
+    """在 Windows 用户字体目录中查找本机安装的 Inter 字体。"""
     local_app_data = os.environ.get("LOCALAPPDATA")
     if sys.platform == "win32" and local_app_data:
         user_fonts = Path(local_app_data) / "Microsoft" / "Windows" / "Fonts"
@@ -67,6 +74,7 @@ def user_inter_fonts():
 
 
 def configure_fonts(app):
+    """注册可用字体并设置应用默认字体，返回采用的拉丁字族。"""
     source_han = FONT_DIR / "SourceHanSansCN-VF.otf"
     if source_han.is_file():
         QFontDatabase.addApplicationFont(str(source_han))
@@ -93,11 +101,13 @@ def configure_fonts(app):
 
 
 def apply_theme(window):
+    """注册主题资源路径并读取应用共享的 Qt 样式表。"""
     QDir.setSearchPaths("plotlibtheme", [str(THEME_DIR)])
     window.setStyleSheet((THEME_DIR / "plotlib.qss").read_text(encoding="utf-8"))
 
 
 def make_panel(name):
+    """创建供 Qt 样式表按对象名匹配的框架。"""
     panel = QFrame()
     panel.setObjectName(name)
     return panel
@@ -114,6 +124,7 @@ def make_dialog_footer() -> tuple[QFrame, QHBoxLayout]:
 
 
 def make_label(text, role):
+    """创建纯文本标签，并用角色属性选取主题样式。"""
     label = QLabel()
     label.setTextFormat(Qt.TextFormat.PlainText)
     label.setText(text)

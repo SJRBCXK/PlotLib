@@ -1,12 +1,12 @@
 # PlotLib 内核计划
 
-> plotlib 库（内核）的现状文档：协作方式、原则、架构、路线、待办。执行记录和已完成阶段的设计原文在 `kernel/kernel_log.md`。
+> plotlib 库（内核）的现状文档：协作方式、原则、架构、路线、待办。执行记录和已完成阶段的设计原文见 [内核日志索引](kernel_log/README.md)。
 > 由原 `STRUCTURE_REVIEW.md`、`BACKEND_PLAN.md` 合并（11-23），11-27 由 `WORK_PLAN.md` 改名为 `KERNEL_WORK_PLAN.md`，12-01 按领域整理为本文和 `kernel_log.md`。桌面程序另见 `gui/gui_plan.md`。
 > 用词按 `glossary.md`：样品（一次测量）、通道（样品内的列）、分组（若干样品的集合）。
-> 新的规划先写进第 5 节（路线）或第 6 节（待办），再动手；做完一步，把记录追加到 `kernel/kernel_log.md` 第 1 节，并更新顶部状态和第 5 节进度表。
+> 新的规划先写进第 5 节（路线）或第 6 节（待办）。做完一步，把记录追加到 `kernel_log/` 当日分卷，并更新顶部状态和第 5 节进度表。
 > 标题后的括号是日期，找东西时按标题的日期找。
 
-**当前状态（2026-12-01）**：plotlib 1.0.0；第 4 节「柱状图、散点图」、步骤 8「脚本可复现」、步骤 11「审阅 II 内核快修」（670 passed）都已完成，步骤 9、10 转到桌面程序（`gui/gui_plan.md`）。提交状态以 git 为准。
+**当前状态（2026-12-02）**：plotlib 1.0.0；第 4 节「柱状图、散点图」、步骤 8「脚本可复现」、步骤 11「审阅 II 内核快修」都已完成，步骤 9、10 转到桌面程序（`gui/gui_plan.md`）。已整理源码和测试注释，并更新 API 文档站点与构建流程，全量 678 项通过。提交状态以 git 为准。
 
 **下次从这里开始**：
 
@@ -34,7 +34,7 @@
 | 测 | 先写测试，先确认它在改之前是失败的 |
 | 改 | 实现；每处行为变化都讲清原因 |
 | 验 | `python -m pytest -q`、`pyright src/plotlib tests`、`sphinx-build -W --keep-going -b html docs/api docs/api/_build/html`，逐条对照验收条件 |
-| 记 | 更新本文顶部状态、第 5 节进度表，把执行记录追加到 `kernel/kernel_log.md` 第 1 节 |
+| 记 | 更新本文顶部状态、第 5 节进度表，把执行记录追加到 [内核日志](kernel_log/README.md) 的当日分卷 |
 
 ### 1.2 其他约定
 
@@ -176,8 +176,7 @@ DataPlotter.figures = {FigureSpec.key: DrawnFigure}；取对象 figures[key].art
 `by` 定哪些样品进哪张图（`'all'` / `'group'` / `'sample'`）。柱状图是 `plot_bars`。
 回调按轴打包：`formatters = AxesFormatter(axes=, lines=, scatter=, bars=, legend=)` 作用于左轴，或 `{'left': ..., 'right': ...}`；整图回调 `figure_formatter(fig, axes)`。
 
-**文档**：文档字符串（numpydoc）→ `docs/api/`（Sphinx + pydata-sphinx-theme）。`docs/api/sync_api.py` 在构建前从 `pyproject.toml` 读版本、
-把 `plotlib.__all__` 新增的名字登记进 `reference.rst`；push 到 main 后 `.github/workflows/docs.yml` 构建（`-W`）并发布到 GitHub Pages。
+**文档**：Sphinx 从 numpydoc 文档字符串生成 API 参考，版本从 `pyproject.toml` 读取。`docs/api/sync_api.py` 补登记新增公开对象，构建时检查索引。PR 运行文档检查与构建，`main` 的相应改动通过检查后部署到 GitHub Pages。 [维护说明](../api/README.md)
 
 ### 3.1 分组输入约定（`Group`，2026-11-18 定稿）
 
@@ -224,7 +223,7 @@ DataPlotter.figures = {FigureSpec.key: DrawnFigure}；取对象 figures[key].art
 
 ## 4. 柱状图、散点图（2026-11-23 设计，已完成）
 
-设计讨论原文在 `kernel/kernel_log.md` 第 2 节。下面是仍然有效的约定，细节以代码和原文为准：
+设计讨论原文在 [内核历史归档](kernel_log/kernel_log.md) 第 2 节。下面是仍然有效的约定，细节以代码和原文为准：
 
 - **样式对象按画法拆开**：`LineStyle`（折线）、`ScatterStyle`（散点，`filled=False` 画空心点）、`BarStyle`（柱：填充、描边、纹理、误差棒外观）；分组配置按画法检查字段，线条回调按画法分派（原文 4.2）。
 - **计划层的曲线按画法拆开**：`CurveBase` 下分 `LineSpec`、`ScatterSpec`、`BarSpec`，画法由类型决定，后端用 `match` 分派；计划决定「画什么」，后端决定柱「怎么摆」（原文 4.3）。
@@ -235,7 +234,7 @@ DataPlotter.figures = {FigureSpec.key: DrawnFigure}；取对象 figures[key].art
 
 ## 5. 路线与进度
 
-### 5.1 进度表（更新于 2026-12-01）
+### 5.1 进度表（更新于 2026-12-02）
 
 | 步骤 | 内容 | 性质 | 状态 |
 | ---- | ---- | ---- | ---- |
@@ -252,8 +251,10 @@ DataPlotter.figures = {FigureSpec.key: DrawnFigure}；取对象 figures[key].art
 | 9 | 工具收敛（Tk / Qt）：先由用户决定维护哪一套，再提取共用逻辑层 | 待定 | 11-26 用户定只保留 Qt；并入步骤 10 |
 | 10 | 桌面程序：把 `learning/gui` 学到的内容做成真正的应用 | 转出 | 11-26 用户定方向：数据前处理（Qt 工具）、编组、绘图整合进一个 GUI；11-27 起在 `gui/gui_plan.md` 推进 |
 | 11 | 审阅 II 内核快修（5.3） | 逻辑，小，多条 | ✅ 2026-12-01，670（12 条全部完成，已归档） |
+| 文档维护 | 核对源码文档字符串、导出示例和测试注释 | 文档 | ✅ 2026-12-02，[执行记录](kernel_log/kernel_log.md#内核源码与测试注释整理2026-12-02) |
+| 文档站点 | 更新使用指南、API 参考、桌面程序说明和发布流程 | 文档 | ✅ 2026-12-02，[执行记录](kernel_log/2026-12-02.md#更新-api-文档站点与发布流程) |
 
-各步骤里用户做出的、与建议不同的决定，见 `kernel/kernel_log.md` 第 1 节对应小节和附录 B 的原进度表。
+各步骤的决定见 [内核历史归档](kernel_log/kernel_log.md) 第 1 节对应小节和附录 B 的原进度表。后续决定随步骤记入当日分卷。
 
 ### 5.2 后端排期（2026-12-01，用户与前端已确认）
 
@@ -275,7 +276,7 @@ DataPlotter.figures = {FigureSpec.key: DrawnFigure}；取对象 figures[key].art
 
 ### 5.3 步骤 11：审阅 II 内核快修（2026-12-01，已完成）
 
-12 条（K1～K11、M1 两处小修）12-01 全部完成，测试 663 → 670。已归档：计划原文（含用户在 11.1、11.2、11.6、11.10 的决定）和逐条执行记录都在 `kernel/kernel_log.md` 第 1 节「步骤 11：审阅 II 内核快修」。
+12 条（K1～K11、M1 两处小修）12-01 全部完成，测试 663 → 670。计划原文（含用户在 11.1、11.2、11.6、11.10 的决定）和逐条执行记录见 [内核历史归档](kernel_log/kernel_log.md) 第 1 节「步骤 11：审阅 II 内核快修」。
 
 **仍然有效的「不做」**（理由见两份回复和审阅方裁决）：
 - 公共层不拆，不为声明式样式在库里开第二个入口（M1）；
@@ -285,7 +286,7 @@ DataPlotter.figures = {FigureSpec.key: DrawnFigure}；取对象 figures[key].art
 
 ### 5.4 步骤 8：让脚本可复现（2026-11-26，已完成）
 
-已归档：计划原文（改法、11-26 用户决定、各脚本的预期图数）和执行记录都在 `kernel/kernel_log.md` 第 1 节「步骤 8：让脚本可复现」。
+计划原文（改法、11-26 用户决定、各脚本的预期图数）和执行记录见 [内核历史归档](kernel_log/kernel_log.md) 第 1 节「步骤 8：让脚本可复现」。
 
 ### 5.5 测试基线
 
@@ -312,6 +313,7 @@ GUI 端到端检验时发现：`font_family` 现在只收一个字体名，Matpl
 - 导出和滑块：静态图导出（kaleido）、曲线滑块和翻页滑块在 WebGL 下的表现，浏览器对同一页 WebGL 上下文个数的限制（多子图时）；
 - 测试：计划层或后端层断言曲线类型，不靠渲染。
 验收：用户那份大批次在桌面程序里切换、缩放流畅；小数据的图和现有输出保持不变。
+参考：前端 12-02 的兼容性检测（[往来帖](../collab/threads/2026-12-02.md#2026-12-02--plotly-主窗口状态切换黑屏--前端--交付webgl-兼容性检测)），逐项对照了模板线宽、空心标记、自定义虚线和 `spline` 被拒、日期轴断点下 WebGL 曲线被隐藏、叠放顺序、两种滑块、Kaleido 矢量导出里混入位图。建议默认保留 SVG，提供显式 WebGL 选项，按整张图选择，遇到不兼容的样式整图回退 SVG。「讲、读、定」时和用户一起看。
 
 ### 6.2 记下待定的
 
@@ -389,13 +391,13 @@ Plotly 没有这个属性，只能在导出的 HTML 里用 JS 改；真需要时
 
 11-23 审查 ⑪ 的修复借了 matplotlib 私有的 `axis._scale`。
 按 2.3「先看值不值得修」可以放宽成：这类轴开次刻度时不动定位器，保留刻度类型的原生默认（默认绘图配置下的问题照样解决），
-代价是「先关次刻度再打开」在这类轴上打不开，写进文档字符串。建议放宽；改动是删掉 `_scale_minor_locator`、测试改一条。记录见 `kernel/kernel_log.md` 第 1 节。
+代价是「先关次刻度再打开」在这类轴上打不开，写进文档字符串。建议放宽；改动是删掉 `_scale_minor_locator`、测试改一条。记录见 [内核历史归档](kernel_log/kernel_log.md) 第 1 节。
 
 #### 多线版式（matplotlib）的 Y 轴标题可能被左边裁掉（✅ 2026-11-26）
 
 11-25 做散点映射时出图发现，与映射无关：预设只设了右边距，
 默认 22 磅粗体、刻度文字较长（如 `800.00`）时左边距不够。→ 11-26 已处理：用户定固定边距（字号只能通过 `DataPlotter(font_size=...)` 改，
-脚本都不改），多线图和 xy 左边距 0.18（记录见 `kernel/kernel_log.md` 第 1 节）。
+脚本都不改），多线图和 xy 左边距 0.18（记录见 [内核历史归档](kernel_log/kernel_log.md) 第 1 节）。
 
 #### 柱状图、散点图的格式化从 `draw` 独立出去（2026-11-20 记录）
 
@@ -403,4 +405,4 @@ Plotly 没有这个属性，只能在导出的 HTML 里用 JS 改；真需要时
 
 ## 7. 执行记录
 
-执行记录在 `kernel/kernel_log.md` 第 1 节（原本文第 7 节，原文整段搬过去，小节标题不变）。
+[内核日志索引](kernel_log/README.md) 列出按日期追加的执行记录和历史归档。原本文第 7 节的内容在 [内核历史归档](kernel_log/kernel_log.md) 第 1 节。

@@ -1,0 +1,28 @@
+.api-start-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  margin-block: 1.5rem;
+}
+
+.api-start-grid > .api-start-card {
+  min-width: 0;
+  padding: 1rem 1.125rem;
+  border: 1px solid var(--pst-color-border);
+  border-radius: 0.5rem;
+}
+
+.api-start-card p:first-child {
+  font-weight: 600;
+  margin-bottom: 0.375rem;
+}
+
+.api-start-card p:last-child {
+  margin-bottom: 0;
+}
+
+@media (max-width: 576px) {
+  .api-start-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

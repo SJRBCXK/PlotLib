@@ -1,5 +1,7 @@
-"""
-测试对象：src/plotlib/group.py 的 Group —— 分组的唯一主人
+"""验证分组的成员规范、查询和修改接口。
+
+用同一个数据集检查不同输入表示、保留顺序、配置副本和批量失败时的回滚。
+
   - 创建时校验每个分组的配置，并把 'num' 统一格式化为 list[int]；
   - 读接口返回副本；修改只能通过 add / set / delete，且先校验、再修改。
   （校验与格式化的内部函数 _check_group / _resolve_num 不直接测，都通过 Group 测）
@@ -217,6 +219,7 @@ def test_group_shorthand_raises_type_error(eis_dataset):
 
 
 def test_group_missing_num_raises(eis_dataset):
+    """缺少必需成员字段时，分组创建报告配置错误。"""
     with pytest.raises(ValueError, match="'A'.*'num'"):
         Group(eis_dataset, {'A': {'linestyle': 'dash'}})
 
@@ -247,6 +250,7 @@ def test_group_duplicate_sample_raises(eis_dataset):
 
 
 def test_group_unknown_name_raises(eis_dataset):
+    """查询未知组名时清楚提示该分组不存在。"""
     group = Group(eis_dataset, make_config())
     with pytest.raises(ValueError, match="'C'"):
         group.sample_ids('C')
@@ -270,12 +274,14 @@ def test_group_set_replaces_whole_group_in_place(eis_dataset):
 
 
 def test_group_add_appends_new_group(eis_dataset):
+    """新增组按调用顺序追加到末尾。"""
     group = Group(eis_dataset, make_config())
     assert group.add({'C': {'num': [1]}}) is group
     assert group.names == ['B', 'A', 'C']
 
 
 def test_group_delete(eis_dataset):
+    """删除既有组后，其余分组和顺序保留。"""
     group = Group(eis_dataset, make_config())
     assert group.delete('A') is group
     assert group.names == ['B']
@@ -287,6 +293,7 @@ def test_group_delete(eis_dataset):
     (lambda g: g.delete('C'), 'C'),                  # delete：分组不存在
 ], ids=['add_existing', 'set_missing', 'delete_missing'])
 def test_group_modify_wrong_name_raises(eis_dataset, operation, name):
+    """批量替换中的未知组名报告错误。"""
     group = Group(eis_dataset, make_config())
     with pytest.raises(ValueError, match=f"'{name}'"):
         operation(group)
@@ -309,8 +316,10 @@ def test_group_modify_validates_before_changing(eis_dataset, operation):
 
 def test_failed_group_change_leaves_caller_config_alone(eis_dataset):
     """
-    校验失败时调用方的字典原样不动（审阅 II 的 K3）：前面已经通过的分组，num 也不能先被改写成列表；Group 也不变。
-    覆盖创建时后一组无效、add 后一组无效、add 重名、set 有不存在的组名。成功时仍原地整理 num（3.1 的约定）。
+    配置校验失败时，分组对象和调用方的字典都保持原样。
+
+    覆盖后续分组无效、添加重名以及更新不存在的分组，确认先通过校验的成员编号
+    也不会提前改写。全部校验通过时，成员编号按约定原地整理成列表。
     """
     scenarios = [   # 调用方的字典（每次新造）、拿它做的操作
         (lambda: {'A': {'num': range(0, 2)}, 'B': {'num': [5]}}, lambda g, c: Group(eis_dataset, c)),

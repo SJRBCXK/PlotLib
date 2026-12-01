@@ -1,5 +1,6 @@
-"""
-将 Plotly Figure 导出为随窗口等比缩放的 HTML 页面。
+"""把 Plotly 图形包装成随宿主窗口等比缩放的 HTML。
+
+页面可包含图形和侧栏。输出基于图形布局或主题里的固定尺寸，适用于独立查看或嵌入展示。
 
 Notes
 -----
@@ -8,9 +9,13 @@ Notes
 
 Examples
 --------
->>> from plotlib.html_export import write_fit_html
->>> fig = DataPlotter(data, backend='plotly').plot().add_slider()
->>> write_fit_html(fig, "output.html", side_html=panel_html, title="压电极化测试")
+>>> import plotly.graph_objects as go
+>>> from plotlib.html_export import build_fit_html
+>>> fig = go.Figure(go.Scatter(x=[0, 1, 2], y=[1, 3, 2]),
+...                 layout={"width": 800, "height": 600})
+>>> page = build_fit_html(fig, title="测量曲线", side_html="<p>样品 A</p>")
+>>> "<title>测量曲线</title>" in page
+True
 """
 from __future__ import annotations
 
@@ -26,13 +31,30 @@ SHELL_TEMPLATE = Path(__file__).parent / "templates" / "ppt_fit_shell.html"
 
 
 def figure_size(fig: go.Figure) -> tuple[int, int]:
-    """
-    从布局及其模板读取图形的固定像素尺寸 ``(宽, 高)``。
+    """读取 Plotly 图形的固定像素尺寸。
+
+    宽度和高度分别优先取布局值，缺省时取布局模板中的对应值。
+
+    Parameters
+    ----------
+    fig : plotly.graph_objects.Figure
+        提供布局及其模板的图形。
+
+    Returns
+    -------
+    tuple of int
+        依次为宽度和高度，单位为像素。
 
     Raises
     ------
     ValueError
         布局和模板未提供计算所需的宽度或高度。
+
+    Examples
+    --------
+    >>> import plotly.graph_objects as go
+    >>> figure_size(go.Figure(layout={"width": 800, "height": 600}))
+    (800, 600)
     """
     layout: dict[str, Any] = fig.layout.to_plotly_json()
     template = layout.get("template") or {}
@@ -60,6 +82,11 @@ def build_fit_html(
     返回完整页面的 HTML 字符串。参数说明见 `write_fit_html`。
 
     默认关闭 Plotly 的 ``responsive``，由页面容器统一缩放图表和侧栏。
+
+    Returns
+    -------
+    str
+        包含图表、缩放脚本及可选侧栏的完整 HTML 页面。
     """
     plot_width, plot_height = figure_size(fig)
 
@@ -135,8 +162,16 @@ def write_fit_html(
 
     Examples
     --------
-    >>> fig = DataPlotter(data, backend='plotly').plot(by='sample').add_page_slider()
-    >>> write_fit_html(fig, 'nyquist.html', title='Nyquist')
+    >>> from pathlib import Path
+    >>> from tempfile import TemporaryDirectory
+    >>> import plotly.graph_objects as go
+    >>> from plotlib.html_export import write_fit_html
+    >>> fig = go.Figure(go.Scatter(x=[0, 1], y=[1, 3]),
+    ...                 layout={"width": 800, "height": 600})
+    >>> with TemporaryDirectory() as folder:
+    ...     path = write_fit_html(fig, Path(folder) / "curve.html", title="测量曲线")
+    ...     path.is_file()
+    True
     """
     path = Path(path)
     page = build_fit_html(

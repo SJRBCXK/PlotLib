@@ -1,4 +1,7 @@
-"""plotlib/html_export.py：把 Figure 拼进可缩放的网页外壳；只检查拼出的页面结构，不打开浏览器。"""
+"""验证 HTML 导出页面的尺寸、侧栏和配置组合。
+
+以页面字符串和 Plotly 图形为输入输出进行断言，缩放效果由实际页面的显示流程负责。
+"""
 import re
 
 import pytest
@@ -19,6 +22,7 @@ def canvas_size(page: str) -> tuple[int, int]:
 
 
 def test_figure_size_from_layout_or_template():
+    """显式图尺寸优先，缺省的维度可由 Plotly 主题补齐。"""
     assert figure_size(make_fig(width=956, height=720)) == (956, 720)
     template = go.layout.Template(layout=dict(width=1200, height=800))
     assert figure_size(make_fig(template=template)) == (1200, 800)
@@ -27,11 +31,13 @@ def test_figure_size_from_layout_or_template():
 
 
 def test_figure_without_fixed_size_raises():
+    """图形和主题都缺少固定尺寸时，导出给出明确提示。"""
     with pytest.raises(ValueError, match="固定的 width 和 height"):
         build_fit_html(make_fig(template=go.layout.Template()), include_plotlyjs="cdn")
 
 
 def test_page_without_side_panel():
+    """没有侧栏时容器尺寸与图形一致，外壳负责缩放。"""
     page = build_fit_html(make_fig(width=956, height=720), include_plotlyjs="cdn")
     assert canvas_size(page) == (956, 720)
     assert 'class="plotly-graph-div"' in page
@@ -41,6 +47,7 @@ def test_page_without_side_panel():
 
 
 def test_page_with_side_panel():
+    """有侧栏时画布宽度包含间隔，侧栏位于图形之后。"""
     side = '<aside id="my-panel">面板</aside>'
     page = build_fit_html(make_fig(width=956, height=720), side_html=side,
                           side_width=300, gap=24, title="压电 <测试>", include_plotlyjs="cdn")
@@ -59,6 +66,7 @@ def test_no_leftover_placeholders():
 
 
 def test_user_config_overrides_default():
+    """调用方可以覆盖 Plotly 配置，同时保留外壳的固定尺寸布局。"""
     page = build_fit_html(make_fig(width=956, height=720), include_plotlyjs="cdn",
                           config={"displayModeBar": False})
     assert '"displayModeBar": false' in page
@@ -66,6 +74,7 @@ def test_user_config_overrides_default():
 
 
 def test_write_does_not_modify_figure(tmp_path):
+    """写出 HTML 后，Plotly 图形的原始 JSON 表示保持一致。"""
     fig = make_fig(width=956, height=720)
     before = fig.to_json()
     path = write_fit_html(fig, tmp_path / "out.html", side_html="<p>x</p>", include_plotlyjs="cdn")

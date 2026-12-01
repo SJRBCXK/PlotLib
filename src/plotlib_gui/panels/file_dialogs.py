@@ -1,4 +1,7 @@
-"""Dialogs for choosing import and export settings."""
+"""收集数据导入和图形导出的路径及选项。
+
+对话框在提交前检查输入，向接线层发出路径或导出设置。
+"""
 
 from pathlib import Path
 
@@ -25,6 +28,7 @@ from plotlib_gui.view_types import ExportFormat, ExportScope, ExportValues
 # Data import
 
 class ImportDialog(QDialog):
+    """收集导入路径和每个样品占用的源文件列数。"""
     open_requested = Signal(str, int)
 
     def __init__(self, parent: QWidget | None = None):
@@ -88,12 +92,15 @@ class ImportDialog(QDialog):
         self.setTabOrder(cancel, self._submit)
 
     def set_path(self, path: str):
+        """把已知路径填入路径字段。"""
         self._path.setText(path)
 
     def set_columns_per_sample(self, columns: int):
+        """设置源文件每个样品所占的列数。"""
         self._columns.setValue(columns)
 
     def accept(self):
+        """输入完整时发出导入请求，由接线层执行读取。"""
         path = self._path.text().strip()
         if path:
             columns = self._columns.value()
@@ -115,6 +122,7 @@ _EXTENSIONS = {".html", *(f".{value}" for _, value in _FORMATS)}
 
 
 class ExportDialog(QDialog):
+    """根据图形后端和所选范围收集导出参数。"""
     export_requested = Signal(dict)
 
     def __init__(self, parent: QWidget | None = None):
@@ -181,6 +189,7 @@ class ExportDialog(QDialog):
         self.set_target("")
 
     def set_target(self, title: str, backend: str = "matplotlib", *, has_figure: bool = True, scope: ExportScope = "figure"):
+        """设置目标标题及后端，并初始化可用范围和格式。"""
         self._title.set_full_text(title)
         self._title.setVisible(bool(title))
         scopes = [(ui_text("export.current"), "figure"), (ui_text("export.batch"), "batch")] if has_figure else [(ui_text("export.batch"), "batch")]
@@ -193,13 +202,16 @@ class ExportDialog(QDialog):
         self._refresh_format()
 
     def set_path(self, path: str):
+        """填入当前导出范围对应的文件或目录路径。"""
         self._path.setText(path)
 
     def set_format(self, format_name: ExportFormat):
+        """所选格式可用时切换到该格式。"""
         if self._format.findData(format_name) >= 0:
             self._format.set_value(format_name)
 
     def values(self) -> ExportValues:
+        """整理导出请求，单图路径的扩展名按所选格式生成。"""
         scope = self._scope.currentData()
         format_name = self._format.currentData()
         path = self._path.text().strip()
@@ -211,6 +223,7 @@ class ExportDialog(QDialog):
         return {"scope": scope, "format": format_name, "dpi": self._dpi.value() if format_name == "png" else None, "path": path}
 
     def accept(self):
+        """路径有效时发出导出设置，由接线层执行保存。"""
         if self._submit.isEnabled():
             options = self.values()
             super().accept()

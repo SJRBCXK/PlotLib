@@ -1,4 +1,6 @@
-"""桌面程序 Session 层（plotlib_gui.session）的测试：不需要 Qt。
+"""验证桌面会话的状态变更、通知和后端依赖边界。
+
+以会话操作作为入口检查提交与回滚。需要核对导入边界时用独立解释器检查 Qt 模块。
 
 build_plotter 是「设置 → 库调用」的翻译；检验方法是拿同样的意思手写一遍脚本，直接调用库，两边画出的结果应当一致。
 """
@@ -279,8 +281,7 @@ def test_session_dataset_group_batch_actions(tmp_path):
 def test_backend_modules_do_not_load_qt():
     """后端不导入 Qt 的那几层（设置、记录、翻译、Session、读写转换、共享类型）连同传递依赖都不加载 PySide6。
 
-    在新进程里导入，免得被同一个测试进程里别的测试先加载的 Qt 干扰。这条边界原来只靠约定，
-    用户 2026-12-01 定：目录先不拆 ``core/``，用这条测试守住它。
+    使用独立进程观察模块导入后的状态，避免其余测试预先加载的 Qt 干扰结果。
     """
     modules = ['requests', 'records', 'translate', 'session', 'views', 'forms', 'view_types']
     code = '; '.join(['import sys', *(f'import plotlib_gui.{name}' for name in modules),

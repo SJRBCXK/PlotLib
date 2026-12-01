@@ -1,4 +1,7 @@
-"""PlotLib 桌面程序的主窗口。启动入口见 ``plotlib_gui.__main__``。"""
+"""组织 PlotLib 桌面程序的菜单、目录、绘图区和状态栏。
+
+快捷栏和菜单共用动作。外部接线通过动作可用状态和操作信号与主窗口交互。
+"""
 
 from collections.abc import Callable
 
@@ -24,6 +27,7 @@ from plotlib_gui.theme.qt_theme import apply_theme, make_label, make_panel
 
 
 class MainWindow(QMainWindow):
+    """提供菜单、快捷栏、对象目录和绘图子窗口的主工作区。"""
     open_project_requested = Signal(str)
     save_project_requested = Signal(object)
     export_requested = Signal()
@@ -63,6 +67,7 @@ class MainWindow(QMainWindow):
         self.quick_toolbar.setFixedHeight(tab_bar.sizeHint().height())
 
     def set_action_enabled(self, name: str, enabled: bool):
+        """同时更新菜单及其共用快捷按钮的可用状态。"""
         self._actions[name].setEnabled(enabled)
 
     def _show_groups(self, dataset_id: int):
@@ -75,6 +80,7 @@ class MainWindow(QMainWindow):
         dialog.open()
 
     def build_menu_bar(self):
+        """建立应用菜单，并将动作接到界面信号或内部窗口命令。"""
         menu_bar = self.menuBar()
         menu_bar.setNativeMenuBar(False)
 
@@ -154,6 +160,7 @@ class MainWindow(QMainWindow):
             self.save_project_requested.emit(path)
 
     def build_workspace(self):
+        """在目录与绘图区上方放置共用的快捷栏。"""
         workspace = QWidget()
         workspace.setObjectName("workspace")
         self.setCentralWidget(workspace)
@@ -180,6 +187,7 @@ class MainWindow(QMainWindow):
         body.addWidget(self.build_plot_panel(), 9)
 
     def resizeEvent(self, event: QResizeEvent):
+        """在窗口较矮时缩小目录标题周围的留白。"""
         super().resizeEvent(event)
         compact = event.size().height() < 720
         if compact == self._compact_workspace:
@@ -189,6 +197,7 @@ class MainWindow(QMainWindow):
         self._catalog_heading.setContentsMargins(16, catalog_padding, 16, catalog_padding)
 
     def build_settings_panel(self):
+        """构造包含数据集、组和图形目录的左栏。"""
         settings = make_panel("settingsPanel")
         settings.setMinimumWidth(276)
         settings.setMaximumWidth(360)
@@ -214,6 +223,7 @@ class MainWindow(QMainWindow):
         return settings
 
     def build_dataset_page(self):
+        """为数据集树提供独立的目录页和边距。"""
         page = QWidget()
         page.setObjectName("datasetPage")
         page.setProperty("role", "catalogPage")
@@ -223,6 +233,7 @@ class MainWindow(QMainWindow):
         return page
 
     def build_plot_panel(self):
+        """构造带标题和 MDI 子窗口容器的绘图区。"""
         panel = make_panel("plotPanel")
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(0, 0, 0, 0)

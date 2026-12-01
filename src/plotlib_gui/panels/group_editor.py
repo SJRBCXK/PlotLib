@@ -1,4 +1,7 @@
-"""Edit a draft for a group bound to one dataset."""
+"""编辑绑定到一个数据集的分组草稿。
+
+成员顺序和样式由编辑器保存，提交信号携带打开时绑定的数据集编号。
+"""
 
 import re
 
@@ -41,6 +44,7 @@ _ORIGINAL = "keep-original"
 
 
 class GroupEditorDialog(QDialog):
+    """编辑绑定到一个数据集的分组成员和样式覆盖。"""
     accepted_config = Signal(int, dict)
     accepted_edit = Signal(int, str, dict)
 
@@ -153,15 +157,18 @@ class GroupEditorDialog(QDialog):
         self._update_order_buttons()
 
     def set_dataset(self, dataset_id: int):
+        """为本次编辑绑定固定的数据集编号。"""
         self._dataset_id = dataset_id
         self._submit.setEnabled(True)
 
     def set_samples(self, samples: Sequence[SampleItem]):
+        """回填可选样品，保留草稿中已勾选的成员。"""
         checked = self._checked_ids() if self._members.count() else self._original_members
         self._samples = list(samples)
         self._fill_members(checked)
 
     def set_values(self, name: str, options: GroupOptions):
+        """回填现有分组，并把组名固定为编辑目标。"""
         self._editing_name = name
         self._original_members = list(options["num"])
         self._original_color = options.get("color")
@@ -176,6 +183,7 @@ class GroupEditorDialog(QDialog):
             self._fill_style(field, options.get(field))
 
     def accept(self):
+        """按新建或编辑模式提交成员及样式变更。"""
         dataset_id = self._dataset_id
         if dataset_id is None:
             return

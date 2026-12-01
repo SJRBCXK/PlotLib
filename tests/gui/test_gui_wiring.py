@@ -1,4 +1,7 @@
-"""接线层（wiring.py）的 offscreen 冒烟测试：面板信号 → Session 动作 → 通知 → 面板刷新，以及两种失败。"""
+"""用离屏 Qt 验证面板信号到会话动作的接线。
+
+调用实际窗口、表单和会话，检查导入、绘图及回填，并区分操作失败和界面刷新出错。
+"""
 
 import gc
 import os
@@ -41,8 +44,7 @@ def app():
     for widget in QApplication.topLevelWidgets():
         widget.close()
         widget.deleteLater()
-    # processEvents 不处理 deleteLater 的待删除事件；不手动处理的话这些对象留到 Python 退出时才拆，
-    # 带 Python 重写方法的 Qt 对象在那时销毁会让测试进程段错误（第三方复核 2026-11-30 复核记录）
+    # 显式处理延迟删除，让仍含 Python 重写方法的 Qt 对象在解释器退出前销毁。
     application.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     application.processEvents()
 
@@ -349,7 +351,7 @@ class PaintCounter(QObject):
 
 def test_busy_indicator_is_painted_before_plotting(workbench, tmp_path, monkeypatch):
     """
-    绘图开始时忙碌提示已经可见、已经画过，光标是等待光标（审阅 II 的 M6）。
+    绘图开始前完成忙碌提示重绘，并将光标设为等待状态。
     画之前让出的那一下里，定时器触发的第二次「绘制」被忽略、关掉表单不出错，只画出一批；
     结束后（成功或失败）提示消失、光标恢复，之后还能照常绘图。
     """
@@ -489,7 +491,7 @@ def test_refresh_errors_go_to_error_hook_not_action(workbench, tmp_path, monkeyp
 def test_error_hook_survives_its_own_failures(workbench, monkeypatch):
     """
     错误钩子自己出问题时：弹窗过程中又进来异常不递归、只弹一个窗；状态栏出错、主窗口已销毁时钩子不再抛出。
-    每种情况下原来的钩子（打印到终端）都收到了全部异常（审阅 II 的 G8）。
+    各种异常都交给原钩子保留终端记录。
     """
     _session, window = workbench
     seen = []
@@ -523,7 +525,7 @@ def test_error_hook_survives_its_own_failures(workbench, monkeypatch):
 def test_plot_opens_windows_and_catalog_follows(workbench, tmp_path, monkeypatch):
     """
     画完开这批的窗口、目录标出可见与当前；关掉窗口目录变「已关闭」，双击重开；隐藏后目录变「已隐藏」，双击恢复；删批次先关窗口再释放图。
-    窗口开、关、隐藏只更新目录里的窗口状态，不整树重建；数据集改名才整树刷新（审阅 II 的 M6）。
+    窗口开关和隐藏仅更新对应目录行的状态，数据集改名触发整树刷新。
     """
     import matplotlib.pyplot as plt
 

@@ -1,4 +1,7 @@
-"""The dataset, group and figure tabs in the workbench catalog."""
+"""提供工作台的「数据集」「组」「图形」目录。
+
+条目按数据集编号或绘图键跟踪身份。批次结构变化时重建目录，图窗状态可以按现有行局部刷新。
+"""
 
 from collections.abc import Mapping, Sequence
 
@@ -55,6 +58,7 @@ _DATASET_SOURCE_ROLE = Qt.ItemDataRole.UserRole + 1
 
 
 class DataSetList(QWidget):
+    """以数据集编号跟踪目录项，并提供数据集操作入口。"""
     current_changed = Signal(object)  # int or None
     preview_requested = Signal(int)
     manage_groups_requested = Signal(int)
@@ -93,6 +97,7 @@ class DataSetList(QWidget):
         self._tree.customContextMenuRequested.connect(self._context_menu)
 
     def set_datasets(self, datasets: Sequence[DatasetItem]):
+        """重建数据集树，并尽量保留按编号识别的当前项。"""
         current_id = self.current_id()
         expanded = {dataset_id: item.isExpanded() for dataset_id, item in self._items.items()}
         with QSignalBlocker(self._tree):
@@ -123,6 +128,7 @@ class DataSetList(QWidget):
         self.set_current(current_id)
 
     def set_current(self, dataset_id: int | None):
+        """静默切换当前数据集，传入 None 时清除选择。"""
         with QSignalBlocker(self._tree):
             item = self._items.get(dataset_id) if dataset_id is not None else None
             if item is None:
@@ -133,6 +139,7 @@ class DataSetList(QWidget):
                 self._tree.scrollToItem(item)
 
     def current_id(self) -> int | None:
+        """返回当前选择的数据集编号或 None。"""
         items = self._tree.selectedItems()
         return items[0].data(0, Qt.ItemDataRole.UserRole) if items else None
 
@@ -255,6 +262,7 @@ class _GroupRow(QStyledItemDelegate):
 
 
 class GroupList(QWidget):
+    """按当前数据集显示分组及其样式小样。"""
     add_requested = Signal(int)  # 旧接线仍连接此信号，迁移后移除。
     edit_requested = Signal(int, str)
     delete_requested = Signal(int, str)
@@ -298,6 +306,7 @@ class GroupList(QWidget):
         self.set_groups(None, [])
 
     def set_groups(self, dataset_id: int | None, groups: Sequence[GroupItem]):
+        """以指定数据集为上下文更新分组列表。"""
         current = self._selected_name() if dataset_id == self._dataset_id else None
         self._dataset_id = dataset_id
         with QSignalBlocker(self._list):
@@ -368,6 +377,7 @@ def _window_indicator(active: bool | None, *, hidden: bool = False) -> QIcon:
 
 
 class ResultTree(QWidget):
+    """显示绘图批次和图形，并提供对应的目录操作。"""
     open_requested = Signal(int, object)
     hide_requested = Signal(int, object)
     delete_batch_requested = Signal(int)
@@ -405,6 +415,7 @@ class ResultTree(QWidget):
         layout.addWidget(self._content)
 
     def set_results(self, batches: Sequence[ResultItem]):
+        """重建批次及图形行，并恢复仍在目录中的选择与展开状态。"""
         current = self._row_key(self._tree.currentItem())
         expanded = {key: item.isExpanded() for key, item in self._rows.items() if len(key) == 1}
         font = self._tree.font()

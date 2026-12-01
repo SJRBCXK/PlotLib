@@ -1,5 +1,6 @@
-"""
-两个后端的对照：DataPlotter(backend='matplotlib') 与 DataPlotter(backend='plotly')
+"""对比 Matplotlib 和 Plotly 的绘图语义。
+
+用同一批样品和分组核对图键、系列数据及顺序，并对各后端的轴和格式进行相应断言。
 
 同一个入口、同一份绘图计划（plan.plan_*），换后端只换「怎么画」，所以：
   - 构造时对分组参数的约定相同（plan.resolve_groups，与后端无关）；
@@ -83,7 +84,7 @@ def test_result_shape_is_uniform(eis_dataset, backend, draw, keys, axes):
     """
     两个后端、四种方法的结果同一形状：figures 的键是计划的 key；每张图（Plotly 是每页）是 DrawnFigure，
     线与 spec.curves 一一对应；axes 单轴图为 {'left'}，双 Y 轴图为 {'left', 'right'}。
-    （2026-11-20 由 test_plotter / test_plotly_backend 各一条合并；Plotly 多页共用一个 Figure 见 test_pages_share_one_figure）
+    Plotly 各页对同一 Figure 的复用由 ``test_pages_share_one_figure`` 检查。
     """
     from plotlib.plot_spec import DrawnFigure
 
@@ -154,7 +155,7 @@ def test_right_formatters_only_touch_right_axis(eis_dataset, backend):
 def test_formatters_checked_before_drawing(eis_dataset, backend):
     """
     渲染前校验回调配置：轴名写错、给不存在的右轴配回调、给右轴配图例回调（一张图只有一个图例，归左轴），
-    库的工厂函数为另一个后端造的回调（含和自定义函数合并过的，审阅 II 的 M1），都明确报错，
+    库的工厂函数为另一个后端生成的回调（含与自定义函数合并的回调）都明确报错，
     而且任何回调都还没执行、没有留下图窗。用户自己写的原生回调不查后端。
     回归：轴名写错或单轴图配了右侧时曾静默忽略；右侧图例曾在左侧回调执行之后才报错；后端不一致曾在渲染中途才崩。
     """
@@ -518,8 +519,10 @@ def test_legend_title_drawn(eis_dataset, backend, draw, expected):
 @BACKENDS
 def test_legend_lists_every_curve(eis_dataset, backend):
     """
-    图例按计划里的曲线显式生成，一条一项、一项不漏（2026-11-25）：样品名以 '_' 开头或为空时 matplotlib 自动收集会跳过它；
-    只有一条曲线时 Plotly 默认不显示图例（写了 legend_title 也看不到）。双 Y 轴先左后右。
+    图例按绘图计划逐条列出曲线，双 Y 轴按左轴、右轴的顺序排列。
+
+    用空名称和下划线开头的名称覆盖 Matplotlib 自动过滤的情况，用单条曲线
+    覆盖 Plotly 默认隐藏图例的情况。
     """
     eis_dataset.names[0:3] = ['_S0'] * 3
     eis_dataset.names[3:6] = [''] * 3
@@ -562,7 +565,7 @@ def test_legend_lists_every_curve(eis_dataset, backend):
 
 
 # ══════════════════════════════════════════════
-# 55576fb 复审的回归（2026-11-20）
+# 两个后端共用的边界与回归场景。
 # ══════════════════════════════════════════════
 @BACKENDS
 def test_numeric_sample_names(make_dataset, backend):

@@ -1,5 +1,6 @@
-"""
-按样品和通道组织的数值数据集，以及访问数据列的视图。
+"""按样品和通道组织的数值数据集，以及访问数据列的视图。
+
+数据矩阵按列与名称、单位和样品号等元数据对齐。列视图通过所在数据集读写这份元数据，依赖通道索引的操作会先检查数据集状态。
 """
 from collections.abc import Iterator, Mapping
 from types import MappingProxyType
@@ -77,6 +78,7 @@ class Column:
 
     @name.setter
     def name(self, value: str):
+        """检查字符串类型并更新数据集中的列名。"""
         self._dataset.names[self._idx] = _require_str('name', value)
 
     @property
@@ -91,6 +93,7 @@ class Column:
 
     @unit.setter
     def unit(self, value: str):
+        """写入单位并校验同一通道在各样品中的一致性。"""
         self._set_checked('units', _require_str('unit', value))
 
     @property
@@ -105,6 +108,7 @@ class Column:
 
     @sample_idx.setter
     def sample_idx(self, value: int | np.integer):
+        """写入规范化的样品号并重建派生通道索引。"""
         self._set_checked('sample_idx', _require_sample_idx(value))
 
     def _set_checked(self, field: str, value) -> None:
@@ -134,6 +138,7 @@ class Column:
 
     @data.setter
     def data(self,value: np.ndarray):
+        """将数值写入数据矩阵中对应的整列。"""
         self._dataset.data[:, self._idx] = value
 
     @property

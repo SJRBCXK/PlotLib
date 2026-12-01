@@ -1,4 +1,6 @@
-"""读方向：Session 里的记录 → 组件要的普通数据（`view_types` 里的 ``…Item`` / ``…Option``）。不导入 Qt。
+"""将会话中的数据与绘图结果转换为面板可显示的条目。
+
+用数据集编号、批次号和图键维持身份，界面可以单独处理同名显示、排序和可选来源。
 
 每个函数只读、不改，每次调用现算一份新数据，接线层收到 Session 的通知后调用，再交给组件的 ``set_…`` 方法。
 跟数据集有关的函数收 `DataSet` 或 `Group` 本身，不收编号：接线层自己 ``session.entry(编号)`` 取出来（读直接读）。
@@ -27,11 +29,10 @@ type WindowKey = tuple[int, FigureKey]      # (批次编号, 图的键)；Plotly
 
 def dataset_options(session: Session) -> list[DatasetOption]:
     """
-    绘图表单的数据集下拉：每个数据集一项，按编号顺序。
+    生成按数据集编号排序的绘图表单下拉选项。
 
-    下拉里只有名称，同名的数据集（如 ``A/data.csv`` 和 ``B/data.csv``）会分不清（第三方复核 2026-11-30 第 5 条），
-    所以同名的几项在名称后补上来源，依次试：所在文件夹名（派生的用父数据集名）→ 完整文件夹路径 → 编号，
-    取第一个能把它们区分开的。不重名的照常只显示名称；目录行也照常只显示名称。
+    同名的选项在名称后附上足以区分来源的信息。优先使用文件夹名或父数据集名，
+    其次尝试完整文件夹路径，最后使用编号。其余选项和目录行只显示名称。
     """
     entries = list(session.datasets.values())
     same_name: dict[str, list[DatasetEntry]] = {}
@@ -80,7 +81,7 @@ def dataset_items(session: Session) -> list[DatasetItem]:
         ``parent`` 对导入的数据集为 None，对派生的为来源编号。来源已删除时仍是原编号，
         编号只增不重用，所以它不会指到别的数据集上，目录找不到父项就显示在顶层。
         ``source`` 是悬停提示的第二行：导入的为完整文件路径，派生的为父数据集名称（父数据集已删除时为 ``#编号``）。
-        目录行只显示名称，同名的数据集靠它分辨（第三方复核 2026-12-01 第 1 条）。
+        悬停提示用于区分目录中的同名数据集。
     """
     return [{'id': entry.id, 'name': entry.name, 'parent': _parent_id(entry), 'source': _source_detail(session, entry)}
             for entry in session.datasets.values()]

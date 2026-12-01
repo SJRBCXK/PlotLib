@@ -1,5 +1,7 @@
-"""
-测试对象：重排工具生成的 groups 代码（tools/data_reorder_qt.py）
+"""验证 Qt 重排工具生成的脚本分组配置。
+
+执行生成的代码并用其创建实际分组，检查样品成员和标准样式。
+
   - 生成的代码能直接执行，得到的配置能被 Group 接受（单样品组和多样品组）；
   - 线型是标准写法（见 src/plotlib/style.py）：前 4 组依次为
     'solid' / 'dash' / 'dashdot' / 'dot'，之后是自定义虚线 (on, off)。
@@ -37,6 +39,7 @@ def linestyles(groups):
 
 
 def test_qt_groups_code_is_standard():
+    """工具输出的标准线型、组名和成员可直接由 Group 读取。"""
     pytest.importorskip('PySide6')
     from tools.data_reorder_qt import ReorderLogic
 
@@ -55,6 +58,7 @@ EXPECTED_ORDINALS = {0: '1st', 1: '2nd', 2: '3rd', 3: '4th', 9: '10th',
 
 
 def test_ordinal_names():
+    """检查常见编号和特殊尾数的英文序数词组名。"""
     pytest.importorskip('PySide6')
     from tools.data_reorder_qt import ReorderLogic
 

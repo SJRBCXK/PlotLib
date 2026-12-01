@@ -1,11 +1,8 @@
-"""
-测试对象：src/plotlib/plan.py 里生成计划用的公共函数（2026-11-20 前在 plot_common.py）
+"""验证绘图计划共用的配色、分组和取数函数。
 
-color_positions(sample_ids)：样品号 → 色带位置（0 ~ 1 之间）。
-规则：去重、排序后，位置 = 排名 ÷ 样品数。
-  - 样品号连续时与旧公式「样品号 ÷ 样品数」结果相同，已有图的颜色不变；
-  - 样品号不连续（如 select 后只剩 0、5、9）时也不越界；
-  - 最大位置是 (n-1)/n，用不到色带末端（plasma 末端是浅黄色，白底上看不清）。
+色带位置按去重排序后的排名除以样品数。连续编号与稀疏编号都用这条规则，
+最末样品的位置小于 1，避开某些色带在白底上难以辨认的末端颜色。
+其余用例检查分组身份、X/Y 通道取数和取数行数。
 """
 import pytest
 
@@ -18,9 +15,10 @@ from plotlib.plan import color_positions
     ([9, 0, 5, 5, 0], {0: 0, 5: 1/3, 9: 2/3}),     # 乱序、重复：sample_idx 每列记一次样品号
     ([7],             {7: 0}),                     # 单个样品：0/1，不会除以零
     ([],              {}),                         # 没有样品就没有映射
-    (iter([9, 0, 5, 5]), {0: 0, 5: 1/3, 9: 2/3}),  # 迭代器只能读一遍（审阅 II 的 K11：曾除以零）
+    (iter([9, 0, 5, 5]), {0: 0, 5: 1/3, 9: 2/3}),  # 从一次性迭代器同时得到编号和数量
 ], ids=['sparse', 'contiguous', 'unordered_repeated', 'single', 'empty', 'iterator'])
 def test_color_positions(sample_ids, expected):
+    """相同样品号去重后排序，并按样品个数均分色带区间。"""
     assert color_positions(sample_ids) == pytest.approx(expected)
 
 

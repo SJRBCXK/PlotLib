@@ -1,7 +1,7 @@
 # PlotLib 内核记录
 
-> 2026-12-01 从原 `KERNEL_WORK_PLAN.md` 整体搬来的**原文**（只换了每一块的大标题，正文未改）。现状、原则、架构和路线在 `kernel/kernel_plan.md`。
-> 原文里的「本文」「第 N 节」指原 `KERNEL_WORK_PLAN.md` 的章节：第 1～3、5、6 节现在在 `kernel_plan.md`，第 4 节在下面第 2 节，第 7 节在下面第 1 节。新记录追加到第 1 节末尾。
+> 2026-12-01 从原 `KERNEL_WORK_PLAN.md` 整体搬来的**原文**（只换了各块的大标题）。现状、原则、架构和路线见 [内核计划](../kernel_plan.md)。
+> 原文里的「本文」「第 N 节」指原 `KERNEL_WORK_PLAN.md` 的章节：第 1～3、5、6 节在内核计划中，第 4 节在下面第 2 节，第 7 节在下面第 1 节。2026-12-02 起新增记录查 [按日索引](README.md)。
 
 ## 1. 执行记录（原 `KERNEL_WORK_PLAN.md` 第 7 节）
 
@@ -1474,7 +1474,7 @@ backends/matplotlib_backend.py      backends/plotly_backend.py
   - 复现了：K2、K3、K5、K6、K7、K8、K9（0 列的表）；
   - 读代码确认的：K1（只有用户自己设置的次刻度格式器返回空字符串时才会触发）、K4（GPT 补了能触发的复现）；
   - 与审阅描述不符的：只有表头的表格能正常读入；K10 的 `%` 不会触发插值，降为低优先级。
-- **回复**：后端 [`third_party_ii_claude_reply.md`](../reviews/third_party_ii_claude_reply.md)，前端 [`third_party_ii_gpt_reply.md`](../reviews/third_party_ii_gpt_reply.md)。审阅方在 [审阅 II 第六节](../reviews/third_party_ii.md) 综合两份回复给出最终提议，用户同意。和后端回复不同的裁决有：
+- **回复**：后端 [`third_party_ii_claude_reply.md`](../../reviews/third_party_ii_claude_reply.md)，前端 [`third_party_ii_gpt_reply.md`](../../reviews/third_party_ii_gpt_reply.md)。审阅方在 [审阅 II 第六节](../../reviews/third_party_ii.md) 综合两份回复给出最终提议，用户同意。和后端回复不同的裁决有：
   - K3 改为「全部校验通过后再一次写回原字典」，保留 3.1「成功时原地整理 `num`」的约定（GPT 指出后端回复漏看了这条决定）；
   - K7 分两种情况：组装列时补 NaN，逐行计算遇到行数不同就报错；
   - M1 只做两处小修；M2 的异常基类按需渐进。
@@ -1661,7 +1661,7 @@ backends/matplotlib_backend.py      backends/plotly_backend.py
 
 ##### 计划原文（原内核计划 5.3，2026-12-01 归档）
 
-来源：[审阅 II](../reviews/third_party_ii.md) 第二节和第六节「审阅方最终提议」，以及 [后端回复](../reviews/third_party_ii_claude_reply.md)、[前端回复](../reviews/third_party_ii_gpt_reply.md)。
+来源：[审阅 II](../../reviews/third_party_ii.md) 第二节和第六节「审阅方最终提议」，以及 [后端回复](../../reviews/third_party_ii_claude_reply.md)、[前端回复](../../reviews/third_party_ii_gpt_reply.md)。
 每条先写测试，确认它在当前代码上失败再修；一类行为一条测试。按下面的顺序做，前三条是「失败不改状态」：
 
 | # | 条目 | 改法 | 验收要点 |
@@ -1889,6 +1889,11 @@ Plotly backend，删除 `InteractivePlotter`（6.7）→ Plotly 按组翻页（6
 
 第 3 步验收：相同选列与分组配置下，两个 backend 得到相同的数据、标签和分组顺序（同一份计划交给两个 backend）。
 第 4 步验收：旧的 matplotlib 测试行为不变；切换 backend 后曲线数量、数据、标签、顺序一致。
+
+### 内核源码与测试注释整理（2026-12-02）
+
+- 核对库模块职责、公开方法的调用约定及测试场景。保留 numpydoc 的英文节标题和中文正文，补齐固定尺寸 HTML 导出的可运行示例。
+- 去掉文档字符串后的 Python 语法树一致。HTML 导出示例和 Sphinx 严格构建通过，Pyright 0 错误，全量 677 项通过。 [协作交付](../../collab/threads/2026-12-02.md#2026-12-02--源码与测试注释整理--前端--交付)
 
 ## 2. 柱状图、散点图设计（原 `KERNEL_WORK_PLAN.md` 第 4 节「下一阶段：柱状图、散点图（2026-11-23 设计）」）
 

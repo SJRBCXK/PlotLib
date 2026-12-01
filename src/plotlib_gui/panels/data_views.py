@@ -1,4 +1,7 @@
-"""Read-only sample and numeric previews of a dataset."""
+"""显示数据集的样品列表、通道及数值预览。
+
+表格模型按位置读取接线提供的数据，用户筛选样品和通道时保留其真实编号。
+"""
 
 from cmath import isnan
 from collections.abc import Callable, Sequence
@@ -101,7 +104,7 @@ class _ValueDelegate(QStyledItemDelegate):
 
 
 class DataPreview(QDialog):
-    """Show one dataset using column metadata and a per-cell reader supplied by the host."""
+    """通过接线提供的列元数据和单元格读取回调显示一个数据集。"""
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -186,6 +189,7 @@ class DataPreview(QDialog):
         self._refresh_table()
 
     def set_dataset(self, dataset_id: int | None, title: str = ""):
+        """切换预览对象，并在数据集改变时清空原来的列和数据源。"""
         if self._dataset_id != dataset_id:
             self._dataset_id = dataset_id
             self._rows = 0
@@ -194,6 +198,7 @@ class DataPreview(QDialog):
         self._dataset_name.set_full_text(title if dataset_id is not None else "")
 
     def set_columns(self, columns: Sequence[PreviewColumnItem]):
+        """回填列元数据，并更新按实际样品和通道编号筛选的选项。"""
         self._columns = [column.copy() for column in columns]
         samples: dict[int, str] = {}
         channels: dict[int, str] = {}
@@ -214,6 +219,7 @@ class DataPreview(QDialog):
         self._refresh_table()
 
     def set_source(self, row_count: int, read_value: CellReader | None):
+        """设置可读行数和单元格回调，传入 None 清空数值预览。"""
         self._rows = row_count if read_value is not None else 0
         self._reader = read_value
         self._refresh_table()
@@ -285,6 +291,7 @@ class _SampleModel(QAbstractTableModel):
 
 
 class SampleTable(QWidget):
+    """显示数据集的样品与通道摘要，并支持按样品编号选择。"""
     selection_changed = Signal(int, list)  # dataset_id and sample IDs
 
     def __init__(self):
@@ -320,21 +327,26 @@ class SampleTable(QWidget):
         layout.addWidget(self._content)
 
     def set_dataset(self, dataset_id: int | None):
+        """切换样品表对应的数据集，并清空旧数据集的样品和通道。"""
         if self._dataset_id != dataset_id:
             self._dataset_id = dataset_id
             self._replace([], [], set())
 
     def set_samples(self, samples: Sequence[SampleItem]):
+        """替换样品列表，并保留仍存在的样品选择。"""
         self._replace(samples, self._model.channels, set(self.selected_ids()))
 
     def set_channels(self, channels: Sequence[ChannelItem]):
+        """设置用于表头摘要的通道信息。"""
         self._replace(self._model.samples, channels, set(self.selected_ids()))
 
     def selected_ids(self) -> list[int]:
+        """按当前选择返回实际样品编号。"""
         rows = sorted(index.row() for index in self._table.selectionModel().selectedRows())
         return [self._model.samples[row]["id"] for row in rows]
 
     def showEvent(self, event: QShowEvent):
+        """表格显示时，按字体和标题内容调整列宽。"""
         super().showEvent(event)
         self._fit_headers()
 

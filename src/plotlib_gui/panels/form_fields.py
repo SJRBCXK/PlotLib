@@ -1,4 +1,7 @@
-"""Reusable form fields and their visual style samples."""
+"""提供可复用的选项、数值和颜色输入部件。
+
+表单用稳定的选项值回填和读取控件。颜色及图案小样为显示服务。
+"""
 
 from collections.abc import Iterable, Iterator
 from contextlib import ExitStack, contextmanager
@@ -26,6 +29,7 @@ from plotlib_gui.view_types import ColorValue
 
 @contextmanager
 def blocked_signals(*controls: QObject) -> Iterator[None]:
+    """在一组控件批量回填期间暂停其信号，并恢复原阻塞状态。"""
     with ExitStack() as stack:
         for control in controls:
             stack.enter_context(QSignalBlocker(control))
@@ -33,6 +37,7 @@ def blocked_signals(*controls: QObject) -> Iterator[None]:
 
 
 class ChoiceField(QComboBox):
+    """按选项载荷而非显示文字存取当前值的下拉框。"""
     def __init__(self, choices: Iterable[tuple[str, object]] = ()):
         super().__init__()
         self.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -41,14 +46,17 @@ class ChoiceField(QComboBox):
             self.addItem(label, value)
 
     def set_value(self, value):
+        """按选项载荷选择已有行，找不到时清除当前项。"""
         self.setCurrentIndex(self.findData(value))
 
     def has_enabled_selection(self) -> bool:
+        """检查当前项有效且可供用户选择。"""
         model = self.model()
         index = model.index(self.currentIndex(), self.modelColumn(), self.rootModelIndex())
         return index.isValid() and bool(model.flags(index) & Qt.ItemFlag.ItemIsEnabled)
 
     def set_choices(self, choices: Iterable[tuple[str, object]], value, missing_label: str | None = None):
+        """静默回填选项，可用一条禁用提示保留缺失值。"""
         with QSignalBlocker(self):
             self.clear()
             for label, option in choices:
@@ -64,6 +72,7 @@ class ChoiceField(QComboBox):
 
 
 class NumberField(QLineEdit):
+    """可选的浮点输入，支持科学计数法和点作小数分隔符。"""
     def __init__(self, placeholder: str):
         super().__init__()
         self.setPlaceholderText(placeholder)
@@ -75,28 +84,35 @@ class NumberField(QLineEdit):
         self.setValidator(validator)
 
     def number(self) -> float | None:
+        """返回完整数值，空字段或未编辑完整时返回 None。"""
         return float(self.text()) if self.text() and self.hasAcceptableInput() else None
 
     def set_number(self, value: float | None):
+        """填入数值，None 对应空输入。"""
         self.setText("" if value is None else str(value))
 
     def input_complete(self) -> bool:
+        """判断字段为空或已经形成可解析的浮点数。"""
         return not self.text() or self.hasAcceptableInput()
 
 
 class IntegerField(QLineEdit):
+    """可选的非负整数输入。"""
     def __init__(self, placeholder: str):
         super().__init__()
         self.setPlaceholderText(placeholder)
         self.setValidator(QRegularExpressionValidator(QRegularExpression(r"[0-9]+"), self))
 
     def number(self) -> int | None:
+        """返回完整整数，空字段或未编辑完整时返回 None。"""
         return int(self.text()) if self.text() and self.hasAcceptableInput() else None
 
     def set_number(self, value: int | None):
+        """填入整数，None 对应空输入。"""
         self.setText("" if value is None else str(value))
 
     def input_complete(self) -> bool:
+        """判断字段为空或已经形成可解析的整数。"""
         return not self.text() or self.hasAcceptableInput()
 
 
@@ -133,6 +149,7 @@ _HATCHES = {
 
 
 def preview_color(value) -> QColor:
+    """把颜色文字或 RGB 三元组转换成 Qt 预览颜色。"""
     if isinstance(value, str):
         return QColor(value)
     if isinstance(value, (list, tuple)) and len(value) == 3:
@@ -141,6 +158,7 @@ def preview_color(value) -> QColor:
 
 
 def style_icon(field: str, value) -> QIcon:
+    """绘制普通态和选中态均清晰的样式图标。"""
     icon = QIcon()
     style_name = value if isinstance(value, str) else ""
     for mode, ink in ((QIcon.Mode.Normal, QColor("#0f172a")), (QIcon.Mode.Selected, QColor("#ffffff"))):
@@ -175,6 +193,7 @@ def style_icon(field: str, value) -> QIcon:
 # Color field
 
 class ColorField(QPushButton):
+    """保存可选颜色，并用按钮展示当前样式小样。"""
     changed = Signal(object)
 
     def __init__(self):
@@ -189,9 +208,11 @@ class ColorField(QPushButton):
         self.set_value(None)
 
     def value(self) -> ColorValue | None:
+        """返回当前颜色覆盖，None 表示采用默认。"""
         return self._value
 
     def set_value(self, value: ColorValue | None):
+        """回填颜色并刷新预览按钮。"""
         self._value = value
         has_value = value is not None
         if self.property("hasValue") != has_value:

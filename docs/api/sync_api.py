@@ -10,9 +10,8 @@
     python docs/api/sync_api.py
 
 - 版本号：`read_version` 从 pyproject.toml 读，conf.py 用它设 ``release`` 和网页标题，改版本只改 pyproject 一处；
-- 登记新对象：``plotlib.__all__`` 里还没写进 reference.rst 的名字，自动加到同一模块的对象所在的分节末尾
-  （同模块里优先找导出的对象，比如 plot_spec 的新样式对象进「样式对象」节而不是 DrawnFigure 所在的「绘图」节）；
-  没有同模块分节的，放进末尾的「其他」节（没有就新建），之后可以手动挪到合适的位置。
+- 登记新对象：检查 ``plotlib`` 和 ``plotlib_prep`` 各自的 ``__all__``，
+  优先放入同一模块的公开对象所在分节。找不到同模块分节时使用对应包的其他接口分节。
 
 检查会列出缺少的公开对象、重复条目和无法解析的路径。改名或删除的对象需要同步处理旧条目和引用。
 """
@@ -29,10 +28,9 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[2]
 REFERENCE = Path(__file__).resolve().parent / 'reference.rst'
 PACKAGE = 'plotlib'
-OTHER_TITLE = '其他'
-_OTHER_SECTION = [
-    OTHER_TITLE,
-    '----',                     # 两个汉字占四个字符宽，下划线不能比标题短
+PACKAGES = (PACKAGE, 'plotlib_prep')
+_OTHER_TITLES = {PACKAGE: '其他', 'plotlib_prep': '其他预处理接口'}
+_OTHER_SECTION_BODY = [
     '',
     '以下对象由 ``docs/api/sync_api.py`` 自动登记，可以移到合适的分节。',
     '',
@@ -104,7 +102,7 @@ def _resolve(path: str) -> Any:
 def _qualified(module: str, entry: str) -> str:
     """将当前模块下的条目转换为完整的导入路径。"""
     entry = entry.removeprefix('~')
-    return entry if entry.startswith(f'{PACKAGE}.') else f'{module}.{entry}'
+    return entry if entry.partition('.')[0] in PACKAGES else f'{module}.{entry}'
 
 
 def _registered(lines: list[str], blocks: list[_Block]) -> list[str]:
@@ -121,11 +119,14 @@ def _registered(lines: list[str], blocks: list[_Block]) -> list[str]:
 
 def reference_problems(text: str) -> list[str]:
     """列出缺失的公开对象、重复条目和无法导入的参考路径。"""
-    package = importlib.import_module(PACKAGE)
     lines = text.splitlines()
     registered = Counter(_registered(lines, _parse(lines)))
-    problems = [f'缺少公开接口：{PACKAGE}.{name}'
-                for name in package.__all__ if f'{PACKAGE}.{name}' not in registered]
+    problems = [
+        f'缺少公开接口：{package}.{name}'
+        for package in PACKAGES
+        for name in importlib.import_module(package).__all__
+        if f'{package}.{name}' not in registered
+    ]
     for target, count in registered.items():
         if count > 1:
             problems.append(f'重复登记：{target}')
@@ -136,21 +137,23 @@ def reference_problems(text: str) -> list[str]:
     return problems
 
 
-def _target_block(blocks: list[_Block], module: str, exported: set[str]) -> _Block | None:
+def _target_block(blocks: list[_Block], package: str, module: str, exported: set[str]) -> _Block | None:
     """
-    选一个块放新名字：块里有同模块的对象（导出的优先）；都没有就用「其他」节的块；还没有「其他」节返回 None。
+    在当前包内优先选择含同模块公开对象的块，其次使用该包的其他接口分节。
     """
     best, best_score = None, 0
-    for block in blocks:
+    package_blocks = [block for block in blocks if block.module.partition('.')[0] == package]
+    for block in package_blocks:
         for _, entry in block.entries:
-            if getattr(_resolve(_qualified(block.module, entry)), '__module__', None) != module:
+            target = _qualified(block.module, entry)
+            if getattr(_resolve(target), '__module__', None) != module:
                 continue
-            score = 2 if entry in exported else 1
+            score = 2 if target in exported else 1
             if score > best_score:
                 best, best_score = block, score
     if best is not None:
         return best
-    return next((block for block in blocks if block.title == OTHER_TITLE), None)
+    return next((block for block in package_blocks if block.title == _OTHER_TITLES[package]), None)
 
 
 def sync_reference(text: str, names: list[str] | None = None) -> tuple[str, list[str]]:
@@ -162,7 +165,7 @@ def sync_reference(text: str, names: list[str] | None = None) -> tuple[str, list
     text : str
         reference.rst 的内容。
     names : list of str, optional
-        要确认登记的名字（``plotlib`` 下的属性名）；默认是 ``plotlib.__all__``。
+        指定时仅登记这些 ``plotlib`` 属性名。省略时同步两个包的 ``__all__``。
 
     Returns
     -------
@@ -171,20 +174,25 @@ def sync_reference(text: str, names: list[str] | None = None) -> tuple[str, list
     added : list of str
         这次新登记的名字。
     """
-    package = importlib.import_module(PACKAGE)
-    exported = set(package.__all__)
-    names = list(package.__all__) if names is None else names
+    packages = {package: importlib.import_module(package) for package in PACKAGES}
+    exported = {f'{package}.{name}' for package, obj in packages.items() for name in obj.__all__}
+    requested = (
+        [(package, name) for package, obj in packages.items() for name in obj.__all__]
+        if names is None else [(PACKAGE, name) for name in names]
+    )
     ends_with_newline = text.endswith('\n')
     lines = text.rstrip('\n').split('\n')
     added = []
-    for name in names:
+    for package, name in requested:
         blocks = _parse(lines)              # 每加一个重新解析：插入会挪动后面的行号
-        if f'{PACKAGE}.{name}' in _registered(lines, blocks):
+        if f'{package}.{name}' in _registered(lines, blocks):
             continue
-        module = getattr(package, name).__module__
-        block = _target_block(blocks, module, exported)
+        module = getattr(packages[package], name).__module__
+        block = _target_block(blocks, package, module, exported)
         if block is None:
-            lines += [''] + _OTHER_SECTION + [_INDENT + name]
+            title = _OTHER_TITLES[package]
+            lines += ['', f'.. currentmodule:: {package}', '', title, '-' * (2 * len(title)),
+                      *_OTHER_SECTION_BODY, _INDENT + name]
         else:
             lines.insert(block.entries[-1][0] + 1, _INDENT + name)
         added.append(name)

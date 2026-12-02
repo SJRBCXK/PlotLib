@@ -6,22 +6,28 @@
 import io
 import os
 import struct
+import tempfile
+import time
+from pathlib import Path
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+# 离屏 WebEngine 测试需要使用软件渲染，以免 Chromium 尝试使用 GPU 时挂起。
+os.environ.setdefault('QTWEBENGINE_CHROMIUM_FLAGS', '--disable-gpu')
 
 import pytest
 
 pytest.importorskip('PySide6')
 from plotlib_gui.figure_windows import FigureWindows  # noqa: E402  先于 QApplication 导入 QtWebEngine
+from plotlib_gui.web_pages import page_server  # noqa: E402
 
 import matplotlib.pyplot as plt  # noqa: E402
 import plotly.graph_objects as go  # noqa: E402
 from matplotlib.backends.backend_qt import NavigationToolbar2QT  # noqa: E402
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg  # noqa: E402
 from PySide6.QtWebEngineWidgets import QWebEngineView  # noqa: E402
-from PySide6.QtCore import QEvent, QSize  # noqa: E402
+from PySide6.QtCore import QEvent, QEventLoop, QSize, Qt, QTimer  # noqa: E402
 from PySide6.QtGui import QResizeEvent  # noqa: E402
-from PySide6.QtWidgets import QApplication, QMdiArea  # noqa: E402
+from PySide6.QtWidgets import QApplication, QMdiArea, QWidget  # noqa: E402
 
 
 @pytest.fixture
@@ -41,6 +47,20 @@ def area():
 def live_windows(area):
     QApplication.processEvents()
     return {window.windowTitle(): window for window in area.subWindowList() if not window.isHidden()}
+
+
+def page_result(view, script, timeout=15):
+    """在网页里反复执行脚本，直到结果为真或超时，返回最后一次结果。网页加载是异步的，只能等。"""
+    results = []
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        loop = QEventLoop()
+        view.page().runJavaScript(script, 0, lambda value: (results.append(value), loop.quit()))
+        QTimer.singleShot(200, loop.quit)
+        loop.exec()
+        if results and results[-1]:
+            break
+    return results[-1] if results else None
 
 
 def test_states_limit_and_active_window(area):
@@ -99,7 +119,8 @@ def test_close_batch_closes_visible_and_hidden(area):
 
 
 def test_window_content_follows_backend(area):
-    """matplotlib：图挂到 Qt 画布上并配工具条。Plotly：页面写成临时文件加载，plotly.js 只写一份，关窗删页面。"""
+    """matplotlib：图挂到 Qt 画布上并配工具条。Plotly：页面从内存经 plotlib:// 加载（含共用的 plotly.js），不写磁盘；关窗释放这一页。"""
+    leftovers = set(Path(tempfile.gettempdir()).glob('plotlib-gui-*'))
     figures = FigureWindows(area)
     mpl = plt.figure()
     figures.show((1, 'main'), 'mpl', mpl)
@@ -109,18 +130,74 @@ def test_window_content_follows_backend(area):
     assert window.findChild(NavigationToolbar2QT) is not None
 
     pages = []
-    for batch_id in (2, 3):
-        plotly = go.Figure(go.Scatter(x=[0, 1], y=[1, 2]), layout={'width': 640, 'height': 480})
+    for batch_id, traces in ((2, 1), (3, 2)):          # 两批曲线数不同，区分各自加载的是不是自己那一页
+        plotly = go.Figure([go.Scatter(x=[0, 1], y=[i, i + 1]) for i in range(traces)], layout={'width': 640, 'height': 480})
         figures.show((batch_id, None), f'plotly {batch_id}', plotly)
         view = live_windows(area)[f'plotly {batch_id}'].findChild(QWebEngineView)
-        page = view.page().requestedUrl().toLocalFile()     # load 是异步的，url() 此时可能还是空的
-        assert page.endswith('.html') and os.path.exists(page)
+        page = view.page().requestedUrl()                   # load 是异步的，url() 此时可能还是空的
+        assert page.scheme() == 'plotlib' and page in page_server()
+        # plotly.js 也从内存交出：Plotly 加载了，图里画出了这一批的曲线
+        script = "typeof Plotly === 'undefined' ? 0 : document.querySelectorAll('.scatterlayer .trace').length"
+        assert page_result(view, script) == traces, batch_id
         pages.append(page)
-    directory = os.path.dirname(pages[0])
-    assert sorted(os.listdir(directory)) == sorted(['plotly.min.js', *map(os.path.basename, pages)])
+    assert set(Path(tempfile.gettempdir()).glob('plotlib-gui-*')) == leftovers     # 没有在磁盘上留临时文件夹
 
     figures.close_batch(2)
-    assert not os.path.exists(pages[0]) and os.path.exists(pages[1])
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert pages[0] not in page_server() and pages[1] in page_server()
+
+
+class RecordingView(QWidget):
+    """网页视图的替身：不启动 Chromium 的普通控件，只记下收到的尺寸变化。"""
+
+    def __init__(self, title):
+        super().__init__()
+        self.title = title
+        self.resizes = 0
+
+    def resizeEvent(self, event):
+        self.resizes += 1
+        super().resizeEvent(event)
+
+
+def test_plotly_views_refresh_after_top_level_state_change(area, monkeypatch):
+    """主窗口切换状态后，可见的 Plotly 窗口都把尺寸改一下再改回；隐藏的、最小化的网页视图不受影响，尺寸最后不变。
+    主窗口变成最小化时不改（那时改尺寸会让恢复时先白一下）。
+
+    Windows 上主窗口切换状态后，网页画面有时没被重新送上屏幕，绘图区整块发黑（GUI 计划第 7 节第 14 条）。
+    视图尺寸一变画面就会重新生成；黑屏本身离屏复现不了，这里只保证尺寸确实变过、又回到原样。
+    网页视图换成替身：要测的是图窗管理的逻辑；离屏平台上改过顶层窗口状态、再销毁真实网页视图，Chromium 会间歇让进程中止
+    （真实 Windows 平台反复验证不会）。真实网页的加载见 test_window_content_follows_backend。
+    """
+    monkeypatch.setattr(FigureWindows, '_web_view', lambda self, window_id, title, figure: RecordingView(title))
+    figures = FigureWindows(area)
+    titles = ['first', 'second', 'hidden', 'minimized']
+    for batch_id, title in enumerate(titles, start=1):
+        figures.show((batch_id, None), title, go.Figure(layout={'width': 320, 'height': 240}))
+    figures.hide((3, None))
+    figures.show((5, 'main'), 'mpl', plt.figure())
+    QApplication.processEvents()
+    next(window for window in area.subWindowList() if window.windowTitle() == 'minimized').showMinimized()
+    QApplication.processEvents()
+    views = {view.title: view for view in area.findChildren(RecordingView)}
+    sizes = {title: view.size() for title, view in views.items()}
+    still = {title: views[title].resizes for title in ('hidden', 'minimized')}
+
+    top = area.window()
+    states = [Qt.WindowState.WindowMaximized, Qt.WindowState.WindowNoState,
+              Qt.WindowState.WindowMinimized, Qt.WindowState.WindowNoState]
+    for state in states:
+        before = {title: view.resizes for title, view in views.items()}
+        top.setWindowState(state)
+        loop = QEventLoop()
+        QTimer.singleShot(800, loop.quit)       # 等延迟的那一次也走完
+        loop.exec()
+        if state == Qt.WindowState.WindowMinimized:
+            assert {title: view.resizes for title, view in views.items()} == before
+        else:
+            assert views['first'].resizes > before['first'] and views['second'].resizes > before['second'], state
+        assert {title: view.size() for title, view in views.items()} == sizes, state
+    assert {title: views[title].resizes for title in still} == still
 
 
 def test_matplotlib_window_scales_figure_without_resizing_it(area):

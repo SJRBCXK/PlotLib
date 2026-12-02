@@ -229,8 +229,8 @@ def test_import_does_not_need_tkinter():
 
 def test_sample_count_exact_for_any_width(make_dataset):
     """
-    回归（第三方审查 A）：每样品 49 列、共 98 列时，int(98 * (1/49)) 得 1，
-    第二个样品被静默丢掉，后面的校验也照着错的样品数通过。样品数应由整数除法得出。
+    验证 98 列按每样品 49 列读取时得到两个样品。
+    用倒数相乘再取整可能得到 1，整数除法可保留正确的样品数。
     """
     units = [f"U{i}" for i in range(48)]
     row = list(range(48))

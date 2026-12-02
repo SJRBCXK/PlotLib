@@ -10,6 +10,7 @@ PlotLib 按样品和通道组织数据，并通过共同的绘图接口生成 Ma
 - `DataProcessLayer`：按样品、列名、单位选列；
 - `DataTransformer`：逐样品计算（自定义函数、范数、每列汇总成一个值）；
 - `Group`：样品分组，用于分组绘图和逐分组计算（含组内汇总）；
+- `GroupBuilder`：批量编排分组配置，按样品名自然排序，按组数或每组数量切分，生成组名、线型和脚本代码；
 - `DataPlotter`：通过 `plot` 绘制折线和散点。用 `Layer` 指定各图层的通道、画法和 Y 轴，
   用 `ScatterMap` 将通道值映射到散点颜色或大小。`plot_bars` 支持并排或堆叠的柱状图及误差棒。
 - `LineStyle`、`ScatterStyle`、`BarStyle`、`ColorbarStyle`、`AxisStyle`、`FrameStyle`、`LegendStyle`、`TickStyle`：
@@ -36,7 +37,7 @@ from .formatters import (
     make_lines_formatter,
     make_scatter_formatter,
 )
-from .group import Group
+from .group import Group, GroupBuilder
 from .plan import color_positions
 from .plot_spec import (AxesFormatter, AxisStyle, BarStyle, ColorbarStyle, FrameStyle, Layer, LegendStyle, LineStyle,
                         ScatterMap, ScatterStyle, TickStyle)
@@ -55,6 +56,7 @@ __all__ = [
     'make_legend_formatter',
     'combine_formatters',
     'Group',
+    'GroupBuilder',
     # 绘图的图层与按轴回调
     'Layer',
     'ScatterMap',

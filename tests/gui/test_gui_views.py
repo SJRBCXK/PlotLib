@@ -14,7 +14,7 @@ from plotlib_gui.requests import BarRequest, CurveRequest
 from plotlib_gui.session import Session
 from plotlib_gui.view_types import WindowState
 from plotlib_gui.views import (WindowKey, channel_items, dataset_items, dataset_options, group_items, group_options,
-                               preview_column_items, result_items, sample_items)
+                               group_planner, preview_column_items, result_items, sample_items)
 
 UNITS = ["t(s)", "V(V)", "I(A)"]       # 通道 0、1、2
 
@@ -31,7 +31,7 @@ def test_dataset_views_list_entries_and_parents(tmp_path):
     session = Session()
     first = load(session, tmp_path, "a.csv", 2)
     second = load(session, tmp_path, "b.csv", 2)
-    # Session 还没有产生派生数据集的动作（G6 才有），条目直接放进去
+    # 直接构造已知父子关系，单独验证目录的显示数据。
     base = session.entry(first)
     for child_id, parent_id in [(10, first), (11, second)]:
         session.datasets[child_id] = DatasetEntry(id=child_id, name=f"child{child_id}", dataset=base.dataset,
@@ -40,7 +40,7 @@ def test_dataset_views_list_entries_and_parents(tmp_path):
 
     assert dataset_options(session) == [{'id': 1, 'name': 'a.csv'}, {'id': 10, 'name': 'child10'},
                                         {'id': 11, 'name': 'child11'}]
-    # source 是悬停提示的第二行：导入的为文件路径，派生的为父数据集名称，父数据集已删时为编号
+    # 悬停提示的来源依次使用文件路径、父数据集名称或已删除父数据集的编号。
     assert dataset_items(session) == [{'id': 1, 'name': 'a.csv', 'parent': None, 'source': str(tmp_path / "a.csv")},
                                       {'id': 10, 'name': 'child10', 'parent': 1, 'source': 'a.csv'},
                                       {'id': 11, 'name': 'child11', 'parent': 2, 'source': '#2'}]  # 来源已删，仍是原编号
@@ -99,6 +99,24 @@ def test_group_views_pass_members_and_known_styles(tmp_path):
     for name, expected in cases:
         assert group_options(groups, name) == expected, name
     assert group_items(groups) == [{'name': name, **expected} for name, expected in cases]
+
+
+def test_group_planner_continues_after_existing_groups(tmp_path):
+    """编组函数：新数据集从 1st、实线开始；向已有分组续编时，组名和线型都接在最大的标准序数组后面，
+    每次调用按当时的组名算（对话框开着时别处增删分组也跟着变）。"""
+    session = Session()
+    dataset_id = load(session, tmp_path, "a.csv", 6)
+    entry = session.entry(dataset_id)
+
+    assert group_planner(entry.dataset)([5, 4], groups=2) == {
+        "1st": {"num": [5], "linestyle": "solid"}, "2nd": {"num": [4], "linestyle": "dash"}}
+
+    plan = group_planner(entry.dataset, existing_groups=entry.groups)
+    assert list(plan([0, 1], groups=2)) == ["1st", "2nd"]                # 还没有分组
+    session.add_group(dataset_id, {"1st": {"num": [0]}, "3rd": {"num": [1]}, "对照": {"num": [2]}})
+    assert plan([5, 4], groups=2) == {                                    # 接在 3rd 后面，线型是第 4、5 种
+        "4th": {"num": [5], "linestyle": "dot"}, "5th": {"num": [4], "linestyle": (3, 5)}}
+    assert plan([5], groups=1, linestyles=False) == {"4th": {"num": [5]}}
 
 
 def test_result_items_titles_and_window_states(tmp_path):

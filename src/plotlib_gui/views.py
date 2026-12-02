@@ -8,17 +8,19 @@
 
 from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import cast
 
 from plotlib.dataset import DataSet
-from plotlib.group import Group
+from plotlib.group import Group, GroupBuilder
 from plotlib.plan import channel_unit, sample_name
 
 from .i18n import ui_count, ui_text
 from .records import Batch, DatasetEntry, DerivedSource, FileSource
 from .requests import BarRequest
 from .session import Session
-from .view_types import (ChannelItem, DatasetItem, DatasetOption, FigureKey, GroupItem, GroupOptions,
-                         PreviewColumnItem, ResultFigureItem, ResultItem, SampleItem, WindowState)
+from .view_types import (ChannelItem, DatasetItem, DatasetOption, FigureKey, GroupConfigValues, GroupItem,
+                         GroupOptions, GroupPlanner, PreviewColumnItem, ResultFigureItem, ResultItem, SampleItem,
+                         WindowState)
 
 type WindowKey = tuple[int, FigureKey]      # (批次编号, 图的键)；Plotly 的「全部页」键为 None
 
@@ -149,6 +151,35 @@ def group_options(groups: Group, name: str) -> GroupOptions:
 def group_items(groups: Group) -> list[GroupItem]:
     """分组列表：每个分组一项，按分组的定义顺序。"""
     return [{'name': name, **group_options(groups, name)} for name in groups.names]
+
+
+def group_planner(dataset: DataSet, *, existing_groups: Group | None = None) -> GroupPlanner:
+    """
+    生成供编组预览调用的分组配置函数。
+
+    Parameters
+    ----------
+    dataset : DataSet
+        提供样品号的源数据集。
+    existing_groups : Group or None, optional
+        要追加分组的对象。每次预览都读取当前组名，用 ``GroupBuilder.next_start`` 计算
+        组名和自动线型的共同起点。省略时从第 1 组开始。
+
+    Returns
+    -------
+    GroupPlanner
+        按接收的样品次序和切分参数生成配置。配置保留源样品号，参数异常由
+        ``GroupBuilder.split`` 原样抛出。
+    """
+    builder = GroupBuilder(dataset)
+
+    def plan(samples: list[int], /, *, groups: int | None = None, size: int | None = None,
+             linestyles: bool = True) -> GroupConfigValues:
+        start = GroupBuilder.next_start(existing_groups.names) if existing_groups is not None else 1
+        config = builder.split(samples, groups=groups, size=size, linestyles=linestyles, start=start)
+        return cast(GroupConfigValues, config)
+
+    return plan
 
 
 # ============================================================================

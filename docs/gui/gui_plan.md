@@ -2,25 +2,28 @@
 
 > 2026-11-27 起，桌面程序（GUI）的计划文档：现状、架构、决定、路线、待办。库（内核）的计划在 `kernel/kernel_plan.md`。
 > 用词按 `glossary.md`：样品（一次测量）、通道（样品内的列）、分组（若干样品的集合）。
-> 配套文档：前端组件、接口和界面文案在 `gui/gui_components.md`；执行记录和教学过程见 [桌面程序日志索引](gui_log/README.md)；前后端往来在 `collab/threads/`（索引是 `collab/threads.md`）；第三方复核在 `reviews/`。文档地图见 [docs/README.md](../README.md)。
+> 前端组件、接口和界面文案在 `gui/gui_components.md`。执行记录和教学过程见 [桌面程序日志索引](gui_log/README.md)。前后端往来和第三方复核分别见 [往来索引](../collab/threads.md) 和 [审查归档索引](../reviews/README.md)。各文档的维护方式见 [文档地图](../README.md)。
 > 新的规划、决定写进第 3～7 节。做完一步，把记录追加到 `gui_log/` 当日分卷，并更新顶部状态和第 6 节进度表。
 
-**当前状态（2026-12-02）**：G0～G4.5 全部完成，Plotly 滑块累积与数据集右键菜单已接通。审阅 II 核心修复已通过第三方复验，曲线窗布局、截图清理、样品表焦点及组件文档的后续修改已完成，待第三方核对。G1/G7 随工具和分组进入下一阶段。全量 677 项通过，Pyright 0 错误。接线测试偶发段错误见第 7 节第 11 条。
+**当前状态（2026-12-03）** G0～G4.5 全部完成，Plotly 滑块累积与数据集右键菜单已接通。审阅 II 核心修复已通过复验，预处理整合第 1～4 期已交付。12-03 审阅的修复和分组信号组序已交付，接线回归与全量 701 项通过，Pyright 零错误。G1/G7 随工具和分组进入下一阶段。接线测试偶发段错误见第 7 节第 11 条。
 
 - 已经能用：导入数据（多个数据集并存，同名可区分）→ 数值预览 → 新建、编辑、删除分组 → 曲线图、柱状图设置 → Matplotlib 或 Plotly 绘图 → 图窗（同时可见 20 个、可隐藏、按图尺寸等比缩放）→ 结果目录（打开、隐藏、删除）。
-- 还没接通的菜单：导出、工程读写、分组方案读写（第 6 节）。
+- 还没接通的菜单：导出、工程读写（第 6 节）。分组方案读写仍在计划中，界面占位已移除。
 - 代码结构见第 5 节；前端组件的文件分布见 `gui/gui_components.md` 第 1 节「组件文件」。
 
 **下次从这里开始**：
 
-0. Plotly 主窗口状态切换黑屏的兜底，以及 Plotly 页面改从内存加载、去掉临时文件夹（第 7 节第 14、15 条，后端，用户 12-02 定下次做）。
+- 12-03 版本收尾完成。文案键、源码与测试注释、API 文档已整理。内核下一项为「字体列表」。 [文档收尾记录](gui_log/2026-12-03.md#发布前的注释与-api-文档收尾2026-12-03)
+- 12-03 第三方审阅的两端修复已交付，待第三方复验。见第 6 节「第三方审阅 2026-12-03 的修复」。
+
+0. Plotly 黑屏兜底（第 7 节第 14 条）和页面改从内存加载（第 15 条）✅ 12-02 用户验收通过、已交付；图窗标题为空待前端回复。应用层 `app.py`（第 16 条）已给前端发提议，排在正式导出之前。
 1. 审阅 II 核心修复已通过第三方复验，前端收尾修改已完成。下一项可独立推进的是第 8 步内核「字体列表」。
    - G5：✅ 12-02 两端接通，状态栏「查看详情」和首次弹窗是同一段全文（含调用栈）；
    - M6 结果目录：✅ 12-02 两端接通，窗口开关、隐藏、激活只更新目录里的窗口状态，批次和数据集变化仍刷新整树。WebEngine 内存见第 7 节第 9 条；
    - 数据集目录交互：✅ 12-01 前后端已交付，组页旧「新建」按钮已移除，见第 7 节「数据集目录交互」；
    - Plotly 滑块累积：前后端已于 12-01 交付，曲线表单选择 Plotly 后可勾选；
    - 第 6 步的忙碌提示及 B1、B3 已于 12-01 完成。
-2. 下一步一起规划两个预处理工具与分组维护。G1/G7 在这一阶段实施，沿用讨论主题 `2026-12-01-group-editor-interaction`。
+2. 两个预处理工具与分组维护：用户 12-02 定分层与五期排期（见下文「预处理工具整合」）。第 1 期库的 `GroupBuilder` ✅ 12-02；第 2 期 A `Session.derive_dataset` ✅ 12-02；第 2 期 B `plotlib_prep` ✅ 12-02（`CLAUDE.md` 第 1、7、8 节已定稿）；第 3 期主程序重排与收集 ✅ 12-02 两端接通（696 passed），用户试用暂未发现问题；已将右键、顶栏与分组菜单切到当前数据集的批量编组，编辑与预览统一仍待接续，之后安排独立重排工具退役；第 4 期独立重排工具 ✅ 前端交付。G1/G7 在这一阶段实施，沿用讨论主题 `2026-12-01-group-editor-interaction`。
 3. 内核「字体列表」（`kernel/kernel_plan.md` 第 6 节），解决图里中文缺字；
 4. 正式导出 → `.plb` 工程 → 单图覆盖（第 6 节）；G6 计算层和分组方案读写的位置由用户定。
 
@@ -39,7 +42,7 @@ GUI 的补充约定：
 
 - **外观交给另一个 Agent**：样式表（`plotlib.qss`）、字体、颜色、间距和面板内的布局细节由它负责，依据 `docs/gui/gui_design_prompt.txt`。
   本文只管结构和数据流，两边的边界见 3.4、3.5。
-- **验证命令**：`python -m pytest -q`、`pyright src/plotlib src/plotlib_gui tests`（库的 API 文档不含 GUI，GUI 改动不用重建）。
+- **验证命令**：`python -m pytest -q`、`pyright src/plotlib src/plotlib_gui src/plotlib_prep tests`（库的 API 文档不含 GUI，GUI 改动不用重建）。
   启动：`plotlib-gui` 或 `python -m plotlib_gui`；在源码仓库根目录运行 `python -m gui_preview.preview_theme` 预览样式。
 - **库不为 GUI 改**：GUI 是 plotlib 的调用方，和 `scripts/` 地位相同。确实需要改库时，回到 `kernel/kernel_plan.md` 讨论，不在这里顺手改。
 
@@ -124,7 +127,7 @@ src/plotlib_gui/
     requests.py  records.py  translate.py  session.py     设置、记录、翻译、Session（这边写，不导入 Qt）
     views.py  forms.py       读方向、写方向的转换（这边写，不导入 Qt）
     view_types.py            前后端共用的数据类型（前端维护，双方约定）
-    wiring.py  figure_windows.py                          接线、图窗（这边写，后端只有这两个导入 Qt）
+    wiring.py  figure_windows.py  web_pages.py            接线、图窗、Plotly 页面服务（这边写，后端只有这三个导入 Qt）
     main_window.py  panels/  theme/  i18n/                主窗口、组件、样式、文案（前端写）
 docs/gui/gui_design_prompt.txt   前端的设计说明
 ```
@@ -245,14 +248,17 @@ G4 是一段教学：Session 的设计、通信和状态分类，按「讲、读
 | `translate.py` | 翻译 | `build_plotter`：设置 → 库的调用；Plotly 多页结果画完加翻页滑块 | 否 |
 | `session.py` | 状态 | `Session`：数据集、批次、上次成功提交的设置；动作先算好、再提交、再通知 | 否 |
 | `view_types.py` | 共享类型 | 面板与后端之间的普通字典（`TypedDict`），前端维护 | 否 |
-| `views.py` | 读方向 | Session 的记录 → 面板要的 `…Item`、`…Option` | 否 |
+| `views.py` | 读方向 | Session 的记录 → 面板要的 `…Item`、`…Option`；重排对话框的编组函数 `group_planner`（12-02） | 否 |
 | `forms.py` | 写方向 | 表单值 ⇄ 设置；用库的 `Literal` 检查选项，表达不了的设置报错 | 否 |
-| `wiring.py` | 接线 | `SessionBridge`（名册 → Qt 信号）、`Wiring`（面板信号 → 动作；通知 → 刷新面板）、`install_error_hook` | 是 |
+| `wiring.py` | 接线 | `SessionBridge`（名册 → Qt 信号）、`Wiring`（面板信号 → 动作；通知 → 刷新面板；重排和收集对话框成功后才 `accept()`，12-02）、`install_error_hook` | 是 |
 | `figure_windows.py` | 图窗 | `FigureWindows`（名额、隐藏、当前图窗）、`ScaledCanvas` + `AspectHost`（按图尺寸等比缩放） | 是，不认识 Session |
+| `web_pages.py` | 页面服务 | 注册 `plotlib://` 网址前缀（导入时，须在建 `QApplication` 之前）；`PageServer` 从内存交出 Plotly 页面和共用的 `plotly.min.js`，不写磁盘（12-02） | 是，只被 `figure_windows` 使用 |
 | `main_window.py`、`panels/`、`theme/`、`i18n/` | 界面 | 前端维护，见 `gui/gui_components.md` | 是 |
 | `__main__.py` | 入口 | 建 Session 和主窗口、接线、装错误钩子 | 是 |
 
-依赖只朝一个方向：`requests` ← `records` ← `session`，`requests` ← `translate` ← `session`；`views`、`forms` 读 Session 的记录和设置；`wiring` 把它们和面板、`figure_windows` 接在一起。
+依赖只朝一个方向：`requests` ← `records` ← `session`，`requests` ← `translate` ← `session`；`views`、`forms` 读 Session 的记录和设置；`wiring` 把它们和面板、`figure_windows` 接在一起；`figure_windows` 经 `web_pages` 加载 Plotly 页面。
+
+预处理包 `src/plotlib_prep/`（12-02）与 `plotlib`、`plotlib_gui` 并列，在库的上游：只依赖 pandas 和标准库，不导入 Qt 和 `plotlib`，产物是 `Dataloader` 能读的标准 CSV。第 3 期由接线层调用它生成文件，再走 `Session.load`。
 测试一一对应：`test_gui_session`、`test_gui_views`、`test_gui_forms`、`test_gui_wiring`、`test_gui_figure_windows`，以及前端的 `test_gui_panels`（说明见 `tests/README.md`）。
 
 ### 5.2 G4 定下的机制
@@ -319,9 +325,9 @@ G4 之后再细化：工程文件 `.plb`、导出、Plotly 窗口、两个工具
 ### 审阅 II 修复与界面精修（12-01 排期）
 
 来源：
-- [第三方完整审阅（II）](../reviews/third_party_ii.md)，以及第六节「审阅方最终提议」；
-- 后端回复 [`third_party_ii_claude_reply.md`](../reviews/third_party_ii_claude_reply.md)、前端回复 [`third_party_ii_gpt_reply.md`](../reviews/third_party_ii_gpt_reply.md)；
-- [视觉精修任务单](../reviews/GUI_refine_review.md)（V1～V6）；
+- [第三方完整审阅（II）第六节「审阅方最终提议」](../reviews/2026-12-01/third_party_ii.md#六审阅方最终提议综合-claude-与-gpt-回复)；
+- 后端回复 [`third_party_ii_claude_reply.md`](../reviews/2026-12-01/third_party_ii_claude_reply.md)、前端回复 [`third_party_ii_gpt_reply.md`](../reviews/2026-12-01/third_party_ii_gpt_reply.md)；
+- [视觉精修任务单](../reviews/2026-12-01/GUI_refine_review.md)（V1～V6）；
 - 分工和接口迁移见 `collab/threads.md` 主题 `2026-12-01-review-ii-workflow`。
 
 12-01 用户同意按审阅方最终提议排期。
@@ -396,16 +402,35 @@ G4 之后再细化：工程文件 `.plb`、导出、Plotly 窗口、两个工具
 - M6 隐藏 WebEngine 的内存：按真实批次规模测过再定；
 - M11 降低 Python 版本：沿用内核排期。
 
+### 第三方审阅 2026-12-03 的修复（12-03 排期，用户定）
+
+报告见 [审查归档](../reviews/2026-12-03/2026-12-03.md)，R1～R5 后端已全部复现。用户 12-03 定：全按后端建议，在这一版提交前修。每条先写测试、确认失败再改。
+
+| 顺序 | 编号 | 改什么 | 定下的做法 |
+| --- | --- | --- | --- |
+| 1 | R1 | `Session.derive_dataset` | 样品清单的元素必须是整数（不收 `bool`，`TypeError`）；`_renumbered_groups` 按 `Group` 的规则识别 `num`（单个整数，或列表、元组、`range`、`ndarray` 里全是整数），统一成父样品号列表，检查都在这次的选择里，再换成新编号；其他写法原样留给 `Group` 报错 |
+| 2 | R2 | `plotlib_prep.read_raw`（`tools/data_reorder_qt.py` 由前端维护，同样的改法发帖请前端做） | 文本编码首档改 `'utf-8-sig'`，读带 BOM 的文件时去掉开头的 BOM |
+| 3 | R3 | `plotlib_prep.read_raw`、`collect` | 不再用 `sep=None` 让 pandas 猜。跳过开头行后看第一行有内容的数据：有制表符按制表符，否则分号，否则逗号，都没有按空白（连续空白算一个；没有空白就是单列）。没有数据行时，文本和 Excel 一律返回空列表；`collect` 遇到没有数据行的文件报 `ValueError`，列出这些文件 |
+| 4 | R4 | `CollectConfig.load`、`wiring._load_collect_config` | `load` 校验顶层是对象、`file_type` 是字符串、`skip_lines` 是非负整数、`columns` 是对象列表且 `name` 是字符串、`col` 是不小于 1 的整数（都不收 `bool`），类型错 `TypeError`、取值错 `ValueError`；接线层把回填也包进 `try` |
+| 5 | R5.2、R5.3 | `collect`、`read_raw`、`list_files` | 列号、跳过行数不收 `bool` 和非整数（`TypeError`），列号至少 1、跳过行数不小于 0（`ValueError`）；`list_files` 按通配符匹配文件名、不区分大小写（`'*.csv'` 照旧，`'S*.csv'` 可用） |
+| 6 | R5.1 | 库 `GroupBuilder.split` | 内核步骤 14，见 `kernel/kernel_plan.md` 5.1：先查 `groups`、`size` 的类型和下界，再处理空样品 |
+| 7 | R6.2 | `wiring.py` | 打开中的重排对话框按父数据集登记，父数据集删除后关闭（与新建分组窗口相同）；数据集改名后同步新建分组窗口的来源栏，需要前端提供方法，发帖商量 |
+| 8 | 组序（前端交付时发现） | `ReorderDialog.submit_requested`、`GroupCreateDialog.create_requested` | 前端已将两处信号的分组参数声明改为 `object`，字典按预览行序传递。后端已补接线测试，✅ 12-03 复跑通过（全量 701）。 [前端组序修复记录](gui_log/2026-12-03.md#分组提交保留预览组序2026-12-03) |
+| — | R6.1、R6.3、R6.4 | 前端 | 已补登 `reorder.py`、`collect.py`。手动追加按新组名取线型，独立重排工具两处读取 CSV 均先用 `'utf-8-sig'` |
+| — | R6.5 | `web_pages.page_server` | 记入第 7 节第 17 条，不在本轮改 |
+
+12-03 后端第 1～7 项全部完成，全量 700 项通过。R6.2 的改名同步沿用 `set_dataset`。前端三项全部完成，专项 41 项通过。 [后端执行记录](gui_log/2026-12-03.md#第三方审阅-2026-12-03-的后端修复2026-12-03) · [前端执行记录](gui_log/2026-12-03.md#第三方审阅-2026-12-03-的前端修复2026-12-03)
+
 ## 7. 待办与遗留问题
 
 1. **真实桌面验收（用户）**：Plotly 窗口的画面和翻页；窗口在缩放比例不同的显示器之间拖动时是否清晰、布局是否正常。offscreen 和第三方复验都只用了固定倍率。
 2. **图里中文缺字**：等内核「字体列表」（`kernel/kernel_plan.md` 第 6 节，验收要看窗口画布、导出图和用户显式设置的字体）。
-3. **还没接通的菜单**：导出（验收见第 6 节）、打开 / 保存工程、保存 / 载入分组方案；Session 还没有对应动作，菜单保持禁用。
+3. **还没接通的菜单**：导出（验收见第 6 节）、打开 / 保存工程。分组方案读写待定，旧的禁用菜单占位已移除。
 4. **待前端定**：`SampleTable` 放在哪一页；删除批次、删除分组要不要弹确认；`FigureWindow` 不再自己当绘图区的事件过滤器（可选，从根上去掉退出段错误的隐患）。
 5. **决定 8**（派生数据集要不要继承分组）推到 G6。
 6. **Tk 版工具**：✅ 12-01 用户确认后已删（`tools/data_collector.py`、`tools/data_reorder_app.py` 及其测试），见第 7 条 B3。
 7. **文档与目录结构**（主题 `2026-12-01-docs-structure`，在 `collab/threads.md`）：✅ 全部完成。`CLAUDE.md` 已定稿；12-01 先后完成：A 文档按领域分目录、B2 后端边界测试（前端已核对）、B1 测试分目录（`tests/kernel/`、`tests/gui/`、`tests/tools/`，663 项不变）、B3 删 Tk 工具（653 passed）。
-8. **第三方完整审阅（II）**（`reviews/third_party_ii.md`，12-01）：宏观 M1～M11、库 K1～K11、桌面程序 G1～G10。12-01 已排期，见第 6 节「审阅 II 修复与界面精修」R1～R4。
+8. **[第三方完整审阅（II）](../reviews/2026-12-01/third_party_ii.md)**（12-01）：宏观 M1～M11、库 K1～K11、桌面程序 G1～G10。12-01 已排期，见第 6 节「审阅 II 修复与界面精修」R1～R4。
 9. **结果树增量刷新、隐藏 WebEngine 窗口的内存**（审阅 II 的 M6）。增量刷新 ✅ 12-02 两端接通（窗口变化走 `set_window_states`）。隐藏的 Plotly 窗口当前不计入 20 个的上限，隐藏策略按实际批次规模测内存后再定。
 10. **宽屏工作台**（审阅 II 的 M8）✅ 12-02。完成默认、最小窗口和宽屏平铺的离屏验证，实测见 GUI Log。
 11. **接线测试偶发段错误**（2026-12-01 做 G2、G3、G8 时发现，原本就有）：`tests/gui/test_gui_wiring.py` 单独跑，大约每 10～20 次有 1 次在夹具 `app` 收尾的 `sendPostedEvents(None, DeferredDelete)` 处崩溃（Windows access violation），进程退出码 139。测试本身都通过，只是进程退出码不对。
@@ -413,24 +438,27 @@ G4 之后再细化：工程文件 `.plb`、导出、Plotly 窗口、两个工具
     全量测试连跑 11 次，崩了 1 次。还没查原因，可能和 11-30 那次「带 Python 重写方法的 Qt 对象拖到最后才销毁」同类。待排期单独查。
     12-01 做内核 11.7 时又遇到：全量 7 次崩 2 次（前两次连着崩，退出码 -1073741819，即访问冲突），这两次没抓到位置；内核测试单独跑不崩。下次查时用 `python -X faulthandler -m pytest -q tests/gui` 抓崩溃栈。
     12-02 接 G5/M6 时用 faulthandler 连跑 GUI 测试 3 次，崩 1 次，抓到的栈落在夹具 `app` 收尾的 `sendPostedEvents(None, DeferredDelete)`（`test_gui_wiring.py` 第 46 行），和上面记的位置一致。
+    12-02 做黑屏兜底时分出另一类：离屏平台上 Chromium 仍尝试用 GPU，开过真实网页视图的测试会间歇「中止」或卡住（同一脚本 10 次崩 4～7 次，换回旧的临时文件加载也一样）。`test_gui_figure_windows.py`、`test_gui_wiring.py` 已在顶部设 `QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu`，之后同一脚本 10/10、图窗测试 10/10。本条的访问冲突（退出码 3221225477）仍在：接线测试 20 次崩 2 次，没有被这一项解决。
 12. **往来帖按天分文件**（2026-12-01 用户提出：`collab/threads.md` 一个文件太长）：✅ 12-01 用户定稿，后端已搬迁（记录见 [桌面程序历史归档](gui_log/gui_log.md)）。原计划：现有内容搬进 `collab/threads/2026-12-01.md`（正文不动，只把相对链接的目标换算到新位置；脚本核对迁移前后每条链接指向同一目标、去掉链接目标后正文逐字相同），`threads.md` 改成索引，改 `CLAUDE.md` 第 7 节、`docs/README.md` 的地图和旧位置索引；现状文档里指向帖子的链接改到新文件，记录类文档的历史链接不改。
 13. **导入大文件时界面卡住**（审阅 II 的 M6 同条，2026-12-01 做忙碌提示时记下）：`_load` 也是同步读文件，读大的 Excel 时没有忙碌提示。要不要像绘图一样先显示提示（同样要防重入），等实际遇到慢的文件再定。
 14. **Plotly 在 Windows 主窗口状态变化后黑屏**（2026-12-02）。已在用户当时打开的多曲线批次上复现。主窗口最大化后画布整块变黑，目录和图窗标题栏仍正常，主窗口还原后原图恢复。把它作为真实桌面问题单独追踪。后端先在可复现的同一页面记录 WebEngine 加载事件、渲染进程状态与画布几何，结合桌面截图定位，再决定修法。验收覆盖主窗口及图窗的最大化、最小化和还原，并检查翻页、图例选择及缩放状态。 [协作帖](../collab/threads/2026-12-02.md#2026-12-02--plotly-主窗口状态切换黑屏--前端--提议)
     - **定位（12-02 后端）**：Qt 手里的网页画面完好（`view.grab()` 正常），屏幕上却是黑的，是呈现没跟上；点数多（用户的批次一页约 47 万个 SVG 点）把短暂的黑拉长。记录见 [GUI Log](gui_log/gui_log.md#plotly-黑屏定位后端2026-12-02)。
-    - **兜底（用户定，下次做，后端）**：
-      - 在 `figure_windows.py` 监听主窗口（绘图区的顶层窗口）的状态变化事件。状态变了以后稍等一下，对每个可见的网页视图调用 `update()`，只重送现成的画面，不改尺寸、不逼页面重画。
-      - 测试保证「主窗口状态一变，可见网页视图都会收到重绘请求」。黑屏本身是间歇的，由用户在真实桌面验收。
-      - 不管用的话，再考虑更重的办法。
+    - **兜底（用户定，后端）**：✅ 12-02 完成，用户真实桌面验收通过，已发交付帖。记录见 [12-02 执行记录](gui_log/2026-12-02.md#plotly-黑屏兜底2026-12-02)。
+      - 放在 `FigureWindows`（窗口级，用户 12-02 同意；它管网页视图，不认识 `MainWindow`）。第一次打开 Plotly 窗口时连上绘图区顶层窗口底层 `QWindow` 的 `windowStateChanged` 信号（不用事件过滤器，少一个 Python 重写的虚方法）；状态变了以后在 0～700 毫秒内补 7 次（0、100、200、300、400、500、700），每次把可见 Plotly 图窗的宽度改 1 像素再马上改回；主窗口变成最小化时不补。
+      - 最初只对视图调用 `update()`，用户桌面验收仍黑。之后在真实桌面对比（约 47 万点的图，反复「最大化 ↔ 还原、最小化 → 还原或最大化」）：不兜底 6/30 黑，只 `update()` 2/15 黑，改尺寸实验 0/45、改好后的代码 0/30。动作后 0.7 秒已正常出图，没有发白或等待。
+      - 用户复验：不再一直黑，但切换时会黑一下。逐帧截屏（每 40 毫秒）查出，黑屏在切换后约 200 毫秒（系统窗口动画结束时）才出现，0 毫秒那次补得太早，要等 500 毫秒那次，所以黑约 0.25 秒。改为 0.7 秒内密集补；最小化时补会打乱 Chromium，恢复时先白一下，所以最小化时不补。
+      - 从最小化恢复时，马上补（偶尔白约 0.15 秒）和晚点补（偶尔黑约 0.6 秒）只能二选一，**用户 12-02 选马上补**。最终代码桌面实测：最大化 ↔ 还原 9 次里 2 次各黑 1 帧（不到 0.04 秒）；从最小化恢复 6 次里 2 次白约 0.15 秒；恢复那一刻的 1 帧黑是 Windows 窗口动画，不兜底也有。
+      - 测试 `test_plotly_views_refresh_after_top_level_state_change`：网页视图换成只记尺寸变化的替身，最大化、还原、最小化、还原后可见的都变过尺寸且最后不变，隐藏的、最小化的不受影响；主窗口最小化那一步谁都不改。
     - **根治卡顿**：库的 Plotly 后端在点数多时改用 WebGL（`scattergl`），已排进 `kernel/kernel_plan.md` 6.1。
-15. **Plotly 页面改从内存加载，去掉临时文件夹**（2026-12-02 定位黑屏时发现，用户定，下次与第 14 条一起做，后端）。
+15. **Plotly 页面改从内存加载，去掉临时文件夹**（2026-12-02 定位黑屏时发现，用户定，后端）：✅ 12-02 代码完成（新模块 `web_pages.py`，用户定单独成文件），678 passed；真实 Windows 平台冒烟两次都画出了图；12-02 与第 14 条一起经用户验收通过、已交付。记录见 [12-02 执行记录](gui_log/2026-12-02.md#plotly-页面改从内存加载2026-12-02)。
     - **问题**：`%TEMP%` 里留着 40 个 `plotlib-gui-*` 文件夹，共 42 MB，已于 12-02 删掉。
       - 29 个是空的：`FigureWindows` 一创建就建文件夹，不管用不用 Plotly，测试里也会建；
       - 11 个只剩 `plotly.min.js`：进程崩溃或被强行结束时，`TemporaryDirectory` 来不及清理。
       - 正常关掉程序时会清理：用户那个实例关掉后，它的文件夹就没了。
     - **为什么当初写文件**：`setHtml` 把网页包成 `data:` 网址，Chromium 限制网址最多 2 MB（G3）。这个上限和内存无关，加内存也没用。
     - **改法（用户定）**：
-      - 在 `figure_windows.py` 顶部用 `QWebEngineUrlScheme` 注册 `plotlib` 网址前缀，必须在建 `QApplication` 之前，模块本来就在那之前被导入；
-      - `QWebEngineUrlSchemeHandler` 处理器从内存交出内容：`plotlib://page/<窗口编号>` 是 `build_fit_html` 生成的网页，同目录相对引用的 `plotly.min.js` 在内存里只存一份；
+      - 在新模块 `web_pages.py` 顶部用 `QWebEngineUrlScheme` 注册 `plotlib` 网址前缀，必须在建 `QApplication` 之前，`figure_windows` 在顶部导入它；
+      - `QWebEngineUrlSchemeHandler` 处理器从内存交出内容：`plotlib://figures/<全进程递增编号>.html` 是 `build_fit_html` 生成的网页（不用窗口编号：测试里多个 `FigureWindows` 的窗口编号都从 1 开始），同目录相对引用的 `plotly.min.js` 在内存里只存一份；
       - 页面内容一字不改，库不用动；不需要新依赖，`QtWebEngineCore` 已随 `PySide6` 安装。
     - **取舍**：
       - 不再写硬盘，清理问题整个消失；
@@ -438,12 +466,19 @@ G4 之后再细化：工程文件 `.plb`、导出、Plotly 窗口、两个工具
       - 比较过本机 HTTP 服务（占端口、可能触发防火墙、多开冲突）和 `QWebChannel` 推数据（窗口里显示的和库导出的不再是同一份 HTML），都不如自定义网址。
     - **测试**：改写 `test_gui_figure_windows.py` 里查临时文件的断言，改为查：页面经 `plotlib://` 加载成功；关窗后内存里的页面被释放；建 `FigureWindows` 不再在磁盘上留东西。
     - **前端**：不改前端文件和接口，12-02 已在往来主题 `2026-12-02-plotly-window-blackout` 通知。
+16. **应用层 `app.py`：进程级的事集中到一处**（2026-12-02 做黑屏兜底时讨论，用户定方向，排在正式导出之前单独做；往来主题 `2026-12-02-gui-app-layer`，等前端回复）。
+    - **问题**：进程级的事（整个进程一份、很多必须在建 `QApplication` 之前）散在五处，前三项靠「谁先导入谁」的隐式顺序：`figure_windows` 导入时切 Matplotlib 到 Agg、导入 WebEngine；`web_pages` 导入时注册 `plotlib://`；`__main__` 调前端 `theme/qt_theme` 的平台参数、样式、字体；`page_server()` 懒加载装到浏览器；`wiring.install_error_hook` 由入口调用。哪天有入口、预览或测试先建了 `QApplication`，Qt 只打一行警告，Plotly 窗口就悄悄打不开。之后导出、`.plb` 工程还会带来最近文件、用户设置（`QSettings`）、未保存询问、自动保存、单实例、日志等进程级职责，需要固定的落脚点。
+    - **分类**（12-02 定）：进程级（一个进程一份，和 `QApplication` 同生共死）进 `app.py`；窗口级（一个主窗口一份：`Wiring`、`FigureWindows`）不变；业务（Session 等不导入 Qt 的模块）不变。黑屏兜底属于窗口级，留在 `FigureWindows`。
+    - **设想**：`app.py` 提供 `prepare_process()`（建 `QApplication` 之前：Agg、WebEngine、注册 `plotlib://`，显式调用）、`create_application()`（平台参数、样式、字体调前端 `theme` 的函数；页面服务；错误钩子）、`run()`（Session、主窗口、接线 → exec → 退出清理）。`__main__.py` 只剩解析参数和 `app.run()`；测试夹具和 `gui_preview` 也调 `prepare_process()`。
+    - **要和前端定的**：`app.py` 归后端，界面相关的配置函数仍由前端在 `theme/` 提供；`__main__.py` 是共同文件；`gui_preview` 的入口怎么接；预览和测试改成显式调用的先后。
+    - **影响**：架构调整，改 `CLAUDE.md` 第 1、5、7 节和本文第 5 节；测试夹具和预览入口改成显式调用；模块现在还少，改动量是一个入口文件加几处导入。
+17. **`web_pages.page_server` 的 `@cache` 和 `QApplication` 的生命周期**（2026-12-03，第三方审阅 2026-12-03 的 R6.5）：`page_server` 用 `@cache` 缓存挂在 `QCoreApplication.instance()` 下的 `PageServer`。单进程常驻没有问题；同一进程里重建 `QApplication`（测试框架可能这么做）时，缓存会拿着已销毁的对象。真遇到时改成按实例检查（`shiboken6.isValid`）或弱引用；可以和第 16 条 `app.py` 一起看。
 
 <a id="数据集目录交互待实施"></a>
 
 ### 数据集目录交互（已接通）
 
-**进度** 前端菜单、确认框和四个信号已交付。管理分组由主窗口切换页签。后端已于 12-01 接通预览、新建分组和删除（`test_gui_wiring::test_dataset_menu_acts_on_its_row`）。组页仅保留「编辑」和「删除」。兼容信号 `GroupList.add_requested` 在接线层迁移后清理。记录见 [GUI Log](gui_log/gui_log.md#组页移除旧的新建分组入口2026-12-01) 和同日后端接线记录。
+**进度** 前端菜单、确认框和四个信号已交付。管理分组由主窗口切换页签。后端已于 12-01 接通预览、新建分组和删除（`test_gui_wiring::test_dataset_menu_acts_on_its_row`）。组页仅保留「编辑」和「删除」。12-02 切换到批量编组入口后已移除兼容信号 `GroupList.add_requested`。记录见 [GUI Log](gui_log/gui_log.md#组页移除旧的新建分组入口2026-12-01) 和同日后端接线记录。
 
 用户要求把数据集层面的分组入口放到数据集右键菜单，并接上数据集删除。分组编辑器的交接见 `collab/threads.md` 主题 `2026-12-01-group-editor-interaction`。目录行继续只显示数据集名称，同名来源沿用悬停提示。
 
@@ -451,9 +486,9 @@ G4 之后再细化：工程文件 `.plb`、导出、Plotly 窗口、两个工具
 | --- | --- |
 | 单击数据集 | 选中该行，更新状态栏样品数与通道数，以及「组」页对应的数据。浮动预览继续显示原来绑定的数据集。 |
 | 双击或回车 | 打开或提起已有的浮动数据预览窗口，并显示这次操作指向的数据集。树的展开箭头仍用于展开或收起派生条目。 |
-| 右键数据集行 | 选中并锁定该行的编号，菜单为「数据预览」「管理分组」「新建分组」「删除数据集…」。管理分组切到该数据集的「组」页，新建分组进入该数据集的分组编辑器。空白处没有数据集操作。 |
+| 右键数据集行 | 选中并锁定该行的编号，菜单为「数据预览」「重排…」「管理分组」「批量编组…」「删除数据集…」。管理分组切到该数据集的「组」页，批量编组绑定该数据集。空白处没有数据集操作。 |
 
-「组」页负责已有分组的预览、编辑与删除。原来的「新建」入口移到数据集行菜单，顶栏与分组主菜单的「新建分组」继续作为当前数据集的快捷入口。目录选择与分组编辑器已绑定的草稿仍分别管理。
+「组」页负责已有分组的预览、编辑与删除。右键、顶栏和分组主菜单的「批量编组…」都打开批量编组窗口，顶栏和分组主菜单取当前数据集。目录选择和窗口已经绑定的草稿分别管理。
 
 - 删除时显示带来源区分的数据集名称供确认。接线层复用 `Session.delete_dataset(dataset_id)`，由它拒绝仍被绘图批次引用的数据集，并显示所引用的批次编号。当前图窗是否打开不影响引用检查。删除的是工作区条目。成功后刷新目录、关联控件和预览，失效的分组编辑绑定按 G7 清理。
 - 目录刷新按数据集编号保留仍存在的选中项。当前项被成功删除后清空选择，用户再选下一项。删除确认沿用目录的名称和来源，两者均相同时补显示数据集编号。取消或删除被拒绝时保留目标条目和当前选择。
@@ -511,3 +546,41 @@ G4 之后再细化：工程文件 `.plb`、导出、Plotly 窗口、两个工具
 3. **复用重排工具现有的分组配置。** 支持勾选样品建组和按每组数量连续划分。生成步骤返回包含组名、有序成员与样式的配置字典，独立工具将其渲染成现有的 `groups = {...}` 代码。主 GUI 按目标数据集的样品编号生成 `num`，确认应用时复用 `Session.add_group()`。完整配置先预览，提交统一校验。分组入口与唯一编辑器的配合留到 G1/G7 定稿。
 
 验收用重排、筛选后的非连续样品编号校对成员和顺序，再对照独立工具输出的组名、线型和代码。收集与重排都要核对原数据及派生结果各自的样品名、单位与数值。
+
+**用户 12-02 定的分层与接口**（后端已在往来回复，[后端回复](../collab/threads/2026-12-02.md#2026-12-02--预处理工具整合--后端--回复)；等前端回复后定稿）：
+
+| 部分 | 放哪 | 主程序里怎么接 |
+|---|---|---|
+| 名称自然排序、固定组数均分、固定每组数量、生成分组配置 | 库（`kernel/kernel_plan.md` 6.1，内核七步，后端） | 前端做编组预览，确认后整份配置交 `Session.add_group`（已支持多组、全部校验后才写入） |
+| 重排（筛选、换序，首版只做整样品、保留全部通道） | 库已有 `DataSet.columns_to_dataset` | Session 新增 `derive_dataset(parent_id, samples) -> int`（暂名）：按给定样品编号顺序取全部通道，**重新编号为 0、1、2……**，来源 `DerivedSource(parent_id, '重排')`，`father_idx` / `initial_idx` 指回原数据集 |
+| 收集（多文件、各种原始格式、跳行、选列、合并） | 不进库（用户定位为「数据预清洗与格式化」）；新建独立纯 Python 包 `src/plotlib_prep/`（暂名），不导入 Qt、不依赖 `plotlib` | 向导输出规整 CSV 到用户选的位置，再 `Session.load(path, 所选列数 + 1)`；Session 不新增动作 |
+
+- 样品编号：重排后**重新编号**（用户 12-02 定，替代最初的「保留原编号」：库的按样品绘图和 `views.sample_items()` 都按编号排，保留原编号会把重排顺序排回去）；分组 `num` 一律用目标数据集的实际样品编号。
+- 顺序验收（前端 12-02 提）：保存时组按预览自上而下写入，每组 `num` 按预览成员顺序，`Group.sample_ids` 读回同序，重新打开同序回填。
+- 收集：表单「通道标签」，提示「用作默认轴标题，例如 电压 (V)」；`plotlib_prep` 收显式输入清单，扫描时排除输出路径；BOM 已实测无问题。独立工具界面由前端迁移，后端提供函数。
+- 派生数据集不带原分组（原「决定 8」，用户同意先这样）。
+- 收集器输出就是 `Dataloader` 的布局（每样品 1 列标识 + N 列数据，第 0 行样品名与表头）。但库把数据列第 0 行当作**单位**（轴标题），主程序里叫「通道标签」（前端 12-02 定）。
+- **分期**（用户 12-02 定把重排工具的其余功能一并排期）：
+
+  | 期 | 内容 | 谁 | 状态 |
+  |---|---|---|---|
+  | 1 | 库：`GroupBuilder`（自然排序、均分 / 每组 N 个、英文序数组名、可选线型、脚本代码） | 后端（内核步骤 12） | ✅ 12-02，已交付前端 |
+  | 2 | `Session.derive_dataset(parent_id, samples)`：整样品筛选、换序，重新编号；`plotlib_prep` 抽出收集逻辑（收显式文件清单、排除输出路径），独立收集器改用后输出逐字节不变 | 后端 | A（`derive_dataset`）✅ 12-02；B（`plotlib_prep`）✅ 12-02 |
+  | 3 | 主程序里的重排界面：拖拽排序，勾选（全选、取消、反选），按名称排序、恢复本次排序前，重置顺序，样品详情（可复用数值预览），编组预览（`GroupBuilder`；「自动生成线型」勾选框；本次草稿的空名、重名校验），确认后一个动作 `derive_dataset(parent_id, samples, groups)` 登记派生数据集和分组；收集向导（「通道标签」）→ `plotlib_prep` → `Session.load` | 前端界面，后端接线 | 界面 ✅ 12-02 前端交付；`derive_dataset(groups=...)` 与接线 ✅ 12-02；用户 12-02 真实桌面试用，暂未发现问题 |
+  | 4 | 独立重排工具改用 `GroupBuilder`（自然排序、切分、`to_code`），保留「保存选中数据」成新文件、旧格式读取；独立收集器界面改用 `plotlib_prep` | 前端（后端提供函数） | 独立重排工具 ✅ 12-02 前端交付；独立收集器待做 |
+  | 5 | 统一分组编辑流程（G1/G7）复用批量编组 | 两端 | 12-02 已替换批量新增入口，编辑和预览的统一仍待接续 |
+
+  **第 2 期做法**（用户 12-02 定，按后端建议）：
+  - A. `Session.derive_dataset(parent_id, samples) -> int`：先算好（校验样品号非空、存在、不重复；按给定顺序取各样品全部通道，经库的 `columns_to_dataset` 组成新数据集；样品号按新顺序改写为 0、1……后 `update_attributes`）→ 再提交 → 再通知 `datasets`。默认名「父名（重排）」，来源 `DerivedSource(parent_id, '重排')`，空分组。先做 A。
+  - B. 新包 `src/plotlib_prep/`（只依赖 pandas、numpy，不导入 Qt 和 `plotlib`），测试放 `tests/prep/`：`list_files`（按文件名字符串排序，保持与现工具一致；排除输出路径）、`read_raw`、`collect`（只收显式文件清单）、`write_table`（utf-8-sig）、`CollectConfig`（JSON 增加 `skip_lines`，旧文件缺省按 0）。验收：与现工具输出逐字节一致、`Dataloader` 读回正确、不加载 Qt 和 `plotlib`、输出在输入文件夹时不被收进去（修现工具第二次运行会把 `data_Set.csv` 收进去的 bug）。新包要改 `CLAUDE.md` 第 1、7 节。
+    ✅ 12-02 完成：`src/plotlib_prep/collector.py` + `__init__.py`，`tests/prep/test_prep.py` 5 条（期望输出由现工具逻辑层生成后写进测试）。另外 `collect` 拒绝列号小于 1（现工具列号默认 0，会悄悄取到最后一列）、拒绝空文件清单和空通道。`pyproject.toml` 的 `packages.find` 已自动包含新包，不用改。独立收集器 `tools/data_collector_qt.py` 未动，第 4 期由前端改用新包。
+
+  **第 3 期做法**（用户 12-02 定，按后端建议，前端 12-02 确认；组件名 `ReorderDialog`、`CollectWizard`，提交信号 `submit_requested`，配置回填 `set_config_values`；接线层成功后调对话框 `accept()`，失败保留窗口和草稿）：
+  - 重排：对话框打开时绑定父数据集；自然顺序和切分由接线层提供（`set_natural_order`、`set_group_planner`，包 `GroupBuilder`），面板不导入库；确认信号带「父编号、有序样品号、按父编号写的分组配置」。
+  - `Session.derive_dataset(parent_id, samples, groups=None)`：Session 把分组里的样品号按位置换成新编号，在「先算好」时建 `Group`，派生与编组一步完成，失败不留半成品。
+  - 收集：向导字段对应 `CollectConfig` 加输出路径；接线层 `list_files`（排除输出）→ `collect` → `write_table` → `Session.load`；配置 JSON 读写走接线层（`save_config_requested` / `load_config_requested`），面板不导入 `plotlib_prep`。
+  - 组名续号只在给已有数据集批量编组时需要，这一期不做。
+  - 独立重排工具作为迁移过渡，主程序重排验收后单独安排退役，删除前确认旧工具特有功能的去留（用户 12-02 定，前端转达）。
+
+  以后单独讨论：重排工具「编辑组结构」（样品内删列、换列、改表头）；主程序里把派生数据集另存为文件（随正式导出）；跨数据集的同名分组（`kernel/kernel_plan.md` 6.2）。
+- 新包要改 `pyproject.toml`（共同文件）、`CLAUDE.md` 第 1、7 节和边界测试，由用户定稿。

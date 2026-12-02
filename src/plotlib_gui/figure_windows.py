@@ -2,13 +2,10 @@
 
 以批次号和图键标识窗口。最小化或临时隐藏的窗口保留绘图对象，窗口关闭时解除界面画布的占用。
 
-模块在创建 QApplication 前准备 QtWebEngine，并切换 Matplotlib 的非交互后端。
+模块在创建 QApplication 前准备 QtWebEngine（包括 ``web_pages`` 注册 ``plotlib://`` 网址前缀），并切换 Matplotlib 的非交互后端。
 绘图对象由调用方提供，窗口管理器负责将画布挂载到子窗口，以及回收网页预览使用的资源。
+Plotly 页面经 ``web_pages`` 从内存加载，不写磁盘。
 """
-
-import contextlib
-import tempfile
-from pathlib import Path
 
 import matplotlib
 
@@ -19,9 +16,8 @@ from matplotlib.backends.backend_qt import NavigationToolbar2QT  # noqa: E402
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg  # noqa: E402
 from matplotlib.figure import Figure  # noqa: E402
 from plotly import graph_objects as go  # noqa: E402
-from plotly.offline import get_plotlyjs  # noqa: E402
-from PySide6.QtCore import QObject, QSize, QUrl, Signal  # noqa: E402
-from PySide6.QtGui import QResizeEvent  # noqa: E402
+from PySide6.QtCore import QObject, QSize, Qt, QTimer, QUrl, Signal  # noqa: E402
+from PySide6.QtGui import QResizeEvent, QWindow  # noqa: E402
 from PySide6.QtWebEngineWidgets import QWebEngineView  # noqa: E402
 from PySide6.QtWidgets import QMdiArea, QMdiSubWindow, QWidget  # noqa: E402
 
@@ -30,19 +26,21 @@ from plotlib.html_export import build_fit_html, figure_size  # noqa: E402
 from .panels.figure_window import FigureWindow  # noqa: E402
 from .view_types import WindowState  # noqa: E402
 from .views import WindowKey  # noqa: E402
+from .web_pages import page_server  # noqa: E402
 
-WINDOW_LIMIT = 20   # 同时可见的窗口上限（决定 4b）；隐藏的窗口不占名额（用户 11-30 定）
+WINDOW_LIMIT = 20   # 同时可见的窗口上限，隐藏窗口不计入。
+# 主窗口切换状态后，分次刷新网页视图以覆盖系统窗口动画期间的合成延迟。
+# 以下延时的单位为毫秒。
+REFRESH_DELAYS = (0, 100, 200, 300, 400, 500, 700)
 
 type PlotFigure = Figure | go.Figure    # 库画好的图对象（``DrawnFigure.fig``）
 
 
 class ScaledCanvas(FigureCanvasQTAgg):
-    """按窗口等比缩放显示的 matplotlib 画布：图的英寸尺寸不变，只改渲染用的 dpi（用户 11-30 定）。
+    """随窗口等比缩放的 Matplotlib 画布。
 
-    matplotlib 默认的画布在控件变大变小时改图的英寸尺寸，字号（以点为单位、跟英寸挂钩）却不变，
-    窗口一小文字就挤出图外，批次里的图尺寸也被窗口改掉。这里反过来：英寸固定，dpi = 控件宽度 / 图宽英寸，
-    文字和图一起缩放；画面仍是矢量重绘，清晰，工具条的缩放、平移照常可用。
-    控件的长宽比由 `AspectHost` 保证与图一致。
+    画布保留图形的英寸尺寸，按有效宽度换算显示 DPI，文字和图形会一起缩放。
+    `AspectHost` 令控件和图形保持同一宽高比。工具栏仍可对坐标轴执行缩放和平移。
     """
 
     def __init__(self, figure: Figure):
@@ -122,9 +120,9 @@ class FigureWindows(QObject):
         self._queue: list[WindowKey] = []           # 可见窗口，先打开的在前；隐藏的不在里面
         self._next_id = 1
         area.subWindowActivated.connect(self._activated)
-        # 临时文件避开 setHtml 的 2 MB 限制，各页面引用同一份本地 plotly.js。
-        self._pages = tempfile.TemporaryDirectory(prefix='plotlib-gui-', ignore_cleanup_errors=True)
-        self._plotlyjs: Path | None = None
+        self._pages: dict[int, QUrl] = {}           # 窗口编号 → Plotly 页面的网址；关窗时据此释放内存里的页面
+        self._web_views: dict[int, QWidget] = {}    # 窗口编号 → Plotly 窗口里的网页视图；主窗口状态变化后据此让它们重新出画面
+        self._watched: QWindow | None = None        # 已连上状态信号的主窗口（见 _watch_top_level）
 
     # ------------------------------------------------------------------
     # 查询：给结果目录用
@@ -191,7 +189,8 @@ class FigureWindows(QObject):
             window.set_content(AspectHost(canvas))
             window.set_toolbar(NavigationToolbar2QT(canvas, None))
         else:
-            window.set_content(self._web_view(window_id, title, figure))
+            self._web_views[window_id] = view = self._web_view(window_id, title, figure)
+            window.set_content(view)
         window.closed.connect(self._forget)
         self._windows[key] = window
         self._keys[window_id] = key
@@ -202,17 +201,16 @@ class FigureWindows(QObject):
             viewport = self._area.viewport().size()
             window.resize(min(width, viewport.width()), min(height, viewport.height()))
         window.show()
+        if not isinstance(figure, Figure):
+            self._watch_top_level()
         return window
 
     def _web_view(self, window_id: int, title: str, figure: go.Figure) -> QWebEngineView:
-        directory = Path(self._pages.name)
-        if self._plotlyjs is None:
-            self._plotlyjs = directory / 'plotly.min.js'
-            self._plotlyjs.write_text(get_plotlyjs(), encoding='utf-8')
-        page = directory / f'{window_id}.html'
-        page.write_text(build_fit_html(figure, title=title, include_plotlyjs='directory'), encoding='utf-8')
+        # 'directory'：网页按相对路径引用同目录的 plotly.min.js，不内嵌，由页面服务统一交出同一份
+        html = build_fit_html(figure, title=title, include_plotlyjs='directory')
+        self._pages[window_id] = url = page_server().add(html)
         view = QWebEngineView()
-        view.load(QUrl.fromLocalFile(str(page)))
+        view.load(url)
         return view
 
     def _evict(self) -> None:
@@ -228,10 +226,52 @@ class FigureWindows(QObject):
             canvas.restore()
         if key in self._queue:
             self._queue.remove(key)
-        with contextlib.suppress(OSError):  # 只有 Plotly 窗口有页面文件；删不掉留给临时目录统一清理
-            (Path(self._pages.name) / f'{window_id}.html').unlink(missing_ok=True)
+        url = self._pages.pop(window_id, None)      # 只有 Plotly 窗口有页面和网页视图
+        if url is not None:
+            page_server().remove(url)
+        self._web_views.pop(window_id, None)
         self.changed.emit()
 
     def _activated(self, window: QMdiSubWindow | None) -> None:
         if window is None or window in self._windows.values():
             self.changed.emit()
+
+    # ------------------------------------------------------------------
+    # Plotly 黑屏兜底（GUI 计划第 7 节第 14 条）
+    # ------------------------------------------------------------------
+
+    def _watch_top_level(self) -> None:
+        """打开 Plotly 窗口时调用：连上主窗口的状态信号，最大化、最小化、还原后让可见的网页视图重新出画面。
+
+        Windows 上主窗口切换状态后，Qt 手里的网页画面是好的，却可能没被重新送上屏幕，绘图区整块发黑。
+        用主窗口底层 ``QWindow`` 的信号而不是事件过滤器：不用重写 Qt 的虚方法，少一处退出时销毁顺序的隐患。
+        ``QWindow`` 在主窗口第一次显示后才有，所以等到打开 Plotly 窗口时才连；主窗口换了底层窗口时重新连。
+        """
+        handle = self._area.window().windowHandle()
+        if handle is None or handle is self._watched:
+            return
+        self._watched = handle
+        handle.windowStateChanged.connect(self._schedule_refresh)
+
+    def _schedule_refresh(self, state: Qt.WindowState) -> None:
+        """按 ``REFRESH_DELAYS`` 安排主窗口状态切换后的 Plotly 刷新。
+
+        主窗口最小化时跳过刷新，从最小化恢复时再启动完整的刷新序列。
+        """
+        if state == Qt.WindowState.WindowMinimized:
+            return
+        for delay in REFRESH_DELAYS:
+            QTimer.singleShot(delay, self, self._refresh_web_views)     # 挂在本对象上：本对象销毁后不再触发
+
+    def _refresh_web_views(self) -> None:
+        """短暂调整 Plotly 图窗宽度，触发嵌入页面重新合成。
+
+        每次调整后恢复窗口原尺寸。此操作重用已有图形和页面，跳过已经从可见队列移除的窗口。
+        """
+        for window_id in self._web_views:
+            key = self._keys[window_id]
+            if key in self._queue:
+                window = self._windows[key]
+                size = window.size()
+                window.resize(size.width() + 1, size.height())
+                window.resize(size)

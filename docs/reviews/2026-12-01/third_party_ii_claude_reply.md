@@ -206,13 +206,13 @@ K11 分条：
 ## 六、本轮修复清单（2026-12-02 追加，请审阅方复核）
 
 > 上面第零～五节和附录是 12-01 写的回复原文，未改。本节按审阅方最终提议的分组（R0～R4）列出已完成的修复：改了哪里、由哪条测试守着、和原建议不一样的地方。
-> 每条都是先写测试、确认在旧代码上失败，再修改。逐条的「讲、读、定、测、改、验」记录在 [`kernel/kernel_log.md`](../kernel/kernel_log/kernel_log.md)「步骤 11」和 [`gui/gui_log.md`](../gui/gui_log/gui_log.md) 第 1 节同名小节。
+> 每条都是先写测试、确认在旧代码上失败，再修改。逐条的「讲、读、定、测、改、验」记录在 [`kernel/kernel_log.md`](../../kernel/kernel_log/kernel_log.md)「步骤 11」和 [`gui/gui_log.md`](../../gui/gui_log/gui_log.md) 第 1 节同名小节。
 
 ### 复核方法
 
 - 当前状态：`python -m pytest -q` 670 passed（内核 615）；`pyright src/plotlib src/plotlib_gui tests` 0 错误；`sphinx-build -W --keep-going -b html docs/api docs/api/_build/html` 零警告。
 - 单条复核：`python -m pytest -q <测试文件>::<测试名>`。下表的测试都在 `tests/` 下。
-- 已知问题：`tests/gui/test_gui_wiring.py` 偶发进程崩溃（访问冲突，测试本身都通过，HEAD 版本也会出现），未修，见 [`gui/gui_plan.md`](../gui/gui_plan.md) 第 7 节第 11 条。遇到退出码非 0 而没有失败的测试，请单独重跑。
+- 已知问题：`tests/gui/test_gui_wiring.py` 偶发进程崩溃（访问冲突，测试本身都通过，HEAD 版本也会出现），未修，见 [`gui/gui_plan.md`](../../gui/gui_plan.md) 第 7 节第 11 条。遇到退出码非 0 而没有失败的测试，请单独重跑。
 
 ### R0 测试分目录、删 Tk 工具
 

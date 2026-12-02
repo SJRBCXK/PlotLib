@@ -19,7 +19,7 @@ from plotlib_gui.wiring import Wiring, install_error_hook
 def main():
     """启动桌面程序并返回 Qt 的退出状态码。
 
-    用 ``--language`` 选择界面语言。其余启动选项交给 Qt 解析。
+    用 ``--language zh-CN`` 或 ``--language en`` 选择界面语言，其余启动选项交给 Qt 解析。
 
     Returns
     -------

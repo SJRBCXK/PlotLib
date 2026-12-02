@@ -1,6 +1,6 @@
 # PlotLib 第三方完整代码审阅（II）
 
-> 2026-12-01 · 审查对象为 `9e5849c` 及当前工作树下的全部源码（[`src/plotlib/`](../../src/plotlib/__init__.py) 约 6,100 行、[`src/plotlib_gui/`](../../src/plotlib_gui/__main__.py) 约 5,600 行），并对照 [`CLAUDE.md`](../../CLAUDE.md)、[`pyproject.toml`](../../pyproject.toml) 与前序审查记录 [`ThirdPary_review.md`](third_party.md)。
+> 2026-12-01 · 审查对象为 `9e5849c` 及当前工作树下的全部源码（[`src/plotlib/`](../../../src/plotlib/__init__.py) 约 6,100 行、[`src/plotlib_gui/`](../../../src/plotlib_gui/__main__.py) 约 5,600 行），并对照 [`CLAUDE.md`](../../../CLAUDE.md)、[`pyproject.toml`](../../../pyproject.toml) 与前序审查记录 [`ThirdPary_review.md`](../2026-11-20/third_party.md)。
 >
 > 本文从**宏观架构结论**入手，再逐层深入到**库内核与桌面程序的微观代码级缺陷**，所有微观缺陷均已在只读环境中对照源码或实际运行复现。本次审阅仅产出报告，未修改任何源码。
 
@@ -34,7 +34,7 @@ PlotLib 在「规划与渲染解耦（`plan.py` → `plot_spec.py` ← `backends
 | M10 | 跨层演进 | 国际化在库异常边界断裂 | 英文界面下出现“英文外框 + 中文库报错” | 明确产品预期 |
 | M11 | 工程打包 | `requires-python >= 3.14`、预览代码入包、`tkinter` 残留 | 限制科学计算用户安装，发行包职责不够纯粹 | 择机清理 |
 
-> 说明：`DataSet` 平行列表设计在 [`CLAUDE.md`](../../CLAUDE.md#L39) 中已明确作为有意设计保留，本文不对其提出合并建议。
+> 说明：`DataSet` 平行列表设计在 [`CLAUDE.md`](../../../CLAUDE.md#L39) 中已明确作为有意设计保留，本文不对其提出合并建议。
 
 ---
 
@@ -42,37 +42,37 @@ PlotLib 在「规划与渲染解耦（`plan.py` → `plot_spec.py` ← `backends
 
 #### M1. 依赖方向回流：双后端逻辑倒灌进了公共层
 
-[`CLAUDE.md`](../../CLAUDE.md#L36) 给出的目标是 `DataPlotter → plan.py → plot_spec.py ← backends/`（后端单向依赖约定），但当前实现形成了公共层与后端之间的网状耦合：
+[`CLAUDE.md`](../../../CLAUDE.md#L36) 给出的目标是 `DataPlotter → plan.py → plot_spec.py ← backends/`（后端单向依赖约定），但当前实现形成了公共层与后端之间的网状耦合：
 
-- [`src/plotlib/style.py`](../../src/plotlib/style.py) 全文 1,172 行（全库最大单文件），混合了三类本应分离的职责：
+- [`src/plotlib/style.py`](../../../src/plotlib/style.py) 全文 1,172 行（全库最大单文件），混合了三类本应分离的职责：
   1. 后端无关的值校验（`check_color`、`check_linestyle` 等）；
   2. Matplotlib 与 Plotly 的全部原生参数翻译（`translate_*`）；
-  3. 渲染期 monkey-patch 到原生图形对象上的运行期状态钩子（`_FILL_ATTR = '_plotlib_fill'`、`_MAPPED_ATTR = '_plotlib_mapped'`、[`log_colorbar_ticks`](../../src/plotlib/style.py#L653)、[`is_line_marker`](../../src/plotlib/style.py#L598)），并在模块顶层无条件导入 `matplotlib.colors` 与 `matplotlib.markers`（[style.py#L32-L33](../../src/plotlib/style.py#L32-L33)）。
-- [`src/plotlib/formatters.py`](../../src/plotlib/formatters.py#L56-L66) 位于核心层，却直接导入了 `backends.matplotlib_styles` 和 `backends.plotly_styles`，每个工厂内部都是 `if backend == "matplotlib": ... else: ...` 分支，还直接操作 Plotly 后端挂在 trace 上的私有属性 `trace._plotlib_errors`（[formatters.py#L486](../../src/plotlib/formatters.py#L486)）。
-- **设计上的直接后果**：`make_*_formatter(..., backend=...)` 要求调用方在构造回调时提前绑定后端字符串，而 `DataPlotter(..., backend=...)` 又绑定一次。用户切后端时一旦漏改其中一个，运行时才会以签名不匹配的方式崩溃；连自家 GUI 也不得不在 [`requests.py`](../../src/plotlib_gui/requests.py#L80-L82) 里把 `x_axis`/`y_axis`/`y2_axis` 存成后端无关的 `AxisStyle`，再由 [`translate.py`](../../src/plotlib_gui/translate.py#L37-L40) 临时转成回调。
+  3. 渲染期 monkey-patch 到原生图形对象上的运行期状态钩子（`_FILL_ATTR = '_plotlib_fill'`、`_MAPPED_ATTR = '_plotlib_mapped'`、[`log_colorbar_ticks`](../../../src/plotlib/style.py#L653)、[`is_line_marker`](../../../src/plotlib/style.py#L598)），并在模块顶层无条件导入 `matplotlib.colors` 与 `matplotlib.markers`（[style.py#L32-L33](../../../src/plotlib/style.py#L32-L33)）。
+- [`src/plotlib/formatters.py`](../../../src/plotlib/formatters.py#L56-L66) 位于核心层，却直接导入了 `backends.matplotlib_styles` 和 `backends.plotly_styles`，每个工厂内部都是 `if backend == "matplotlib": ... else: ...` 分支，还直接操作 Plotly 后端挂在 trace 上的私有属性 `trace._plotlib_errors`（[formatters.py#L486](../../../src/plotlib/formatters.py#L486)）。
+- **设计上的直接后果**：`make_*_formatter(..., backend=...)` 要求调用方在构造回调时提前绑定后端字符串，而 `DataPlotter(..., backend=...)` 又绑定一次。用户切后端时一旦漏改其中一个，运行时才会以签名不匹配的方式崩溃；连自家 GUI 也不得不在 [`requests.py`](../../../src/plotlib_gui/requests.py#L80-L82) 里把 `x_axis`/`y_axis`/`y2_axis` 存成后端无关的 `AxisStyle`，再由 [`translate.py`](../../../src/plotlib_gui/translate.py#L37-L40) 临时转成回调。
 
 **宏观建议**：将 `style.py` 拆为「纯校验 + 词表（公共层）」与「各后端翻译器（下沉到 `backends/`）」；让 `DataPlotter` / `AxesFormatter` 接受后端无关的声明式样式对象（`AxisStyle`/`LineStyle`/`ScatterStyle`/`BarStyle`/`LegendStyle`），由所选后端在渲染时统一解释，`custom` 回调则保持为明确的原生逃生舱。
 
 #### M2. 数据处理层与绘图层存在“代际断层”
 
-对比 [`dataset.py`](../../src/plotlib/dataset.py)、[`processor.py`](../../src/plotlib/processor.py)、[`group.py`](../../src/plotlib/group.py) 与后期完成的 [`plot_spec.py`](../../src/plotlib/plot_spec.py)、[`plan.py`](../../src/plotlib/plan.py)、[`plotter.py`](../../src/plotlib/plotter.py)，两部分在范式上明显脱节：
+对比 [`dataset.py`](../../../src/plotlib/dataset.py)、[`processor.py`](../../../src/plotlib/processor.py)、[`group.py`](../../../src/plotlib/group.py) 与后期完成的 [`plot_spec.py`](../../../src/plotlib/plot_spec.py)、[`plan.py`](../../../src/plotlib/plan.py)、[`plotter.py`](../../../src/plotlib/plotter.py)，两部分在范式上明显脱节：
 
-- **可变状态机 vs 冻结纯数据**：绘图层采用冻结 dataclass 和无副作用规划函数；处理层则大量采用隐式可变状态（`DataTransformer` 默认 `extended=True` 静默累积 `self.result_dataset`；`DataProcessLayer.by` 依赖易碎的 `called_select` 标志位；[`DataSet.form_array`](../../src/plotlib/dataset.py#L641) 与 [`columns_to_dataset`](../../src/plotlib/dataset.py#L546) 以实例方法形式承担工厂职责）。
-- **封装泄漏**：[`Group`](../../src/plotlib/group.py#L122-L124) 明确与调用方共享内层分组字典并原地修改 `num`，导致外部修改原字典即可绕过 `Group` 校验；GUI 的 [`Session.add_group`](../../src/plotlib_gui/session.py#L148-L149) 只能靠 `copy.deepcopy` 自我防御。
-- **命名与异常体系不统一**：公开接口混杂 `expandata`、`Selected_data`、`Norm`/`Reduce`（首字母大写）与 `apply`（小写），且参数拼写错误 `indicies`（[processor.py#L643](../../src/plotlib/processor.py#L643)）已固化为公开参数名。异常方面，同样是“缺少样品/通道/校验失败”，[`dataset.py`](../../src/plotlib/dataset.py#L426) 与 [`plan.py` 曲线侧](../../src/plotlib/plan.py#L166) 抛 `RuntimeError`，而 [`group.py`](../../src/plotlib/group.py#L82) 与 [`plan.py` 柱状图侧](../../src/plotlib/plan.py#L717) 抛 `ValueError`。缺乏统一的库异常基类（如 `PlotLibError`）让上层无法区分“预期内的数据/参数错误”与“内部 Bug”。
+- **可变状态机 vs 冻结纯数据**：绘图层采用冻结 dataclass 和无副作用规划函数；处理层则大量采用隐式可变状态（`DataTransformer` 默认 `extended=True` 静默累积 `self.result_dataset`；`DataProcessLayer.by` 依赖易碎的 `called_select` 标志位；[`DataSet.form_array`](../../../src/plotlib/dataset.py#L641) 与 [`columns_to_dataset`](../../../src/plotlib/dataset.py#L546) 以实例方法形式承担工厂职责）。
+- **封装泄漏**：[`Group`](../../../src/plotlib/group.py#L122-L124) 明确与调用方共享内层分组字典并原地修改 `num`，导致外部修改原字典即可绕过 `Group` 校验；GUI 的 [`Session.add_group`](../../../src/plotlib_gui/session.py#L148-L149) 只能靠 `copy.deepcopy` 自我防御。
+- **命名与异常体系不统一**：公开接口混杂 `expandata`、`Selected_data`、`Norm`/`Reduce`（首字母大写）与 `apply`（小写），且参数拼写错误 `indicies`（[processor.py#L643](../../../src/plotlib/processor.py#L643)）已固化为公开参数名。异常方面，同样是“缺少样品/通道/校验失败”，[`dataset.py`](../../../src/plotlib/dataset.py#L426) 与 [`plan.py` 曲线侧](../../../src/plotlib/plan.py#L166) 抛 `RuntimeError`，而 [`group.py`](../../../src/plotlib/group.py#L82) 与 [`plan.py` 柱状图侧](../../../src/plotlib/plan.py#L717) 抛 `ValueError`。缺乏统一的库异常基类（如 `PlotLibError`）让上层无法区分“预期内的数据/参数错误”与“内部 Bug”。
 
 #### M3. `MatplotlibBackend` 绑定 `pyplot` 全局状态机，带来嵌入式集成摩擦
 
-[`matplotlib_backend.py`](../../src/plotlib/backends/matplotlib_backend.py#L122-L148) 通过 `plt.subplots()`、`plt.rc_context()` 和 `plt.close()` 建图与管理生命周期，而非纯面向对象的 `matplotlib.figure.Figure` + `FigureCanvasAgg`。这直接把复杂度转嫁给了所有非脚本宿主（首先是 `plotlib_gui`）：
+[`matplotlib_backend.py`](../../../src/plotlib/backends/matplotlib_backend.py#L122-L148) 通过 `plt.subplots()`、`plt.rc_context()` 和 `plt.close()` 建图与管理生命周期，而非纯面向对象的 `matplotlib.figure.Figure` + `FigureCanvasAgg`。这直接把复杂度转嫁给了所有非脚本宿主（首先是 `plotlib_gui`）：
 
-- [`figure_windows.py`](../../src/plotlib_gui/figure_windows.py#L17-L20) 必须在模块顶层执行全局副作用 `matplotlib.use('Agg')`，严格依赖导入顺序；
-- 图窗打开时必须把 `Figure` 强行改挂到 `ScaledCanvas(FigureCanvasQTAgg)`，关闭时再手动 [`restore()`](../../src/plotlib_gui/figure_windows.py#L70-L80) 挂回 `FigureCanvasAgg`，并读写 Matplotlib 内部私有字段 `figure._original_dpi`（[figure_windows.py#L61](../../src/plotlib_gui/figure_windows.py#L61)）；
+- [`figure_windows.py`](../../../src/plotlib_gui/figure_windows.py#L17-L20) 必须在模块顶层执行全局副作用 `matplotlib.use('Agg')`，严格依赖导入顺序；
+- 图窗打开时必须把 `Figure` 强行改挂到 `ScaledCanvas(FigureCanvasQTAgg)`，关闭时再手动 [`restore()`](../../../src/plotlib_gui/figure_windows.py#L70-L80) 挂回 `FigureCanvasAgg`，并读写 Matplotlib 内部私有字段 `figure._original_dpi`（[figure_windows.py#L61](../../../src/plotlib_gui/figure_windows.py#L61)）；
 - `pyplot` 全局 `Gcf` 会强引用所有未 `plt.close()` 的图，导致调用方忘记释放即发生内存泄漏；同时 `plt.rc_context` 在 `draw()` 返回时即退出，任何延迟到 `savefig()` 或画布绘制阶段才读取 `rcParams` 的属性（如默认保存 DPI、mathtext 字体集）都可能与建图时不一致。
 
 #### M4. 双后端“多页模型”与“多图层能力”的结构性不对称
 
-- **多页模型分裂**：Matplotlib 为每张 `FigureSpec` 生成独立 `Figure`；Plotly 的 [`draw_pages`](../../src/plotlib/backends/plotly_backend.py#L119-L198) 将多张图合入同一个 `go.Figure`，并规定「各页共用坐标轴、单位、版式和负对数设置」。这已经迫使 GUI 在 [`views.py`](../../src/plotlib_gui/views.py#L186-L189) 中把两套后端的结果目录裂成两种键模型（Matplotlib 按 `key`，Plotly 特判成 `None -> 全部页`）。更严重的是，[`records.py`](../../src/plotlib_gui/records.py#L58-L77) 已规划「单张图坐标轴覆盖（`FigureOverride`）」，而 Plotly 单 Figure 多页模式**在结构上无法表达“不同页拥有不同坐标轴范围/刻度类型”**。
-- **多图层能力受限**：[`plan.py`](../../src/plotlib/plan.py#L367-L369) 将多图层硬性限定在 `by='sample'`，多样品同图叠画实测点+拟合线、或多组双 Y 轴对比均被阻断。
+- **多页模型分裂**：Matplotlib 为每张 `FigureSpec` 生成独立 `Figure`；Plotly 的 [`draw_pages`](../../../src/plotlib/backends/plotly_backend.py#L119-L198) 将多张图合入同一个 `go.Figure`，并规定「各页共用坐标轴、单位、版式和负对数设置」。这已经迫使 GUI 在 [`views.py`](../../../src/plotlib_gui/views.py#L186-L189) 中把两套后端的结果目录裂成两种键模型（Matplotlib 按 `key`，Plotly 特判成 `None -> 全部页`）。更严重的是，[`records.py`](../../../src/plotlib_gui/records.py#L58-L77) 已规划「单张图坐标轴覆盖（`FigureOverride`）」，而 Plotly 单 Figure 多页模式**在结构上无法表达“不同页拥有不同坐标轴范围/刻度类型”**。
+- **多图层能力受限**：[`plan.py`](../../../src/plotlib/plan.py#L367-L369) 将多图层硬性限定在 `by='sample'`，多样品同图叠画实测点+拟合线、或多组双 Y 轴对比均被阻断。
 
 ---
 
@@ -82,36 +82,36 @@ PlotLib 在「规划与渲染解耦（`plan.py` → `plot_spec.py` ← `backends
 
 目前同一套绘图配置与约束被镜像成了四层：
 
-1. 库内核：[`plot_spec.py`](../../src/plotlib/plot_spec.py) 的 dataclass 与 [`plan.py`](../../src/plotlib/plan.py) / [`style.py`](../../src/plotlib/style.py) 的规则；
-2. GUI 后端：[`requests.py`](../../src/plotlib_gui/requests.py) 与 [`forms.py`](../../src/plotlib_gui/forms.py) 的双向转换；
-3. GUI 接口契约：[`view_types.py`](../../src/plotlib_gui/view_types.py) 的 18 个 `TypedDict`；
-4. 前端表单控件：[`curve_plot_form.py`](../../src/plotlib_gui/panels/curve_plot_form.py)、[`bar_plot_form.py`](../../src/plotlib_gui/panels/bar_plot_form.py)、[`plot_style_dialog.py`](../../src/plotlib_gui/panels/plot_style_dialog.py)、[`group_editor.py`](../../src/plotlib_gui/panels/group_editor.py)。
+1. 库内核：[`plot_spec.py`](../../../src/plotlib/plot_spec.py) 的 dataclass 与 [`plan.py`](../../../src/plotlib/plan.py) / [`style.py`](../../../src/plotlib/style.py) 的规则；
+2. GUI 后端：[`requests.py`](../../../src/plotlib_gui/requests.py) 与 [`forms.py`](../../../src/plotlib_gui/forms.py) 的双向转换；
+3. GUI 接口契约：[`view_types.py`](../../../src/plotlib_gui/view_types.py) 的 18 个 `TypedDict`；
+4. 前端表单控件：[`curve_plot_form.py`](../../../src/plotlib_gui/panels/curve_plot_form.py)、[`bar_plot_form.py`](../../../src/plotlib_gui/panels/bar_plot_form.py)、[`plot_style_dialog.py`](../../../src/plotlib_gui/panels/plot_style_dialog.py)、[`group_editor.py`](../../../src/plotlib_gui/panels/group_editor.py)。
 
 具体表现出的漂移风险：
-- **业务规则在前端复写**：例如 `len(layers) <= 1 or by == "sample"`（[curve_plot_form.py#L587](../../src/plotlib_gui/panels/curve_plot_form.py#L587)）、柱状图维度互斥与误差棒需配均值（[bar_plot_form.py#L557-L562](../../src/plotlib_gui/panels/bar_plot_form.py#L557-L562)）、Plotly 不支持字段列表与读值静默裁剪（[plot_style_dialog.py#L48](../../src/plotlib_gui/panels/plot_style_dialog.py#L48)、[plot_style_dialog.py#L458-L466](../../src/plotlib_gui/panels/plot_style_dialog.py#L458-L466)）。
-- **默认值“唯一源头”在前端失效**：[`requests.py`](../../src/plotlib_gui/requests.py#L26-L36) 刻意通过 `_lib_default` 从库签名取默认值，但 [`curve_plot_form.py`](../../src/plotlib_gui/panels/curve_plot_form.py#L44)（`_SIZE_DEFAULTS = (4, 16)`、`default_layer` 的 `x=None, y=None`）和 [`bar_plot_form.py`](../../src/plotlib_gui/panels/bar_plot_form.py#L335)（`_DEFAULT_WIDTH = 0.8`、`channels=[1]`）仍各自硬编码了第二套默认值。
-- **样式标签映射散落 4 处**：线型/标记/纹理的 i18n 键表分别重复定义在 [`group_editor.py`](../../src/plotlib_gui/panels/group_editor.py#L40-L48)、[`bar_plot_form.py`](../../src/plotlib_gui/panels/bar_plot_form.py#L181-L184)、[`plot_style_dialog.py`](../../src/plotlib_gui/panels/plot_style_dialog.py#L34-L47) 与 [`form_fields.py`](../../src/plotlib_gui/panels/form_fields.py#L96-L109)。
+- **业务规则在前端复写**：例如 `len(layers) <= 1 or by == "sample"`（[curve_plot_form.py#L587](../../../src/plotlib_gui/panels/curve_plot_form.py#L587)）、柱状图维度互斥与误差棒需配均值（[bar_plot_form.py#L557-L562](../../../src/plotlib_gui/panels/bar_plot_form.py#L557-L562)）、Plotly 不支持字段列表与读值静默裁剪（[plot_style_dialog.py#L48](../../../src/plotlib_gui/panels/plot_style_dialog.py#L48)、[plot_style_dialog.py#L458-L466](../../../src/plotlib_gui/panels/plot_style_dialog.py#L458-L466)）。
+- **默认值“唯一源头”在前端失效**：[`requests.py`](../../../src/plotlib_gui/requests.py#L26-L36) 刻意通过 `_lib_default` 从库签名取默认值，但 [`curve_plot_form.py`](../../../src/plotlib_gui/panels/curve_plot_form.py#L44)（`_SIZE_DEFAULTS = (4, 16)`、`default_layer` 的 `x=None, y=None`）和 [`bar_plot_form.py`](../../../src/plotlib_gui/panels/bar_plot_form.py#L335)（`_DEFAULT_WIDTH = 0.8`、`channels=[1]`）仍各自硬编码了第二套默认值。
+- **样式标签映射散落 4 处**：线型/标记/纹理的 i18n 键表分别重复定义在 [`group_editor.py`](../../../src/plotlib_gui/panels/group_editor.py#L40-L48)、[`bar_plot_form.py`](../../../src/plotlib_gui/panels/bar_plot_form.py#L181-L184)、[`plot_style_dialog.py`](../../../src/plotlib_gui/panels/plot_style_dialog.py#L34-L47) 与 [`form_fields.py`](../../../src/plotlib_gui/panels/form_fields.py#L96-L109)。
 
 #### M6. 主线程同步阻塞、高频整树重建与资源生命周期风险
 
-- **同步阻塞 UI 线程**：[`wiring.py`](../../src/plotlib_gui/wiring.py#L180-L185) 的文件读取（如大 Excel 表）和 [`_plot`](../../src/plotlib_gui/wiring.py#L344-L360) 的统计与渲染全部运行在 Qt 主线程。`_plot` 虽然设置了 `status.set_busy(True)` 和 `WaitCursor`，但主线程立刻同步阻塞，事件循环来不及刷新界面，用户往往看不到忙碌提示且窗口假死。
-- **切窗即全量重建结果树**：[`wiring.py`](../../src/plotlib_gui/wiring.py#L105) 将 `FigureWindows.changed` 直接连到 `_refresh_results`，而 [`ResultTree.set_results`](../../src/plotlib_gui/panels/catalog.py#L334-L379) 每次都 `clear()` 后全量销毁并重建所有树节点。哪怕用户在 MDI 区只是点一下切换当前激活图窗，整个结果树都会重建一遍。
-- **内存与 WebEngine 生命周期**：`Session.batches` 永久持有所有未删除批次的完整图形对象；`WINDOW_LIMIT = 20` 不计入隐藏窗口（[figure_windows.py#L38](../../src/plotlib_gui/figure_windows.py#L38)），隐藏的 `QWebEngineView` 会持续占用 Chromium 渲染进程内存；同时关窗时在 [`_forget`](../../src/plotlib_gui/figure_windows.py#L228-L229) 中立即删除本地临时 HTML 文件，与 `QWebEngineView` 的异步加载存在潜在竞态。
+- **同步阻塞 UI 线程**：[`wiring.py`](../../../src/plotlib_gui/wiring.py#L180-L185) 的文件读取（如大 Excel 表）和 [`_plot`](../../../src/plotlib_gui/wiring.py#L344-L360) 的统计与渲染全部运行在 Qt 主线程。`_plot` 虽然设置了 `status.set_busy(True)` 和 `WaitCursor`，但主线程立刻同步阻塞，事件循环来不及刷新界面，用户往往看不到忙碌提示且窗口假死。
+- **切窗即全量重建结果树**：[`wiring.py`](../../../src/plotlib_gui/wiring.py#L105) 将 `FigureWindows.changed` 直接连到 `_refresh_results`，而 [`ResultTree.set_results`](../../../src/plotlib_gui/panels/catalog.py#L334-L379) 每次都 `clear()` 后全量销毁并重建所有树节点。哪怕用户在 MDI 区只是点一下切换当前激活图窗，整个结果树都会重建一遍。
+- **内存与 WebEngine 生命周期**：`Session.batches` 永久持有所有未删除批次的完整图形对象；`WINDOW_LIMIT = 20` 不计入隐藏窗口（[figure_windows.py#L38](../../../src/plotlib_gui/figure_windows.py#L38)），隐藏的 `QWebEngineView` 会持续占用 Chromium 渲染进程内存；同时关窗时在 [`_forget`](../../../src/plotlib_gui/figure_windows.py#L228-L229) 中立即删除本地临时 HTML 文件，与 `QWebEngineView` 的异步加载存在潜在竞态。
 
 #### M7. `Wiring` 的单点协调器膨胀风险
 
-[`wiring.py`](../../src/plotlib_gui/wiring.py) 当前已达 429 行，但代码里已经能看到大量尚未接入的预留入口：
-- [`main_window.py`](../../src/plotlib_gui/main_window.py#L27-L35)：工程打开/保存/另存、导出、分组配置保存/加载；
-- [`catalog.py`](../../src/plotlib_gui/panels/catalog.py#L302) 与 [`file_dialogs.py`](../../src/plotlib_gui/panels/file_dialogs.py#L115)：`ResultTree.export_requested` 与 `ExportDialog`；
-- [`data_views.py`](../../src/plotlib_gui/panels/data_views.py#L276)：`SampleTable`（目前仅在预览脚手架中使用）；
-- [`records.py`](../../src/plotlib_gui/records.py#L27-L63)：`DerivedSource`（数据处理派生）与 `FigureOverride`（单图覆盖）；
-- [`session.py`](../../src/plotlib_gui/session.py#L127-L143)：`rename_dataset`、`delete_dataset` 与无人监听的 `'request'` 话题。
+[`wiring.py`](../../../src/plotlib_gui/wiring.py) 当前已达 429 行，但代码里已经能看到大量尚未接入的预留入口：
+- [`main_window.py`](../../../src/plotlib_gui/main_window.py#L27-L35)：工程打开/保存/另存、导出、分组配置保存/加载；
+- [`catalog.py`](../../../src/plotlib_gui/panels/catalog.py#L302) 与 [`file_dialogs.py`](../../../src/plotlib_gui/panels/file_dialogs.py#L115)：`ResultTree.export_requested` 与 `ExportDialog`；
+- [`data_views.py`](../../../src/plotlib_gui/panels/data_views.py#L276)：`SampleTable`（目前仅在预览脚手架中使用）；
+- [`records.py`](../../../src/plotlib_gui/records.py#L27-L63)：`DerivedSource`（数据处理派生）与 `FigureOverride`（单图覆盖）；
+- [`session.py`](../../../src/plotlib_gui/session.py#L127-L143)：`rename_dataset`、`delete_dataset` 与无人监听的 `'request'` 话题。
 
 若上述 6 块功能全部继续塞进单一 `Wiring` 类与 4 个极粗粒度的无退订 `Session` 话题，接线层很快会超过千行并变成高回归风险单点。建议在接入下一批功能前，先按领域拆出小型协调器（如数据集/预览、分组、绘图/表单、结果/导出、工程持久化）。
 
 #### M8. 工作台“网页式限宽容器”布局取舍
 
-[`main_window.py`](../../src/plotlib_gui/main_window.py#L156-L163) 对中央工作台 `stage` 设置了 `setMaximumWidth(1280)` 并两侧 `addStretch()` 居中。对文档型网页这是常见版式，但对以 `QMdiArea` 为核心、需要平铺对比多张高分辨率科研图的桌面工作台而言，在 1920/2K/4K 屏上会让大片屏幕沦为空白留边，挤压图窗显示空间。该取舍值得结合真实多图对比场景再审视。
+[`main_window.py`](../../../src/plotlib_gui/main_window.py#L156-L163) 对中央工作台 `stage` 设置了 `setMaximumWidth(1280)` 并两侧 `addStretch()` 居中。对文档型网页这是常见版式，但对以 `QMdiArea` 为核心、需要平铺对比多张高分辨率科研图的桌面工作台而言，在 1920/2K/4K 屏上会让大片屏幕沦为空白留边，挤压图窗显示空间。该取舍值得结合真实多图对比场景再审视。
 
 ---
 
@@ -119,19 +119,19 @@ PlotLib 在「规划与渲染解耦（`plan.py` → `plot_spec.py` ← `backends
 
 #### M9. 工程持久化与 `FigureOverride` 的契约缺口
 
-- **`BatchRecipe` 序列化缺乏稳定边界**：[`records.py`](../../src/plotlib_gui/records.py#L67-L78) 将 `BatchRecipe` 定位为写入工程文件的持久化载荷，但它直接嵌套了库内部 dataclass、允许 `Callable` 的 `BarRequest.reduce` 以及自由字典 `groups_config`，缺乏版本化 Schema 与显式编解码层。
-- **反射库签名的脆弱性**：[`requests.py`](../../src/plotlib_gui/requests.py#L26-L36) 通过 `inspect.signature` 反射 `DataPlotter.__init__`/`plot`/`plot_bars` 的参数默认值。一旦库重构参数签名（例如改用 `Appearance` 聚合参数或关键字转发），GUI 在 **import 阶段**就会崩溃。由库显式导出一份默认值常量比反射函数签名稳健得多。
-- **`FigureOverride` 缺少库侧落点**：[`DataPlotter.plot`](../../src/plotlib/plotter.py#L307-L315) 的 `formatters` 作用在整批所有图上，目前没有按 `FigureSpec.key` 差异化应用轴样式的公开通道；叠加 M4 的 Plotly 多页共享轴限制，未来落地双击调轴与工程重画时会遇到架构卡口。
+- **`BatchRecipe` 序列化缺乏稳定边界**：[`records.py`](../../../src/plotlib_gui/records.py#L67-L78) 将 `BatchRecipe` 定位为写入工程文件的持久化载荷，但它直接嵌套了库内部 dataclass、允许 `Callable` 的 `BarRequest.reduce` 以及自由字典 `groups_config`，缺乏版本化 Schema 与显式编解码层。
+- **反射库签名的脆弱性**：[`requests.py`](../../../src/plotlib_gui/requests.py#L26-L36) 通过 `inspect.signature` 反射 `DataPlotter.__init__`/`plot`/`plot_bars` 的参数默认值。一旦库重构参数签名（例如改用 `Appearance` 聚合参数或关键字转发），GUI 在 **import 阶段**就会崩溃。由库显式导出一份默认值常量比反射函数签名稳健得多。
+- **`FigureOverride` 缺少库侧落点**：[`DataPlotter.plot`](../../../src/plotlib/plotter.py#L307-L315) 的 `formatters` 作用在整批所有图上，目前没有按 `FigureSpec.key` 差异化应用轴样式的公开通道；叠加 M4 的 Plotly 多页共享轴限制，未来落地双击调轴与工程重画时会遇到架构卡口。
 
 #### M10. 国际化在库异常边界处断裂
 
-GUI 维护了完整的中英文目录（[`src/plotlib_gui/i18n/`](../../src/plotlib_gui/i18n/__init__.py)），但 `plotlib` 所有报错文案均硬编码为简体中文，且 [`wiring.py`](../../src/plotlib_gui/wiring.py#L390) 将异常原文直接拼进界面提示。在 `--language en` 下触发导入或绘图失败时，用户会看到英文标题包裹中文报错。需在宏观上决定：是明确接受该行为，还是后续为库异常引入结构化错误码。
+GUI 维护了完整的中英文目录（[`src/plotlib_gui/i18n/`](../../../src/plotlib_gui/i18n/__init__.py)），但 `plotlib` 所有报错文案均硬编码为简体中文，且 [`wiring.py`](../../../src/plotlib_gui/wiring.py#L390) 将异常原文直接拼进界面提示。在 `--language en` 下触发导入或绘图失败时，用户会看到英文标题包裹中文报错。需在宏观上决定：是明确接受该行为，还是后续为库异常引入结构化错误码。
 
 #### M11. Python 版本门槛与发行包边界
 
-- **版本门槛偏高**：[`pyproject.toml`](../../pyproject.toml#L9) 声明 `requires-python = ">=3.14"`，注释显示核心动因仅为类内免引号自引用标注（PEP 649）。在科学计算与 Qt 生态中，Python 3.12/3.13 仍是主力环境，仅为了省去 `from __future__ import annotations` 而将门槛锁死在 3.14 的收益成本比偏低（PEP 695 `type` 与泛型函数语法只需 `>=3.12`）。
-- **预览脚本混入运行时包**：[`_preview_all_windows.py`](../../src/plotlib_gui/_preview_all_windows.py)、[`panels/gallery.py`](../../src/plotlib_gui/panels/gallery.py) 与 [`theme/preview_theme.py`](../../src/plotlib_gui/theme/preview_theme.py) 位于 `src/plotlib_gui/` 下，会随 wheel 一起分发给最终用户。
-- **纯数据加载器残留 `tkinter` 弹窗**：[`dataloader.py`](../../src/plotlib/dataloader.py#L82-L116) 内置了 `tkinter` 文件选择对话框，使核心数据层混入了交互 UI 职责。
+- **版本门槛偏高**：[`pyproject.toml`](../../../pyproject.toml#L9) 声明 `requires-python = ">=3.14"`，注释显示核心动因仅为类内免引号自引用标注（PEP 649）。在科学计算与 Qt 生态中，Python 3.12/3.13 仍是主力环境，仅为了省去 `from __future__ import annotations` 而将门槛锁死在 3.14 的收益成本比偏低（PEP 695 `type` 与泛型函数语法只需 `>=3.12`）。
+- **预览脚本混入运行时包**：[`_preview_all_windows.py`](../../../src/plotlib_gui/_preview_all_windows.py)、[`panels/gallery.py`](../../../src/plotlib_gui/panels/gallery.py) 与 [`theme/preview_theme.py`](../../../src/plotlib_gui/theme/preview_theme.py) 位于 `src/plotlib_gui/` 下，会随 wheel 一起分发给最终用户。
+- **纯数据加载器残留 `tkinter` 弹窗**：[`dataloader.py`](../../../src/plotlib/dataloader.py#L82-L116) 内置了 `tkinter` 文件选择对话框，使核心数据层混入了交互 UI 职责。
 
 ---
 
@@ -142,12 +142,12 @@ GUI 维护了完整的中英文目录（[`src/plotlib_gui/i18n/`](../../src/plot
 ### 高优先级（正确性、数据完整性、可视化失真）
 
 #### K1. `_NegativeFormatter` 在对数轴空白刻度处渲染出大量孤立负号 `"-"`
-- **位置**：[`src/plotlib/backends/matplotlib_backend.py#L526-L530`](../../src/plotlib/backends/matplotlib_backend.py#L526-L530)
+- **位置**：[`src/plotlib/backends/matplotlib_backend.py#L526-L530`](../../../src/plotlib/backends/matplotlib_backend.py#L526-L530)
 - **现象与复现**：对数轴上 `_negate_values()` 为 `False`，`__call__` 无条件返回 `f"-{self.inner(x, pos)}"`。当内层格式器（如 Matplotlib 默认的 `LogFormatterSciNotation()` 在隐藏部分次刻度标签时）返回空字符串 `""`，包装器会输出 `"-"`。在 `1e-2`～`1e6` 对数范围、对次刻度使用默认 `LogFormatterSciNotation()` 且 `neglog_y=True` 时，实际渲染出 **104 个孤立的 `"-"` 标签**。
 - **建议**：先取 `text = self.inner(x, pos)`，若 `not text` 直接返回 `""`，再拼接负号。
 
 #### K2. `check_linestyle` 与 `check_axis_style` 漏检 `inf` / `nan`
-- **位置**：[`src/plotlib/style.py#L138`](../../src/plotlib/style.py#L138)、[`src/plotlib/style.py#L845-L853`](../../src/plotlib/style.py#L845-L853)
+- **位置**：[`src/plotlib/style.py#L138`](../../../src/plotlib/style.py#L138)、[`src/plotlib/style.py#L845-L853`](../../../src/plotlib/style.py#L845-L853)
 - **现象与复现**：`_check_positive` 正确使用了 `math.isfinite`，但以下三处遗漏：
   1. `check_linestyle((1, float('inf')))` 因 `inf > 0` 为真而**通过校验**（Plotly 会翻译成 `'2px,infpx'`，Matplotlib 渲染异常）；
   2. `check_axis_style(AxisStyle(limits=(float('-inf'), float('nan'))), 'matplotlib')` **通过校验**；
@@ -155,52 +155,52 @@ GUI 维护了完整的中英文目录（[`src/plotlib_gui/i18n/`](../../src/plot
 - **建议**：对虚线段长、坐标轴 `limits` 非空端点与 `scaler` 统一增加 `math.isfinite` 检查。
 
 #### K3. `Group` 批量校验失败时已原地污染调用方输入字典
-- **位置**：[`src/plotlib/group.py#L95`](../../src/plotlib/group.py#L95)、[`src/plotlib/group.py#L173-L176`](../../src/plotlib/group.py#L173-L176)
+- **位置**：[`src/plotlib/group.py#L95`](../../../src/plotlib/group.py#L95)、[`src/plotlib/group.py#L173-L176`](../../../src/plotlib/group.py#L173-L176)
 - **现象与复现**：传入 `raw = {'A': {'num': range(2)}, 'B': {'num': []}}` 调用 `Group(ds, raw)`（或 `groups.add(raw)`），尽管因 `'B'` 无效抛出 `ValueError`，但调用方 `raw['A']['num']` 已被原地改写为 `[0, 1]`（类型为 `list` 而非原来的 `range`）。
 - **建议**：`_check_group` 先构造新字典副本再写入规范化后的 `num`，不要原地修改调用方传入的字典，同时也可顺带消除 M2 中外部修改原字典绕过校验的封装漏洞。
 
 #### K4. `DataTransformer` 累加失败时状态未完整回滚
-- **位置**：[`src/plotlib/processor.py#L714-L715`](../../src/plotlib/processor.py#L714-L715)、[`src/plotlib/processor.py#L781-L782`](../../src/plotlib/processor.py#L781-L782)、[`src/plotlib/processor.py#L1045-L1047`](../../src/plotlib/processor.py#L1045-L1047)
+- **位置**：[`src/plotlib/processor.py#L714-L715`](../../../src/plotlib/processor.py#L714-L715)、[`src/plotlib/processor.py#L781-L782`](../../../src/plotlib/processor.py#L781-L782)、[`src/plotlib/processor.py#L1045-L1047`](../../../src/plotlib/processor.py#L1045-L1047)
 - **现象与复现**：`_auto_sample_idx` 在 `_cal_pipe` 阶段就自增了 `self._next_new_sample` 和 `self.num_samples`。随后如果 `self.result_dataset.expandata(local_dataset)` 因通道单位冲突抛出 `RuntimeError`，复现可见 `(self._next_new_sample, self.num_samples)` 已从 `(1, 1)` 泄漏变为 `(2, 2)`，违反「失败不改状态」约定。
 - **建议**：仅在 `expandata` 成功提交后再推进 `_next_new_sample` 和 `num_samples`。
 
 #### K5. `Column._set_checked` 仅捕获 `RuntimeError`，非哈希/非法类型赋值不回滚
-- **位置**：[`src/plotlib/dataset.py#L86-L99`](../../src/plotlib/dataset.py#L86-L99)
+- **位置**：[`src/plotlib/dataset.py#L86-L99`](../../../src/plotlib/dataset.py#L86-L99)
 - **现象**：`_set_checked` 只写 `except RuntimeError:`。若执行 `dataset.column[0].sample_idx = [1]`，`_get_channel_idx` 在 `counter.get(g, 0)` 处抛出 `TypeError: unhashable type: 'list'`，绕过回滚逻辑，导致 `dataset.sample_idx[0]` 永久残留非法值 `[1]`。
 - **建议**：回滚应捕获 `Exception`（或校验前先验证合法类型）。
 
 ### 中优先级（边界输入崩溃、契约与文档不符）
 
 #### K6. `Group` 与 `DataProcessLayer` 未排除 `bool`（`bool` 是 `int`/`Integral` 子类）
-- **位置**：[`src/plotlib/group.py#L58-L64`](../../src/plotlib/group.py#L58-L64)、[`src/plotlib/processor.py#L162`](../../src/plotlib/processor.py#L162)、[`#L198`](../../src/plotlib/processor.py#L198)、[`#L204`](../../src/plotlib/processor.py#L204)、[`#L875`](../../src/plotlib/processor.py#L875)、[`#L971`](../../src/plotlib/processor.py#L971)
+- **位置**：[`src/plotlib/group.py#L58-L64`](../../../src/plotlib/group.py#L58-L64)、[`src/plotlib/processor.py#L162`](../../../src/plotlib/processor.py#L162)、[`#L198`](../../../src/plotlib/processor.py#L198)、[`#L204`](../../../src/plotlib/processor.py#L204)、[`#L875`](../../../src/plotlib/processor.py#L875)、[`#L971`](../../../src/plotlib/processor.py#L971)
 - **现象与复现**：`Group(ds, {'A': {'num': [False, True]}})` 通过校验并被静默转为 `[0, 1]`；`DataProcessLayer(ds).select('samples', [True])` 静默选中样品 `1`。而 `style.py` 与 `plan.py` 均显式排除了 `bool`，库内约束不一致。
 - **建议**：统一用辅助函数拦截 `isinstance(x, bool)`。
 
 #### K7. `DataSet.columns_to_dataset` 与 `DataTransformer._resolve_input_data` 不支持跨数据集不同行数拼接
-- **位置**：[`src/plotlib/dataset.py#L564`](../../src/plotlib/dataset.py#L564)、[`src/plotlib/processor.py#L959`](../../src/plotlib/processor.py#L959)
+- **位置**：[`src/plotlib/dataset.py#L564`](../../../src/plotlib/dataset.py#L564)、[`src/plotlib/processor.py#L959`](../../../src/plotlib/processor.py#L959)
 - **现象与复现**：`columns_to_dataset` 文档明确说明“要添加的列，可来自其他数据集”，但实现直接调用 `np.column_stack([col.data for col in columns])`；当两列分别来自 2 行和 3 行的数据集时直接抛 NumPy 维度异常 `ValueError`，未像 `expandata` 那样末尾补 `NaN`（也未先对来源数据集调用 `ensure_updated()`）。`DataTransformer._resolve_input_data` 传入跨数据集不同行数的 `column` 时同理崩溃（而 `Reduce` 第 848 行专门做了兼容）。
 
 #### K8. `DataTransformer.Norm(order=0)` 缺少参数校验
-- **位置**：[`src/plotlib/processor.py#L341-L361`](../../src/plotlib/processor.py#L341-L361)、[`#L726-L770`](../../src/plotlib/processor.py#L726-L770)
+- **位置**：[`src/plotlib/processor.py#L341-L361`](../../../src/plotlib/processor.py#L341-L361)、[`#L726-L770`](../../../src/plotlib/processor.py#L726-L770)
 - **现象与复现**：文档声明 `order` 为“非零整数阶数”，但入口未校验，`DataTransformer(ds).Norm(order=0)` 直接在 `1 / order` 抛出原始 `ZeroDivisionError`。
 
 #### K9. `Dataloader._to_dataset` 遇到空表格抛原始 NumPy 异常
-- **位置**：[`src/plotlib/dataloader.py#L190-L213`](../../src/plotlib/dataloader.py#L190-L213)
+- **位置**：[`src/plotlib/dataloader.py#L190-L213`](../../../src/plotlib/dataloader.py#L190-L213)
 - **现象与复现**：对 0 列空表（如空 Excel sheet），`0 % columns_per_sample == 0` 绕过整除校验，执行到 `np.hstack([])` 抛出 `ValueError: need at least one array to concatenate`；对 0 行有列表则在 `table.iloc[0, start]` 抛 `IndexError`。应给出明确的中文领域错误（如“数据文件为空”）。
 
 #### K10. Plotly 颜色映射 `hovertemplate` 未转义通道单位中的 `%` 与 HTML 字符
-- **位置**：[`src/plotlib/backends/plotly_backend.py#L278-L279`](../../src/plotlib/backends/plotly_backend.py#L278-L279)
-- **现象与复现**：材料/物理实验单位常见 `Strain (%)`、`Concentration (wt%)` 或含 `<`、`&` 的标注。[`_draw_curve`](../../src/plotlib/backends/plotly_backend.py#L278) 直接把 `label` 拼进 `hovertemplate`：`(%{{x}}, %{{y}})<br>Strain (%): %{{customdata}}...`，未做 HTML 转义，也未防范 `%{...}` 触发 Plotly 模板插值。
+- **位置**：[`src/plotlib/backends/plotly_backend.py#L278-L279`](../../../src/plotlib/backends/plotly_backend.py#L278-L279)
+- **现象与复现**：材料/物理实验单位常见 `Strain (%)`、`Concentration (wt%)` 或含 `<`、`&` 的标注。[`_draw_curve`](../../../src/plotlib/backends/plotly_backend.py#L278) 直接把 `label` 拼进 `hovertemplate`：`(%{{x}}, %{{y}})<br>Strain (%): %{{customdata}}...`，未做 HTML 转义，也未防范 `%{...}` 触发 Plotly 模板插值。
 
 ### 低优先级（性能冗余、细节打磨）
 
 #### K11. 多处隐蔽的重复计算、视图别名与 CJK 宽度估算不一致
-- **重复拷贝**：[`DataTransformer.apply`](../../src/plotlib/processor.py#L695) 与 [`Norm`](../../src/plotlib/processor.py#L769) 在入口调了一次 `_resolve_input_data`（复制整块输入矩阵），随后在 [`_cal_pipe`](../../src/plotlib/processor.py#L895) 里又调了第二次，每次变换都双倍复制数据。
-- **冗余 $O(N^2)$ 计算**：[`color_positions`](../../src/plotlib/plan.py#L52) 在字典推导式内对每个样品重复计算 `len(set(sample_idx))`；[`_bar_series_style`](../../src/plotlib/plan.py#L890) 又在系列循环内每次重算 `color_positions(dataset.sample_idx)`。
-- **中文滑块标签宽度低估**：[`PlotlyBackend._slider_labels_fit`](../../src/plotlib/backends/plotly_backend.py#L653) 用字符数 `len(label)` 乘 `0.65` 估算宽度，未复用同文件第 36 行已实现的东亚全角宽度函数 [`_text_width`](../../src/plotlib/backends/plotly_backend.py#L36-L38)，导致中文组名/样品名在滑块档位密集时比预期更早重叠。
-- **`extended=False` 文档与行为不完全一致**：[`DataTransformer.apply`](../../src/plotlib/processor.py#L717)、[`Norm`](../../src/plotlib/processor.py#L784)、[`Reduce`](../../src/plotlib/processor.py#L863) 在 `extended=False` 时会覆盖清空 `self.result_dataset`，但文档仅称“返回只含这次结果的新数据集”。
-- **浅引用别名**：[`DataSet.form_array`](../../src/plotlib/dataset.py#L675-L677) 直接持有调用方传入的 `data` 数组与 `name`/`unit` 列表，且未调用 `np.asarray`（传入 Python 标量/列表会报 `AttributeError`）；[`_make_curve`](../../src/plotlib/plan.py#L476) 在无映射时将 `dataset.data` 切片视图直接放进 `LineSpec`/`ScatterSpec`，若脚本后续原地修改 `DataSet`，已生成的 `FigureSpec` 会随之改变。
-- **`Group.apply` 缺省命名越界**：当回调产出列数多于输入列数且未提供 `naming` 时，[`_auto_naming`](../../src/plotlib/group.py#L547) 抛出原始 `IndexError`，应提示必须提供 `naming`。
+- **重复拷贝**：[`DataTransformer.apply`](../../../src/plotlib/processor.py#L695) 与 [`Norm`](../../../src/plotlib/processor.py#L769) 在入口调了一次 `_resolve_input_data`（复制整块输入矩阵），随后在 [`_cal_pipe`](../../../src/plotlib/processor.py#L895) 里又调了第二次，每次变换都双倍复制数据。
+- **冗余 $O(N^2)$ 计算**：[`color_positions`](../../../src/plotlib/plan.py#L52) 在字典推导式内对每个样品重复计算 `len(set(sample_idx))`；[`_bar_series_style`](../../../src/plotlib/plan.py#L890) 又在系列循环内每次重算 `color_positions(dataset.sample_idx)`。
+- **中文滑块标签宽度低估**：[`PlotlyBackend._slider_labels_fit`](../../../src/plotlib/backends/plotly_backend.py#L653) 用字符数 `len(label)` 乘 `0.65` 估算宽度，未复用同文件第 36 行已实现的东亚全角宽度函数 [`_text_width`](../../../src/plotlib/backends/plotly_backend.py#L36-L38)，导致中文组名/样品名在滑块档位密集时比预期更早重叠。
+- **`extended=False` 文档与行为不完全一致**：[`DataTransformer.apply`](../../../src/plotlib/processor.py#L717)、[`Norm`](../../../src/plotlib/processor.py#L784)、[`Reduce`](../../../src/plotlib/processor.py#L863) 在 `extended=False` 时会覆盖清空 `self.result_dataset`，但文档仅称“返回只含这次结果的新数据集”。
+- **浅引用别名**：[`DataSet.form_array`](../../../src/plotlib/dataset.py#L675-L677) 直接持有调用方传入的 `data` 数组与 `name`/`unit` 列表，且未调用 `np.asarray`（传入 Python 标量/列表会报 `AttributeError`）；[`_make_curve`](../../../src/plotlib/plan.py#L476) 在无映射时将 `dataset.data` 切片视图直接放进 `LineSpec`/`ScatterSpec`，若脚本后续原地修改 `DataSet`，已生成的 `FigureSpec` 会随之改变。
+- **`Group.apply` 缺省命名越界**：当回调产出列数多于输入列数且未提供 `naming` 时，[`_auto_naming`](../../../src/plotlib/group.py#L547) 抛出原始 `IndexError`，应提示必须提供 `naming`。
 
 ---
 
@@ -211,60 +211,60 @@ GUI 维护了完整的中英文目录（[`src/plotlib_gui/i18n/`](../../src/plot
 ### 高优先级（数据/草稿丢失、崩溃、功能失效）
 
 #### G1. `GroupEditorDialog.accept()` 在后端校验前即关闭并销毁对话框，出错时丢失全部用户草稿
-- **位置**：[`src/plotlib_gui/panels/group_editor.py#L182-L204`](../../src/plotlib_gui/panels/group_editor.py#L182-L204)、[`src/plotlib_gui/wiring.py#L239-L263`](../../src/plotlib_gui/wiring.py#L239-L263)
-- **现象**：`GroupEditorDialog` 设置了 `WA_DeleteOnClose`（[wiring.py#L240](../../src/plotlib_gui/wiring.py#L240)），确认按钮只要有数据集就始终启用（[group_editor.py#L159-L161](../../src/plotlib_gui/panels/group_editor.py#L159-L161)），不拦截空名称或零勾选成员。点击「确定」时，[`accept()`](../../src/plotlib_gui/panels/group_editor.py#L190) **先调用 `super().accept()` 关闭并销毁窗口，再发射 `accepted_config`/`accepted_edit`**。一旦 `Session.add_group`（例如组名重复、未勾选样品）报错，弹窗提示失败，但用户精心勾选排序好的样品与样式已全部丢失，只能从头重填。
+- **位置**：[`src/plotlib_gui/panels/group_editor.py#L182-L204`](../../../src/plotlib_gui/panels/group_editor.py#L182-L204)、[`src/plotlib_gui/wiring.py#L239-L263`](../../../src/plotlib_gui/wiring.py#L239-L263)
+- **现象**：`GroupEditorDialog` 设置了 `WA_DeleteOnClose`（[wiring.py#L240](../../../src/plotlib_gui/wiring.py#L240)），确认按钮只要有数据集就始终启用（[group_editor.py#L159-L161](../../../src/plotlib_gui/panels/group_editor.py#L159-L161)），不拦截空名称或零勾选成员。点击「确定」时，[`accept()`](../../../src/plotlib_gui/panels/group_editor.py#L190) **先调用 `super().accept()` 关闭并销毁窗口，再发射 `accepted_config`/`accepted_edit`**。一旦 `Session.add_group`（例如组名重复、未勾选样品）报错，弹窗提示失败，但用户精心勾选排序好的样品与样式已全部丢失，只能从头重填。
 - **建议**：参照 `CurvePlotForm`/`BarPlotForm` 模式，确认按钮改为发射请求信号而不立即关闭，由接线层在 `Session` 动作成功后再关闭对话框（或至少前端同步拦截空名/空成员）。
 
 #### G2. `ScaledCanvas.resizeEvent` 在控件宽度为 0 时触发 `ZeroDivisionError`
-- **位置**：[`src/plotlib_gui/figure_windows.py#L57-L64`](../../src/plotlib_gui/figure_windows.py#L57-L64)、[`#L92-L96`](../../src/plotlib_gui/figure_windows.py#L92-L96)
+- **位置**：[`src/plotlib_gui/figure_windows.py#L57-L64`](../../../src/plotlib_gui/figure_windows.py#L57-L64)、[`#L92-L96`](../../../src/plotlib_gui/figure_windows.py#L92-L96)
 - **现象与复现**：当 `AspectHost` 或子窗口被压缩到宽或高为 0 时，`logical_dpi = event.size().width() / self._inches[0]` 得到 `0.0`，写入 `self.figure.dpi = 0.0` 后在 `super().resizeEvent(event)` 中直接抛出 `ZeroDivisionError: division by zero`（已在离屏 Qt 实测复现）。
 - **建议**：在 `ScaledCanvas.resizeEvent` 入口对 `event.size().width() <= 0 or event.size().height() <= 0`（或极小值）直接返回，跳过重设 DPI。
 
 #### G3. `FigureWindows.show()` 无法还原处于最小化状态的图窗
-- **位置**：[`src/plotlib_gui/figure_windows.py#L149-L160`](../../src/plotlib_gui/figure_windows.py#L149-L160)
-- **现象与复现**：用户在 MDI 区点击图窗标题栏的「最小化」后，`window.isMinimized()` 为 `True` 但 `window.isHidden()` 为 `False`。之后从结果目录双击或右键「重新打开」该图，[`FigureWindows.show()`](../../src/plotlib_gui/figure_windows.py#L154-L155) 只判断了 `elif window.isHidden(): window.show()`，并未调用 `window.showNormal()`。离屏 Qt 实测调用 `fw.show(...)` 后 `win.isMinimized()` 仍为 `True`，图窗缩在底部弹不回来。
+- **位置**：[`src/plotlib_gui/figure_windows.py#L149-L160`](../../../src/plotlib_gui/figure_windows.py#L149-L160)
+- **现象与复现**：用户在 MDI 区点击图窗标题栏的「最小化」后，`window.isMinimized()` 为 `True` 但 `window.isHidden()` 为 `False`。之后从结果目录双击或右键「重新打开」该图，[`FigureWindows.show()`](../../../src/plotlib_gui/figure_windows.py#L154-L155) 只判断了 `elif window.isHidden(): window.show()`，并未调用 `window.showNormal()`。离屏 Qt 实测调用 `fw.show(...)` 后 `win.isMinimized()` 仍为 `True`，图窗缩在底部弹不回来。
 - **建议**：增加 `if window.isMinimized(): window.showNormal()`。
 
 #### G4. 多处表单误用 `with QSignalBlocker(self):`，未能屏蔽子控件信号，导致 `set_values()` 期间触发中间态风暴
 - **位置**：
-  - [`src/plotlib_gui/panels/curve_plot_form.py#L384`](../../src/plotlib_gui/panels/curve_plot_form.py#L384)（`_ColorbarFields.set_values`）
-  - [`src/plotlib_gui/panels/curve_plot_form.py#L548`](../../src/plotlib_gui/panels/curve_plot_form.py#L548)（`CurvePlotForm.set_values`）
-  - [`src/plotlib_gui/panels/bar_plot_form.py#L494`](../../src/plotlib_gui/panels/bar_plot_form.py#L494)（`BarPlotForm.set_values`）
-  - [`src/plotlib_gui/panels/plot_style_dialog.py#L164`](../../src/plotlib_gui/panels/plot_style_dialog.py#L164)（`AppearanceForm.set_values`）
-  - [`src/plotlib_gui/panels/plot_style_dialog.py#L300`](../../src/plotlib_gui/panels/plot_style_dialog.py#L300)（`AxisForm.set_values`）
+  - [`src/plotlib_gui/panels/curve_plot_form.py#L384`](../../../src/plotlib_gui/panels/curve_plot_form.py#L384)（`_ColorbarFields.set_values`）
+  - [`src/plotlib_gui/panels/curve_plot_form.py#L548`](../../../src/plotlib_gui/panels/curve_plot_form.py#L548)（`CurvePlotForm.set_values`）
+  - [`src/plotlib_gui/panels/bar_plot_form.py#L494`](../../../src/plotlib_gui/panels/bar_plot_form.py#L494)（`BarPlotForm.set_values`）
+  - [`src/plotlib_gui/panels/plot_style_dialog.py#L164`](../../../src/plotlib_gui/panels/plot_style_dialog.py#L164)（`AppearanceForm.set_values`）
+  - [`src/plotlib_gui/panels/plot_style_dialog.py#L300`](../../../src/plotlib_gui/panels/plot_style_dialog.py#L300)（`AxisForm.set_values`）
 - **现象与复现**：`QSignalBlocker(self)` 只阻断 `self` 自身发射的信号，**不会阻断子控件（`QComboBox`、`QLineEdit`、`QCheckBox`）发给 `self` 内部槽的信号**。离屏 Qt 实测调用一次 `CurvePlotForm.set_values(...)`，内部的 `_refresh_controls()` 被连续触发了 **6 次**（其中前 5 次面对的都是“半更新”的错配状态！）。`BarPlotForm.set_values` 中 `self._series.set_value(...)` 甚至会在 `self.styles.set_values(...)` 执行之前就触发 `_on_series_changed() -> _refresh_series()`，产生额外且易错的中间刷新。
 - **建议**：在复合表单内部使用布尔标志（如 `self._updating = True` / `try...finally`）跳过 `_on_change`/`_on_series_changed`，或对各子控件显式使用 `QSignalBlocker`。
 
 ### 中优先级（交互体验、边界状态一致性）
 
 #### G5. 状态栏「详情」按钮丢失异常调用栈，与首次自动弹窗不一致
-- **位置**：[`src/plotlib_gui/wiring.py#L388-L393`](../../src/plotlib_gui/wiring.py#L388-L393)、[`src/plotlib_gui/main_window.py#L67-L70`](../../src/plotlib_gui/main_window.py#L67-L70)、[`src/plotlib_gui/panels/feedback.py#L56-L65`](../../src/plotlib_gui/panels/feedback.py#L56-L65)
-- **现象**：操作失败时，[`Wiring._report_failure`](../../src/plotlib_gui/wiring.py#L391-L392) 向状态栏传的只是单行 `message`，向自动弹出的 `ErrorDialog` 传的是 `message + traceback`。用户关闭首次弹窗后，再点状态栏上的「详情」按钮，触发的是 `MainWindow._show_error_details`，打开的 `ErrorDialog` 只有简短 `message`，完整堆栈已丢失。
+- **位置**：[`src/plotlib_gui/wiring.py#L388-L393`](../../../src/plotlib_gui/wiring.py#L388-L393)、[`src/plotlib_gui/main_window.py#L67-L70`](../../../src/plotlib_gui/main_window.py#L67-L70)、[`src/plotlib_gui/panels/feedback.py#L56-L65`](../../../src/plotlib_gui/panels/feedback.py#L56-L65)
+- **现象**：操作失败时，[`Wiring._report_failure`](../../../src/plotlib_gui/wiring.py#L391-L392) 向状态栏传的只是单行 `message`，向自动弹出的 `ErrorDialog` 传的是 `message + traceback`。用户关闭首次弹窗后，再点状态栏上的「详情」按钮，触发的是 `MainWindow._show_error_details`，打开的 `ErrorDialog` 只有简短 `message`，完整堆栈已丢失。
 - **建议**：`StatusStrip.show_message` 增加可选 `details: str = ""` 参数保存完整详情，由一处统一弹出 `ErrorDialog`。
 
 #### G6. `BarPlotForm` 在单通道数据集或切换数据集时存在无效通道放行
-- **位置**：[`src/plotlib_gui/panels/bar_plot_form.py#L496`](../../src/plotlib_gui/panels/bar_plot_form.py#L496)、[`#L533-L569`](../../src/plotlib_gui/panels/bar_plot_form.py#L533-L569)
+- **位置**：[`src/plotlib_gui/panels/bar_plot_form.py#L496`](../../../src/plotlib_gui/panels/bar_plot_form.py#L496)、[`#L533-L569`](../../../src/plotlib_gui/panels/bar_plot_form.py#L533-L569)
 - **现象**：
-  1. 首次打开柱状图表单时，[`set_values`](../../src/plotlib_gui/panels/bar_plot_form.py#L496) 硬编码默认通道 `[1]`；若用户加载的是 `columns_per_sample=2`（仅通道 0）的合法数据集，默认就会显示「通道 1（不存在）」；
+  1. 首次打开柱状图表单时，[`set_values`](../../../src/plotlib_gui/panels/bar_plot_form.py#L496) 硬编码默认通道 `[1]`；若用户加载的是 `columns_per_sample=2`（仅通道 0）的合法数据集，默认就会显示「通道 1（不存在）」；
   2. 在柱状图表单内切换数据集时，`ChannelOrder` 保留了旧数据集里选中的通道号（若新数据集没有则标记为不存在），但 `_refresh_controls` 只检查 `bool(self.channels.values())`，**不检查这些通道是否在新数据集中有效**，「绘制」按钮保持可点击，点下后才报库错误。
 
 #### G7. 非模态 `GroupEditorDialog` 缺少实例去重与数据集删除联动
-- **位置**：[`src/plotlib_gui/wiring.py#L231-L247`](../../src/plotlib_gui/wiring.py#L231-L247)
+- **位置**：[`src/plotlib_gui/wiring.py#L231-L247`](../../../src/plotlib_gui/wiring.py#L231-L247)
 - **现象**：同一分组被连续点两次「编辑」会同时弹出两个独立编辑窗口，后提交的会静默覆盖先提交的改动；如果打开编辑窗口期间该分组被删除或所属数据集被删，窗口不会同步关闭或失效。
 - **建议**：像 `_plot_forms` 一样按 `(dataset_id, name)` 登记已打开的编辑对话框（重复点击提至最前），并在数据集/分组变更时同步处理失效窗口。
 
 #### G8. `install_error_hook` 缺少重入保护与主窗口存活检查
-- **位置**：[`src/plotlib_gui/wiring.py#L395-L410`](../../src/plotlib_gui/wiring.py#L395-L410)
+- **位置**：[`src/plotlib_gui/wiring.py#L395-L410`](../../../src/plotlib_gui/wiring.py#L395-L410)
 - **现象**：如果 `window.status_strip.show_message` 或 `_show_error` 自身因主题/文案/Qt 对象已销毁等原因再次抛错，钩子没有重入标志，可能引发无限递归或掩盖原始异常；主窗口关闭后若残留异步事件报错，访问已销毁的 `window` 也会触发 `RuntimeError: Internal C++ object already deleted`。
 - **建议**：增加 `_in_hook` 重入保护，并用 `shiboken6.isValid(window)` 检查主窗口存活状态。
 
 #### G9. `_FigureTitleBar` 拖动钳位在子窗口宽于视口时锁死横向拖动
-- **位置**：[`src/plotlib_gui/panels/figure_window.py#L145-L154`](../../src/plotlib_gui/panels/figure_window.py#L145-L154)
+- **位置**：[`src/plotlib_gui/panels/figure_window.py#L145-L154`](../../../src/plotlib_gui/panels/figure_window.py#L145-L154)
 - **现象**：第 150 行 `target.setX(max(0, min(target.x(), viewport.width() - self._window.width())))`。当图窗宽度大于 MDI 视口宽度时，`viewport.width() - self._window.width()` 为负，外层 `max(0, ...)` 会把 `target.x()` 恒定锁死在 `0`，用户无法左右拖动窗口查看右侧区域。
 - **建议**：当子窗口宽于视口时，允许在 `[viewport.width() - window.width(), 0]` 范围内拖动（至少保证标题栏始终有一部分留在视口内）。
 
 #### G10. `NavigationToolbar2QT` 直接修改 `Session.batches` 中持有的共享 `Figure`
-- **位置**：[`src/plotlib_gui/figure_windows.py#L185-L190`](../../src/plotlib_gui/figure_windows.py#L185-L190)
+- **位置**：[`src/plotlib_gui/figure_windows.py#L185-L190`](../../../src/plotlib_gui/figure_windows.py#L185-L190)
 - **现象**：`ScaledCanvas` 直接挂载 `batch.figures[key].fig`，工具条的平移、缩放、子图参数编辑都会直接改写 `Session` 批次里的原 `Figure` 对象（且关窗后不会复原坐标范围），同时工具条自带的保存按钮会按缩放后的当前窗口 DPI 输出，与「批次配方不可变、正式导出按原始规格」的语义边界存在混淆。待正式导出和 `FigureOverride` 落地时需明确工具条交互是临时预览还是同步写回覆盖。
 
 ---
@@ -389,7 +389,7 @@ GUI 维护了完整的中英文目录（[`src/plotlib_gui/i18n/`](../../src/plot
 3. **【低 · 细微视觉残留】`SampleTable` 首行焦点内框**
    - `07-sample-table.png` 列宽截断已修好，但单元格 `0` 仍残留原生 Windows 浅蓝微圆角内框（以及整表蓝色焦点外框），顺手压平可与全站 `0px` 几何风格完全统一。
 4. **【低 · 文档与边界小清理】**
-   - [`docs/gui/gui_components.md`](../gui/gui_components.md) 第 67 行组件表仍列着 `gallery.py`（第 50 行已改为 `gui_preview.gallery`，表格漏删）。
+   - [`docs/gui/gui_components.md`](../../gui/gui_components.md) 第 67 行组件表仍列着 `gallery.py`（第 50 行已改为 `gui_preview.gallery`，表格漏删）。
    - `src/plotlib_gui/panels/catalog.py` 的 `GroupList` 已移除行内「新建...」按钮（统一由顶部快捷栏入口触发），仅保留带注释的过渡信号 `add_requested` 挂在 `wiring.py:120`；待 G1 + G7 新版单组编辑落地时一并清理。
    - `curve_plot_form.py` 与 `bar_plot_form.py` 导入了 `DataPlotter` / `Layer` / `ScatterMap` 仅用于读取默认参数值，略微超出 `gui_components.md` 第 21 行"唯一例外是 `plotlib.style`"的书面约束；建议在文档中补明允许读取签名/数据类默认值，或将默认值集中放到 `view_types.py` / `forms.py`。
 

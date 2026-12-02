@@ -12,16 +12,20 @@
 
 import copy
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime
+from numbers import Integral
 from pathlib import Path
-from typing import Literal
+from typing import Literal, TypeIs
+
+import numpy as np
 
 from plotlib.dataloader import Dataloader
+from plotlib.dataset import DataSet
 from plotlib.group import Group
 
-from .records import Batch, BatchRecipe, DatasetEntry, FileSource
+from .records import Batch, BatchRecipe, DatasetEntry, DerivedSource, FileSource
 from .requests import BarRequest, CurveRequest, PlotRequest
 from .translate import build_plotter
 
@@ -90,6 +94,90 @@ class Session:
         self._next_dataset_id += 1
         # ③ 再通知
         self._notify('datasets', dataset_id)
+        return dataset_id
+
+    def derive_dataset(self, parent_id: int, samples: Sequence[int],
+                       groups: Mapping[str, Mapping] | None = None) -> int:
+        """
+        按给定的样品顺序登记派生数据集，并可一并建立分组。
+
+        每个样品保留全部通道。派生样品号从 0 按新顺序分配，列的 ``father_idx`` 指向父数据集中的列。
+
+        Parameters
+        ----------
+        parent_id : int
+            父数据集编号。
+        samples : sequence of int
+            要保留的父样品号，按派生数据集中的顺序排列。至少选一个样品，每个编号只能使用一次。
+        groups : mapping or None, optional
+            新分组配置。每组的 ``num`` 填本次选中的父样品号，可用单个整数、整数列表、元组、
+            ``range`` 或 NumPy 整数数组。会话在配置副本中换算成员编号，保留组序、成员次序和样式。
+            省略此参数或传入空映射时，新数据集的分组为空。
+
+        Returns
+        -------
+        int
+            登记后的派生数据集编号。
+
+        Raises
+        ------
+        KeyError
+            父数据集不存在。
+        ValueError
+            样品清单为空、包含重复或不存在的样品号，分组引用了本次未选中的样品，或分组配置的取值无效。
+        TypeError
+            样品号不是整数（含布尔值），或分组配置中的字段类型无效。
+
+        Notes
+        -----
+        样品和分组均校验成功后才登记，失败时会话保持原状。
+
+        Examples
+        --------
+        选取父样品 2、0 后，父样品 0 在派生数据集中的新编号为 1。
+
+        >>> derived_id = session.derive_dataset(parent_id, [2, 0], groups={"对照组": {"num": 0}})
+        >>> session.entry(derived_id).groups.sample_ids("对照组")
+        [1]
+        """
+        parent = self.entry(parent_id)
+        # ① 先算好：校验样品号，取列组成新数据集，改写样品号；任何一步报错，Session 都还没动
+        dataset = parent.dataset.ensure_updated()
+        samples = list(samples)
+        if not samples:
+            raise ValueError("重排至少要选一个样品")
+        wrong_type = [sample for sample in samples if not _is_sample_id(sample)]
+        if wrong_type:
+            raise TypeError(f"样品号应为整数，收到 {wrong_type}")
+        samples = [int(sample) for sample in samples]
+        available = set(dataset.sample_idx)
+        missing = [sample for sample in samples if sample not in available]
+        if missing:
+            raise ValueError(f"数据集 {parent_id} 里没有样品 {missing}")
+        repeated = sorted({sample for sample in samples if samples.count(sample) > 1})
+        if repeated:
+            raise ValueError(f"样品 {repeated} 重复出现")
+        positions = dataset.column_positions
+        channels = sorted(set(dataset.channel_idx))
+        picked = [(new, positions[(sample, channel)])
+                  for new, sample in enumerate(samples) for channel in channels if (sample, channel) in positions]
+        derived = DataSet().columns_to_dataset([dataset.column[col] for _, col in picked], extended=False)
+        derived.sample_idx = [new for new, _ in picked]      # 平行列表直接改写，再统一检查
+        derived.update_attributes()
+        derived_groups = Group(derived, _renumbered_groups(groups or {}, samples))     # 库在这里校验分组
+        dataset_id = self._next_dataset_id
+        entry = DatasetEntry(id=dataset_id,
+                             name=f'{parent.name}（重排）',
+                             dataset=derived,
+                             groups=derived_groups,
+                             source=DerivedSource(parent_id=parent_id, description='重排'))
+        # ② 再提交
+        self.datasets[dataset_id] = entry
+        self._next_dataset_id += 1
+        # ③ 再通知
+        self._notify('datasets', dataset_id)
+        if derived_groups.names:
+            self._notify('groups', dataset_id)
         return dataset_id
 
     def plot(self, request: PlotRequest) -> int:
@@ -180,3 +268,37 @@ class Session:
             return self.batches[batch_id]
         except KeyError:
             raise KeyError(f"批次 {batch_id} 不存在（可能已被删除）") from None
+
+
+def _renumbered_groups(groups: Mapping[str, Mapping], samples: list[int]) -> dict:
+    """将配置副本的父样品号换算为样品在 *samples* 中的位置。
+
+    所有合法的 ``num`` 写法统一换算为新编号列表，并检查成员均已入选。
+    缺失或类型无效的字段仍由 ``Group`` 校验。
+    """
+    position = {sample: new for new, sample in enumerate(samples)}
+    config = {}
+    for name, options in groups.items():
+        options = copy.deepcopy(dict(options))
+        parents = _parent_samples(options.get('num'))
+        if parents is not None:
+            outside = [s for s in parents if s not in position]
+            if outside:
+                raise ValueError(f"分组 '{name}' 的样品 {outside} 不在这次重排的样品里")
+            options['num'] = [position[s] for s in parents]
+        config[name] = options
+    return config
+
+
+def _parent_samples(num: object) -> list[int] | None:
+    """``Group`` 认得的 ``num`` 写法转成样品号列表；认不得时返回 ``None``。"""
+    if _is_sample_id(num):
+        return [int(num)]
+    if isinstance(num, (list, tuple, range, np.ndarray)) and all(_is_sample_id(s) for s in num):
+        return [int(s) for s in num]
+    return None
+
+
+def _is_sample_id(value: object) -> TypeIs[Integral]:
+    """整数（含 NumPy 整数）才是样品号；``bool`` 不算（``True`` 会被当成样品 1）。"""
+    return isinstance(value, Integral) and not isinstance(value, bool)

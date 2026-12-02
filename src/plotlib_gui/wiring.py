@@ -9,6 +9,7 @@
 import sys
 import traceback
 from collections.abc import Callable
+from functools import partial
 from types import TracebackType
 from typing import cast
 
@@ -17,22 +18,28 @@ from PySide6.QtCore import QEventLoop, QObject, Qt, Signal
 from PySide6.QtWidgets import QApplication, QDialog
 
 from plotlib_gui.figure_windows import WINDOW_LIMIT, FigureWindows
+from plotlib.dataset import DataSet
+from plotlib.group import GroupBuilder
 from plotlib.plot_spec import CurveKind
+from plotlib_prep import CollectConfig, collect, list_files, write_table
 from plotlib_gui.forms import (bar_request, bar_values, curve_request, curve_values, initial_bar_values,
                                initial_curve_values)
 from plotlib_gui.i18n import ui_count, ui_text
 from plotlib_gui.main_window import MainWindow
 from plotlib_gui.panels.bar_plot_form import BarPlotForm
+from plotlib_gui.panels.collect import CollectWizard
 from plotlib_gui.panels.curve_plot_form import CurvePlotForm
-from plotlib_gui.panels.data_views import DataPreview
+from plotlib_gui.panels.data_views import CellReader, DataPreview
 from plotlib_gui.panels.feedback import ErrorDialog
 from plotlib_gui.panels.group_editor import GroupEditorDialog
+from plotlib_gui.panels.reorder import GroupCreateDialog, ReorderDialog
 from plotlib_gui.requests import PlotRequest
 from plotlib_gui.session import Session, Topic
-from plotlib_gui.view_types import BarFormValues, CurveFormValues, FigureKey, GroupChanges, GroupConfigValues
+from plotlib_gui.view_types import (BarFormValues, CollectValues, CurveFormValues, FigureKey, GroupChanges,
+                                    GroupConfigValues, PreviewColumnItem)
 from plotlib_gui.views import (
-    channel_items, dataset_items, dataset_options, figure_titles, group_items, group_options, preview_column_items,
-    result_items, sample_items,
+    channel_items, dataset_items, dataset_options, figure_titles, group_items, group_options, group_planner,
+    preview_column_items, result_items, sample_items,
 )
 
 type PlotForm = CurvePlotForm | BarPlotForm
@@ -82,6 +89,8 @@ class Wiring(QObject):
         self._session = session
         self._window = window
         self._plot_forms: dict[type[PlotForm], PlotForm] = {}   # 每种表单最多开一个
+        self._group_creators: dict[int, GroupCreateDialog] = {}
+        self._reorder_dialogs: dict[ReorderDialog, int] = {}        # 开着的重排窗口 → 父数据集（同一数据集可开多个）
         self._preview: DataPreview | None = None
         self._preview_id: int | None = None
         self._plotting = False      # 正在绘图（防重入，见 _plot）
@@ -103,11 +112,12 @@ class Wiring(QObject):
         window.dataset_list.current_changed.connect(self._show_dataset)
         # 目录的双击和右键菜单带着那一行的编号，只按这个编号做；菜单栏和顶栏的入口按目录的当前选择
         window.dataset_list.preview_requested.connect(self._open_preview)
-        window.dataset_list.new_group_requested.connect(self._open_group_editor)
+        window.dataset_list.new_group_requested.connect(self._open_group_creator)
         window.dataset_list.delete_requested.connect(self._delete_dataset)
+        window.dataset_list.reorder_requested.connect(self._open_reorder)
+        window.collect_requested.connect(self._open_collect)
         window.data_preview_requested.connect(lambda: self._open_preview(window.dataset_list.current_id()))
         window.new_group_requested.connect(self._new_group_for_current)
-        window.group_list.add_requested.connect(self._open_group_editor)
         window.group_list.edit_requested.connect(self._open_group_editor)
         window.group_list.delete_requested.connect(self._delete_group)
         window.plot_form_requested.connect(self._open_plot_form)
@@ -124,9 +134,18 @@ class Wiring(QObject):
     # ------------------------------------------------------------------
 
     def _refresh_dataset_list(self, _dataset_id: int | None) -> None:
-        """数据集增删改名：重建目录，再按（可能已被删掉的）当前选择刷新分组页和菜单。"""
+        """更新数据集目录、关联窗口及当前选中的分组页和菜单。"""
         window = self._window
         window.dataset_list.set_datasets(dataset_items(self._session))
+        # 父数据集存在时，保留同一编号的草稿并更新来源名称。
+        bound = [*((dialog, dataset_id) for dataset_id, dialog in self._group_creators.items()),
+                 *self._reorder_dialogs.items()]
+        for dialog, dataset_id in bound:
+            entry = self._session.datasets.get(dataset_id)
+            if entry is None:
+                dialog.reject()
+            else:
+                dialog.set_dataset(dataset_id, entry.name)
         self._show_dataset(window.dataset_list.current_id())
         for name in _PLOT_ACTIONS:
             window.set_action_enabled(name, bool(self._session.datasets))
@@ -141,6 +160,8 @@ class Wiring(QObject):
             self._fill_preview(self._preview, dataset_id)
 
     def _refresh_group_list(self, dataset_id: int | None) -> None:
+        if dataset_id is not None and (creator := self._group_creators.get(dataset_id)) is not None:
+            creator.set_existing_group_names(self._session.entry(dataset_id).groups.names)
         if dataset_id == self._window.dataset_list.current_id():
             self._show_dataset(dataset_id)
 
@@ -188,10 +209,13 @@ class Wiring(QObject):
         except Exception as exc:    # 读文件可能报各种错（找不到、格式、列数），都算导入失败
             self._report_failure('error.import_failed', exc)
             return
-        # 新导入的数据集设为当前；set_current 不发信号，所以手动刷新跟着当前数据集走的部分
+        self._make_current(dataset_id)
+        self._report_success(ui_text('status.imported', name=self._session.entry(dataset_id).name))
+
+    def _make_current(self, dataset_id: int) -> None:
+        """新登记的数据集设为当前；set_current 不发信号，所以手动刷新跟着当前数据集走的部分。"""
         self._window.dataset_list.set_current(dataset_id)
         self._show_dataset(dataset_id)
-        self._report_success(ui_text('status.imported', name=self._session.entry(dataset_id).name))
 
     def _delete_dataset(self, dataset_id: int) -> None:
         """删除数据集（目录右键菜单，前端已确认过）。还被批次引用时 Session 拒绝，报错里带批次编号。
@@ -224,16 +248,10 @@ class Wiring(QObject):
         if entry is None:
             preview.set_dataset(None)
             return
-        dataset = entry.dataset
-        data = dataset.data
-        positions = dataset.column_positions
-
-        def read(row: int, sample: int, channel: int) -> float:
-            return data[row, positions[(sample, channel)]].item()
-
+        columns, row_count, read = _preview_source(entry.dataset)
         preview.set_dataset(entry.id, entry.name)
-        preview.set_columns(preview_column_items(dataset))
-        preview.set_source(data.shape[0], read)
+        preview.set_columns(columns)
+        preview.set_source(row_count, read)
 
     def _forget_preview(self) -> None:
         self._preview = None
@@ -246,31 +264,49 @@ class Wiring(QObject):
     def _new_group_for_current(self) -> None:
         dataset_id = self._window.dataset_list.current_id()
         if dataset_id is not None:
-            self._open_group_editor(dataset_id)
+            self._open_group_creator(dataset_id)
 
-    def _open_group_editor(self, dataset_id: int, name: str | None = None) -> None:
-        """新建（``name`` 为 None）或编辑一个分组。
+    def _open_group_creator(self, dataset_id: int) -> None:
+        """打开该数据集的批量编组，重复打开时继续同一份草稿。"""
+        if (dialog := self._group_creators.get(dataset_id)) is not None:
+            _bring_up(dialog)
+            return
+        entry = self._session.datasets.get(dataset_id)
+        if entry is None:
+            return
+        dataset = entry.dataset
+        label = next(option["name"] for option in dataset_options(self._session) if option["id"] == dataset_id)
+        dialog = GroupCreateDialog(self._window)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.set_dataset(dataset_id, label)
+        dialog.set_samples(sample_items(dataset))
+        dialog.set_natural_order(GroupBuilder(dataset).natural_order())
+        dialog.set_group_planner(group_planner(dataset, existing_groups=entry.groups))
+        dialog.set_existing_group_names(entry.groups.names)
+        dialog.set_preview_source(*_preview_source(dataset))
+        dialog.create_requested.connect(partial(self._add_group, dialog))
+        dialog.finished.connect(lambda _result: self._group_creators.pop(dataset_id, None))
+        self._group_creators[dataset_id] = dialog
+        _bring_up(dialog)
 
-        非模态编辑器允许用户继续浏览目录。确认信号携带打开编辑器时绑定的
-        数据集编号，因此切换目录选中项时，提交仍指向原数据集。
-        """
+    def _open_group_editor(self, dataset_id: int, name: str) -> None:
+        """编辑已有分组的成员和样式，草稿绑定打开时的编号和组名。"""
         entry = self._session.entry(dataset_id)
         editor = GroupEditorDialog(self._window)
         editor.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         editor.set_dataset(dataset_id)
         editor.set_samples(sample_items(entry.dataset))
-        if name is not None:
-            editor.set_values(name, group_options(entry.groups, name))
-        editor.accepted_config.connect(self._add_group)
+        editor.set_values(name, group_options(entry.groups, name))
         editor.accepted_edit.connect(self._edit_group)
         _bring_up(editor)
 
-    def _add_group(self, dataset_id: int, config: GroupConfigValues) -> None:
+    def _add_group(self, dialog: GroupCreateDialog, dataset_id: int, config: GroupConfigValues) -> None:
         try:
             self._session.add_group(dataset_id, dict(config))
         except Exception as exc:
             self._report_failure('error.group_failed', exc)
             return
+        dialog.accept()
         self._report_success(ui_text('status.group_added', name=', '.join(config)))
 
     def _edit_group(self, dataset_id: int, name: str, changes: GroupChanges) -> None:
@@ -288,6 +324,88 @@ class Wiring(QObject):
             self._report_failure('error.group_failed', exc)
             return
         self._report_success(ui_text('status.group_deleted', name=name))
+
+    # ------------------------------------------------------------------
+    # 改方向：预处理（重排、收集）
+    # 两个对话框发出请求后保持打开；动作成功才由这里 accept()，失败时窗口和草稿留着，用户原位改了再提交
+    # ------------------------------------------------------------------
+
+    def _open_reorder(self, dataset_id: int) -> None:
+        """打开重排对话框，绑定父数据集。
+
+        自然顺序、编组函数和数值预览都按打开时的父数据集准备好交给对话框，面板不直接调库。
+        """
+        entry = self._session.entry(dataset_id)
+        dataset = entry.dataset
+        dialog = ReorderDialog(self._window)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.set_dataset(dataset_id, entry.name)
+        dialog.set_samples(sample_items(dataset))
+        dialog.set_natural_order(GroupBuilder(dataset).natural_order())
+        dialog.set_group_planner(group_planner(dataset))
+        dialog.set_preview_source(*_preview_source(dataset))
+        dialog.submit_requested.connect(partial(self._reorder, dialog))
+        dialog.finished.connect(lambda _result: self._reorder_dialogs.pop(dialog, None))
+        self._reorder_dialogs[dialog] = dataset_id
+        _bring_up(dialog)
+
+    def _reorder(self, dialog: ReorderDialog, parent_id: int, samples: list[int], groups: GroupConfigValues) -> None:
+        """登记派生数据集（连同分组，一个动作），成功后关掉对话框、新数据集设为当前。"""
+        try:
+            dataset_id = self._session.derive_dataset(parent_id, samples, groups)
+        except Exception as exc:
+            self._report_failure('error.reorder_failed', exc)
+            return
+        dialog.accept()
+        self._make_current(dataset_id)
+        self._report_success(ui_text('status.reordered', name=self._session.entry(dataset_id).name))
+
+    def _open_collect(self) -> None:
+        """打开收集向导。配置 JSON 的读写也走这里，向导不导入 plotlib_prep。"""
+        wizard = CollectWizard(self._window)
+        wizard.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        wizard.submit_requested.connect(partial(self._collect, wizard))
+        wizard.save_config_requested.connect(self._save_collect_config)
+        wizard.load_config_requested.connect(partial(self._load_collect_config, wizard))
+        _bring_up(wizard)
+
+    def _collect(self, wizard: CollectWizard, values: CollectValues) -> None:
+        """把原始文件收集成标准 CSV，再按普通导入读成新数据集。
+
+        生成前固定本次的文件清单并排除输出路径，产物写回输入文件夹时不会把上次的产物收进去。
+        写出文件之后导入失败时，文件留在磁盘上（Session 没变）。
+        """
+        output = values['output']
+        try:
+            files = list_files(values['folder'], values['file_type'], exclude=[output])
+            write_table(collect(files, values['channels'], values['skip_lines']), output)
+            dataset_id = self._session.load(output, columns_per_sample=len(values['channels']) + 1)
+        except Exception as exc:    # 目录不存在、没有文件、读不了、列号不对、写不进去……都算收集失败
+            self._report_failure('error.collect_failed', exc)
+            return
+        wizard.accept()
+        self._make_current(dataset_id)
+        self._report_success(ui_text('status.collected', name=self._session.entry(dataset_id).name))
+
+    def _save_collect_config(self, path: str, values: CollectValues) -> None:
+        config = CollectConfig(file_type=values['file_type'], channels=list(values['channels']),
+                               skip_lines=values['skip_lines'])
+        try:
+            config.save(path)
+        except Exception as exc:
+            self._report_failure('error.collect_config_failed', exc)
+            return
+        self._report_success(ui_text('status.collect_config_saved', path=path))
+
+    def _load_collect_config(self, wizard: CollectWizard, path: str) -> None:
+        """回填已校验的文件类型、跳过行数和通道，保留向导里的输入目录和输出路径。"""
+        try:
+            config = CollectConfig.load(path)
+            wizard.set_config_values(config.file_type, config.skip_lines, config.channels)
+        except Exception as exc:
+            self._report_failure('error.collect_config_failed', exc)
+            return
+        self._report_success(ui_text('status.collect_config_loaded', path=path))
 
     # ------------------------------------------------------------------
     # 改方向：绘图与结果
@@ -464,6 +582,17 @@ def _describe(exc: Exception) -> str:
     if isinstance(exc, KeyError) and exc.args:
         return str(exc.args[0])
     return str(exc) or type(exc).__name__
+
+
+def _preview_source(dataset: DataSet) -> tuple[list[PreviewColumnItem], int, CellReader]:
+    """数值预览要的列、总行数和按格读值的函数；表格滚到哪一格才读哪一格。数值预览和重排对话框共用。"""
+    data = dataset.data
+    positions = dataset.column_positions
+
+    def read(row: int, sample: int, channel: int) -> float:
+        return data[row, positions[(sample, channel)]].item()
+
+    return preview_column_items(dataset), data.shape[0], read
 
 
 def _bring_up(dialog: QDialog) -> None:

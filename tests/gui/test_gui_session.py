@@ -15,7 +15,9 @@ import pytest
 from conftest import write_samples_file
 from plotlib import AxesFormatter, AxisStyle, BarStyle, ColorbarStyle, DataPlotter, Group, Layer, LineStyle
 from plotlib.formatters import make_axes_formatter
+from plotlib.plan import sample_name
 from plotlib.plot_spec import ScatterMap
+from plotlib_gui.records import DerivedSource
 from plotlib_gui.requests import BarRequest, CurveRequest, PlotAppearanceSettings
 from plotlib_gui.session import Session
 from plotlib_gui.translate import build_plotter
@@ -199,6 +201,92 @@ def test_session_actions_commit_then_notify(tmp_path):
     assert session.load(path, columns_per_sample=4) == 2
     assert session.plot(BarRequest(dataset_id=2, channels=(1, 2), reduce='mean')) == 2
     assert session.last_bar is not None and session.last_curve is request     # 柱状图不改曲线图的「上次设置」
+
+
+def test_derive_dataset_reorders_and_renumbers(tmp_path):
+    """重排登记成派生数据集：按给定顺序取整个样品、重新编号 0、1……，数据和单位跟着样品走，
+    列的来源指回父数据集，分组为空；只通知一次。出错时报错、Session 不变、不通知、不占编号。"""
+    session = Session()
+    heard = []
+    session.subscribe(lambda topic, item_id: heard.append((topic, item_id)))
+    session.load(write_file(tmp_path, 'a.csv', 4), columns_per_sample=4)
+    parent = session.entry(1).dataset
+    heard.clear()
+
+    assert session.derive_dataset(1, [3, 0]) == 2
+    entry = session.entry(2)
+    derived = entry.dataset
+    assert heard == [('datasets', 2)]
+    assert entry.name == 'a.csv（重排）'
+    assert entry.source == DerivedSource(parent_id=1, description='重排')
+    assert entry.groups.names == []
+    assert sorted(set(derived.sample_idx)) == [0, 1]                         # 重新编号
+    assert [sample_name(derived, sample) for sample in (0, 1)] == ['S3', 'S0']   # 按给定顺序
+    for new, old in [(0, 3), (1, 0)]:
+        for channel in range(3):
+            new_col = derived.column_positions[(new, channel)]
+            old_col = parent.column_positions[(old, channel)]
+            assert np.array_equal(derived.data[:, new_col], parent.data[:, old_col]), (new, channel)
+            assert derived.units[new_col] == parent.units[old_col]
+            assert derived.father_idx[new_col] == old_col                     # 溯源：指回父数据集的列
+    assert sorted(set(parent.sample_idx)) == [0, 1, 2, 3]                     # 父数据集不变
+
+    before = (dict(session.datasets), len(heard))
+    failures = [(9, [0], KeyError),          # 没有这个父数据集
+                (1, [0, 7], ValueError),     # 没有这个样品
+                (1, [1, 1], ValueError),     # 样品重复
+                (1, [], ValueError),         # 一个样品都没选
+                (1, [True, False], TypeError),   # bool 不算样品号（True 会被当成样品 1）
+                (1, [0.0], TypeError)]       # 浮点不算样品号
+    for parent_id, samples, error in failures:
+        with pytest.raises(error):
+            session.derive_dataset(parent_id, samples)
+        assert (dict(session.datasets), len(heard)) == before, samples
+    assert session.derive_dataset(1, [2]) == 3                                # 失败没有占用编号
+
+
+def test_derive_dataset_with_groups(tmp_path):
+    """重排时一并编组：分组按父数据集的样品号写，Session 按位置换成新编号，组序、组内顺序和样式不变；
+    分组不合法时整个动作失败，不留没有分组的派生数据集，也不改调用方的字典。"""
+    session = Session()
+    heard = []
+    session.subscribe(lambda topic, item_id: heard.append((topic, item_id)))
+    session.load(write_file(tmp_path, 'a.csv', 4), columns_per_sample=4)
+    heard.clear()
+
+    groups = {'1st': {'num': [0, 3], 'linestyle': 'dash'}, '2nd': {'num': [1]}}
+    assert session.derive_dataset(1, [3, 1, 0], groups=groups) == 2          # 新编号：3→0、1→1、0→2
+    derived = session.entry(2).groups
+    assert derived.names == ['1st', '2nd']
+    assert derived.sample_ids('1st') == [2, 0]
+    assert derived.sample_ids('2nd') == [1]
+    assert derived.options('1st') == {'linestyle': 'dash'}
+    assert groups == {'1st': {'num': [0, 3], 'linestyle': 'dash'}, '2nd': {'num': [1]}}   # 调用方的字典没变
+    assert heard == [('datasets', 2), ('groups', 2)]
+
+    heard.clear()
+    assert session.derive_dataset(1, [0], groups={}) == 3                   # 空分组：和不传一样
+    assert session.entry(3).groups.names == [] and heard == [('datasets', 3)]
+
+    # Group 认的其他 num 写法也按父样品号换算（3→0、1→1、0→2）
+    other_forms = [(3, [0]), (np.int64(0), [2]), (range(2), [2, 1]), (np.array([1, 3]), [1, 0]), ((3, 0), [0, 2])]
+    for num, expected in other_forms:
+        dataset_id = session.derive_dataset(1, [3, 1, 0], groups={'A': {'num': num}})
+        assert session.entry(dataset_id).groups.sample_ids('A') == expected, num
+
+    before = (dict(session.datasets), len(heard))
+    next_id = max(session.datasets) + 1
+    failures = [{'A': {'num': [0, 2]}},                     # 样品 2 不在这次重排里
+                {'A': {'num': 2}},                          # 单个整数写法：同样不在
+                {'A': {'num': range(1, 3)}},                # range 写法：含样品 2
+                {'A': {'num': []}},                         # 空组（库报错）
+                {'A': {'num': [0], 'linestyle': 'wavy'}},   # 线型不认识（库报错）
+                {'A': {'linestyle': 'dash'}}]               # 缺 num（库报错）
+    for bad in failures:
+        with pytest.raises(ValueError):
+            session.derive_dataset(1, [3, 1, 0], groups=bad)
+        assert (dict(session.datasets), len(heard)) == before, bad
+    assert session.derive_dataset(1, [2]) == next_id                          # 失败没有占用编号
 
 
 def test_batch_redraws_with_groups_at_plot_time(tmp_path):

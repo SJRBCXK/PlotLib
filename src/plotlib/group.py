@@ -3,7 +3,9 @@
 分组与原数据集绑定。成员的书写顺序用于绘图与回调取数，样品号按数据集当前内容校验。
 """
 import copy
-from collections.abc import Callable
+import re
+import unicodedata
+from collections.abc import Callable, Iterable, Sequence
 from collections import Counter
 from typing import overload
 
@@ -20,6 +22,76 @@ _NUM_CONTAINERS = (list, tuple, range, np.ndarray)
 
 # 校验跨后端通用的样式字段。其他选项作为自定义元数据保留。
 _STYLE_CHECKS = {'linestyle': check_linestyle, 'marker': check_marker, 'color': check_color, 'hatch': check_hatch}
+
+# 自动线型的前四个序号对应标准名称，后续由 _linestyle 生成自定义虚线。
+_BASIC_LINESTYLES = ('solid', 'dash', 'dashdot', 'dot')
+
+# 自然排序时略过的样品名扩展名（只略过末尾一层，不区分大小写）
+_NAME_EXTENSIONS = ('.csv', '.txt', '.dat', '.xls', '.xlsx')
+
+# 全角的拉丁字母、数字和句点换成半角后再比较；其他全角字符（如中文标点）保持原样
+_HALFWIDTH = {code: code - 0xFEE0 for code in [0xFF0E, *range(0xFF10, 0xFF1A), *range(0xFF21, 0xFF3B), *range(0xFF41, 0xFF5B)]}
+
+# 数字段：一串数字，可带若干「.数字」；只有一个点时是小数，多个点时逐段比较（如版本号 1.2.10）
+_NUMBER = re.compile(r'[0-9]+(?:\.[0-9]+)*')
+
+
+def _ordinal(n: int) -> str:
+    """
+    英文序数词，任意正整数都适用：看个位，1 → st、2 → nd、3 → rd，其余 → th；
+    只有末两位是 11、12、13 时例外，一律 th。如 1st、12th、21st、32nd、103rd、111th、1001st。
+    """
+    suffix = 'th' if n % 100 in (11, 12, 13) else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')
+    return f'{n}{suffix}'
+
+
+def _linestyle(index: int):
+    """第 *index* 组（从 0 起）的线型：前 4 组是标准词，之后是循环变化的自定义虚线 (实线段, 空白段)。"""
+    if index < len(_BASIC_LINESTYLES):
+        return _BASIC_LINESTYLES[index]
+    step = index - len(_BASIC_LINESTYLES)
+    return (3 + step % 3 * 2, 5 + step % 4 * 2)
+
+
+def _natural_key(name: str) -> tuple:
+    """
+    样品名的自然排序键：数字段按数值比较，文字段忽略大小写比较，同一位置上数字段排在文字段前。
+
+    比较前先整理名字：去掉首尾空白、连续空白当一个空格，全角拉丁字母、数字和句点换成半角，
+    文字统一成 Unicode NFC，末尾的 ``.csv`` 等扩展名略过一层。
+    文字和数字交界处的空格不参与比较（``Mg 1`` 和 ``Mg1`` 相同），文字之间、数字之间的空格保留。
+    """
+    text = unicodedata.normalize('NFC', ' '.join(name.translate(_HALFWIDTH).split()))
+    if text.lower().endswith(_NAME_EXTENSIONS):
+        text = text[:text.rindex('.')]
+    pieces: list[str | float | int] = []
+    position = 0
+    for match in _NUMBER.finditer(text):
+        pieces.append(text[position:match.start()])
+        digits = match.group()
+        if digits.count('.') == 1:
+            pieces.append(float(digits))
+        else:       # 整数，或多个点：数字逐段比较，中间的点作为文字段
+            for i, part in enumerate(digits.split('.')):
+                if i:
+                    pieces.append('.')
+                pieces.append(int(part))
+        position = match.end()
+    pieces.append(text[position:])
+
+    key = []
+    for i, piece in enumerate(pieces):
+        if not isinstance(piece, str):
+            key.append((0, piece))
+            continue
+        if piece.strip():       # 去掉紧挨数字一侧的空格；纯空格（数字之间）原样保留
+            if i > 0:
+                piece = piece.lstrip()
+            if i < len(pieces) - 1:
+                piece = piece.rstrip()
+        if piece:
+            key.append((1, piece.casefold()))
+    return tuple(key)
 
 
 def _resolve_num(num) -> list[int]:
@@ -558,3 +630,223 @@ class Group():
         units = [slices[0].units[col_idx] for col_idx in range(n_cols)]
 
         return names, units
+
+
+class GroupBuilder:
+    """
+    按样品名排序并批量生成分组配置。
+
+    支持按组数或每组数量切分，生成组名与可选的线型。将生成的配置传给 `Group` 或 `Group.add`
+    即可使用，也可用 `to_code` 输出供脚本使用的 ``groups = {...}`` 代码。
+    编排阶段只读取数据集，可以复用同一个编排器生成多份草稿。
+
+    Parameters
+    ----------
+    dataset : DataSet
+        要分组的数据集。样品名、样品号都从这里取，配置里的样品号按它校验。
+
+    Examples
+    --------
+    >>> builder = GroupBuilder(data)
+    >>> order = builder.natural_order()            # 全部样品，按样品名自然排序
+    >>> config = builder.split(order, groups=3)    # 均分成 3 组
+    >>> groups = Group(data, config)
+    >>> print(builder.to_code(config))             # 复制到脚本里
+    """
+
+    def __init__(self, dataset: DataSet):
+        self._dataset = dataset
+
+    def natural_order(self, samples: Sequence[int] | None = None) -> list[int]:
+        """
+        按样品名自然排序，返回样品号。
+
+        数字段按数值比较，例如 ``Mg 2.5`` 先于 ``Mg 10``，``X1.2.2`` 先于 ``X1.2.10``。
+        文字忽略大小写，全角拉丁字母、数字和句点按半角比较。
+        末尾一层 ``.csv``、``.txt``、``.dat``、``.xls`` 或 ``.xlsx`` 不参与比较。
+        样品名取通道 0 的列名，比较结果相同的样品保留输入顺序。
+
+        Parameters
+        ----------
+        samples : sequence of int, optional
+            只排这些样品，按给定顺序作为「原来的先后」。省略时排数据集里的全部样品（按样品号顺序）。
+
+        Returns
+        -------
+        list of int
+            排好序的样品号。
+
+        Raises
+        ------
+        TypeError
+            样品号不是整数。
+        ValueError
+            样品号在数据集里没有，或有重复。
+
+        Examples
+        --------
+        >>> GroupBuilder(data).natural_order()          # 名字依次是 Mg 10、Mg 2、Mg 1 时
+        [2, 1, 0]
+        """
+        samples = self._checked(samples)
+        positions = self._dataset.column_positions
+        names = self._dataset.names
+        return sorted(samples, key=lambda sample: _natural_key(names[positions[(sample, 0)]]))
+
+    def split(self, samples: Sequence[int], *, groups: int | None = None, size: int | None = None,
+              linestyles: bool = True, start: int = 1) -> dict[str, dict]:
+        """
+        按给定顺序把样品切成几组，返回分组配置。
+
+        *groups* 和 *size* 必须给一个且只给一个。组内成员保持 *samples* 中的次序。
+        默认从 ``1st`` 开始。向已有分组追加时，可用 `GroupBuilder.next_start`
+        算出续编起点。组名与自动线型从同一序号继续。
+
+        Parameters
+        ----------
+        samples : sequence of int
+            按所需顺序给出样品号，例如 `natural_order` 的结果。
+            样品为空时，在校验分组参数后返回空配置。
+        groups : int, optional
+            组数，至少为 1。有样品时，组数最多等于样品数。
+            样品尽量均分，余数从前往后分配。10 个样品分 3 组得到 4、3、3。
+        size : int, optional
+            每组的样品数，至少为 1。最后一组纳入剩余样品。10 个样品每组 4 个得到 4、4、2。
+        linestyles : bool, default: True
+            为 ``True`` 时为每组生成线型。序号 1 至 4 对应 ``'solid'``、``'dash'``、
+            ``'dashdot'``、``'dot'``，后续序号使用循环的自定义虚线 ``(实线段长, 空白段长)``。
+            为 ``False`` 时省略 ``linestyle``。
+        start : int, default: 1
+            本批首组的一基序号，至少为 1。例如 ``start=3`` 时首组名为 ``3rd``，
+            若生成线型，首组线型为 ``'dashdot'``。
+
+        Returns
+        -------
+        dict
+            按组序排列的配置。每组包含有序的样品号列表 ``num`` 及可选的 ``linestyle``。
+            可传给 `Group` 或 `Group.add`。
+
+        Raises
+        ------
+        TypeError
+            样品号、*groups*、*size* 或 *start* 不是整数（``bool`` 不算整数）。
+        ValueError
+            同时给出 *groups* 和 *size* 或两者均省略，分组参数超出范围，或样品号重复、未在数据集中登记。
+
+        Examples
+        --------
+        >>> GroupBuilder(data).split([0, 1, 2, 3, 4], size=2, linestyles=False)
+        {'1st': {'num': [0, 1]}, '2nd': {'num': [2, 3]}, '3rd': {'num': [4]}}
+
+        已有两组时从第三个序号继续。
+
+        >>> builder = GroupBuilder(data)
+        >>> start = GroupBuilder.next_start(["1st", "2nd"])
+        >>> builder.split([5, 6], groups=2, start=start)
+        {'3rd': {'num': [5], 'linestyle': 'dashdot'}, '4th': {'num': [6], 'linestyle': 'dot'}}
+        """
+        if (groups is None) == (size is None):
+            raise ValueError("groups 和 size 要给一个且只给一个：groups 是组数，size 是每组的样品数")
+        # 即使样品为空，也要校验分组参数的类型与范围。
+        name, meaning, count = ('groups', '组数', groups) if groups is not None else ('size', '每组的样品数', size)
+        if count is None or not _is_index(count):
+            raise TypeError(f"{name} 是{meaning}，应为整数，收到 {count!r}")
+        if count < 1:
+            raise ValueError(f"{name} 是{meaning}，至少为 1，收到 {count}")
+        count = int(count)
+        if not _is_index(start):
+            raise TypeError(f"start 是第一组的序号，应为整数，收到 {start!r}")
+        if start < 1:
+            raise ValueError(f"start 是第一组的序号，至少为 1，收到 {start}")
+        samples = self._checked(samples)
+        if not samples:
+            return {}
+        if groups is not None:
+            if count > len(samples):
+                raise ValueError(f"groups 是组数，应在 1 到样品数 {len(samples)} 之间，收到 {groups}")
+            base, extra = divmod(len(samples), count)
+            sizes = [base + (i < extra) for i in range(count)]        # 余数从前往后每组多一个
+        else:
+            sizes = [min(count, len(samples) - first) for first in range(0, len(samples), count)]
+
+        config: dict[str, dict] = {}
+        first = 0                                       # 这一组的成员从 samples 的第几个开始
+        for number, count in enumerate(sizes, start=start):
+            options: dict = {'num': samples[first:first + count]}
+            if linestyles:
+                options['linestyle'] = _linestyle(number - 1)
+            config[_ordinal(number)] = options
+            first += count
+        return config
+
+    @staticmethod
+    def next_start(names: Iterable[str]) -> int:
+        """
+        计算向已有分组追加时的起始序号。
+
+        识别与 `GroupBuilder.split` 输出完全一致的英文序数词组名，如 ``1st``、``2nd``、
+        ``11th``。从最大序号之后继续，组名出现断号时也按这个规则计算。
+
+        Parameters
+        ----------
+        names : iterable of str
+            已有的组名，如 ``Group.names``。
+
+        Returns
+        -------
+        int
+            供 `GroupBuilder.split` 的 *start* 使用。没有可识别的序数词组名时返回 1。
+
+        Examples
+        --------
+        >>> GroupBuilder.next_start(['1st', '3rd', '对照组'])
+        4
+        """
+        largest = 0
+        for name in names:
+            digits = name[:-2]
+            if digits.isascii() and digits.isdecimal() and _ordinal(int(digits)) == name:
+                largest = max(largest, int(digits))
+        return largest + 1
+
+    @staticmethod
+    def to_code(config: dict[str, dict]) -> str:
+        """
+        把分组配置排成脚本里的 ``groups = {...}`` 代码，每组一行，执行后得到同一份配置。
+
+        Parameters
+        ----------
+        config : dict
+            分组配置，写法同 `Group`，如 `split` 的结果。
+
+        Returns
+        -------
+        str
+            可以直接粘贴进脚本的代码。
+
+        Examples
+        --------
+        >>> print(GroupBuilder.to_code({'1st': {'num': [7, 2], 'linestyle': 'solid'}}))
+        groups = {
+            '1st': {'num': [7, 2], 'linestyle': 'solid'}
+        }
+        """
+        body = ',\n'.join(f'    {name!r}: {options!r}' for name, options in config.items())
+        return 'groups = {\n' + (body + '\n' if body else '') + '}'
+
+    def _checked(self, samples: Sequence[int] | None) -> list[int]:
+        """整理并校验样品号：省略时取全部样品；不是整数、数据集里没有的、重复的都报错。"""
+        available = set(self._dataset.ensure_updated().sample_idx)
+        if samples is None:
+            return sorted(available)
+        wrong_type = [sample for sample in samples if not _is_index(sample)]
+        if wrong_type:
+            raise TypeError(f"样品号要是整数，收到 {wrong_type}")
+        samples = [int(sample) for sample in samples]
+        unknown = [sample for sample in samples if sample not in available]
+        if unknown:
+            raise ValueError(f"数据集里没有样品 {unknown}")
+        repeated = sorted(sample for sample, count in Counter(samples).items() if count > 1)
+        if repeated:
+            raise ValueError(f"样品 {repeated} 重复出现")
+        return samples

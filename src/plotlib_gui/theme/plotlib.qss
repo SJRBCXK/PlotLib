@@ -103,7 +103,7 @@ QPushButton#errorDetailsButton {
     font-size: 13px;
 }
 
-QPlainTextEdit#errorDetailsText {
+QPlainTextEdit#errorDetailsText, QPlainTextEdit[role="reorderText"] {
     background-color: #f1f5f9;
     border: 1px solid #e5e7eb;
     border-radius: 0;
@@ -112,7 +112,7 @@ QPlainTextEdit#errorDetailsText {
     selection-color: #ffffff;
 }
 
-QPlainTextEdit#errorDetailsText:focus {
+QPlainTextEdit#errorDetailsText:focus, QPlainTextEdit[role="reorderText"]:focus {
     border-color: #3b82f6;
 }
 
@@ -236,7 +236,8 @@ QWidget[role="catalogPage"], QLabel[role="canvasPlaceholder"] {
 }
 
 QTreeWidget#datasetTree, QTreeWidget#resultTree, QTableView#sampleTable, QTableView#dataPreviewTable,
-QListWidget#groupList, QListWidget#groupMembers, QListWidget#layerOrder, QListWidget#barChannelOrder {
+QListWidget#groupList, QListWidget#groupMembers, QListWidget#layerOrder, QListWidget#barChannelOrder,
+QListWidget[role="reorderChecklist"], QTableWidget[role="reorderTable"], QTableWidget[role="collectChannels"] {
     background-color: #f8fafc;
     border: 1px solid #e5e7eb;
     border-radius: 0;
@@ -245,6 +246,12 @@ QListWidget#groupList, QListWidget#groupMembers, QListWidget#layerOrder, QListWi
     selection-background-color: #1e40af;
     selection-color: #ffffff;
     show-decoration-selected: 1;
+}
+
+QListWidget[role="reorderChecklist"] { outline: none; }
+
+QListWidget[role="reorderChecklist"]::item:focus {
+    border-bottom-color: #3b82f6;
 }
 
 QListWidget#appearanceSections {
@@ -265,12 +272,15 @@ QListWidget#appearanceSections::item {
 }
 
 QTreeWidget#datasetTree:focus, QTreeWidget#resultTree:focus, QTableView#dataPreviewTable:focus,
-QListWidget#groupList:focus, QListWidget#groupMembers:focus, QListWidget#layerOrder:focus, QListWidget#barChannelOrder:focus {
+QListWidget#groupList:focus, QListWidget#groupMembers:focus, QListWidget#layerOrder:focus, QListWidget#barChannelOrder:focus,
+QListWidget[role="reorderChecklist"]:focus, QTableWidget[role="reorderTable"]:focus,
+QTableWidget[role="collectChannels"]:focus {
     border-color: #3b82f6;
 }
 
 QTreeWidget#datasetTree::item, QTreeWidget#resultTree::item,
-QListWidget#groupMembers::item, QListWidget#layerOrder::item, QListWidget#barChannelOrder::item {
+QListWidget#groupMembers::item, QListWidget#layerOrder::item, QListWidget#barChannelOrder::item,
+QListWidget[role="reorderChecklist"]::item {
     min-height: 28px;
     padding: 0 6px;
     border-bottom: 1px solid #e5e7eb;
@@ -307,25 +317,30 @@ QTreeWidget#resultTree::branch:has-children:open:selected {
 QTreeWidget#datasetTree::item:selected, QTreeWidget#resultTree::item:selected, QTableView#sampleTable::item:selected,
 QTableView#dataPreviewTable::item:selected,
 QListWidget#groupList::item:selected, QListWidget#groupMembers::item:selected,
-QListWidget#layerOrder::item:selected, QListWidget#barChannelOrder::item:selected {
+QListWidget#layerOrder::item:selected, QListWidget#barChannelOrder::item:selected,
+QListWidget[role="reorderChecklist"]::item:selected, QTableWidget[role="reorderTable"]::item:selected,
+QTableWidget[role="collectChannels"]::item:selected {
     background-color: #1e40af;
     color: #ffffff;
 }
 
-QTableView#sampleTable::item, QTableView#dataPreviewTable::item {
+QTableView#sampleTable::item, QTableView#dataPreviewTable::item, QTableWidget[role="reorderTable"]::item,
+QTableWidget[role="collectChannels"]::item {
     padding: 0 6px;
     border: 1px solid transparent;
 }
 
-QTableView#sampleTable {
+QTableView#sampleTable, QTableWidget[role="reorderTable"], QTableWidget[role="collectChannels"] {
     outline: none;
 }
 
-QTableView#sampleTable::item:focus, QTableView#dataPreviewTable::item:focus {
+QTableView#sampleTable::item:focus, QTableView#dataPreviewTable::item:focus, QTableWidget[role="reorderTable"]::item:focus,
+QTableWidget[role="collectChannels"]::item:focus {
     border-color: #3b82f6;
 }
 
-QTableView#sampleTable QHeaderView::section, QTableView#dataPreviewTable QHeaderView::section {
+QTableView#sampleTable QHeaderView::section, QTableView#dataPreviewTable QHeaderView::section,
+QTableWidget[role="reorderTable"] QHeaderView::section, QTableWidget[role="collectChannels"] QHeaderView::section {
     background-color: #f1f5f9;
     color: #0f172a;
     border: 0;
@@ -544,7 +559,7 @@ QCheckBox {
     spacing: 6px;
 }
 
-QCheckBox::indicator, QListWidget#groupMembers::indicator {
+QCheckBox::indicator, QListWidget#groupMembers::indicator, QListWidget[role="reorderChecklist"]::indicator {
     width: 12px;
     height: 12px;
     border: 2px solid #64748b;
@@ -552,14 +567,15 @@ QCheckBox::indicator, QListWidget#groupMembers::indicator {
     background-color: #f8fafc;
 }
 
-QCheckBox::indicator:checked, QListWidget#groupMembers::indicator:checked {
+QCheckBox::indicator:checked, QListWidget#groupMembers::indicator:checked,
+QListWidget[role="reorderChecklist"]::indicator:checked {
     background-color: #1e40af;
     border-color: #1e40af;
     image: url(plotlibtheme:check-mark.xpm);
 }
 
 QCheckBox::indicator:enabled:hover, QCheckBox::indicator:enabled:focus,
-QListWidget#groupMembers::indicator:enabled:hover {
+QListWidget#groupMembers::indicator:enabled:hover, QListWidget[role="reorderChecklist"]::indicator:enabled:hover {
     border-color: #3b82f6;
 }
 
@@ -607,7 +623,7 @@ QPushButton[role="colorField"]::menu-indicator {
 
 QPushButton[role="browseButton"] { padding: 12px 12px; }
 
-QDialog[role="formDialog"] QSpinBox {
+QDialog[role="formDialog"] QSpinBox, QFrame#reorderToolbar QSpinBox {
     background-color: transparent;
     border: 0;
     border-bottom: 2px solid #64748b;
@@ -615,32 +631,97 @@ QDialog[role="formDialog"] QSpinBox {
     padding: 6px 4px;
 }
 
-QDialog[role="formDialog"] QSpinBox:focus {
+QDialog[role="formDialog"] QSpinBox:focus, QFrame#reorderToolbar QSpinBox:focus {
     border-bottom-color: #3b82f6;
 }
 
 QDialog[role="formDialog"] QSpinBox::up-button,
-QDialog[role="formDialog"] QSpinBox::down-button {
+QDialog[role="formDialog"] QSpinBox::down-button,
+QFrame#reorderToolbar QSpinBox::up-button, QFrame#reorderToolbar QSpinBox::down-button {
     subcontrol-origin: padding;
     width: 24px;
     border: 0;
 }
 
 QDialog[role="formDialog"] QSpinBox::up-button:hover,
-QDialog[role="formDialog"] QSpinBox::down-button:hover {
+QDialog[role="formDialog"] QSpinBox::down-button:hover,
+QFrame#reorderToolbar QSpinBox::up-button:hover, QFrame#reorderToolbar QSpinBox::down-button:hover {
     background-color: #e5e7eb;
 }
 
-QDialog[role="formDialog"] QSpinBox::up-arrow {
+QDialog[role="formDialog"] QSpinBox::up-arrow, QFrame#reorderToolbar QSpinBox::up-arrow {
     image: url(plotlibtheme:chevron-up.xpm);
     width: 11px;
     height: 6px;
 }
 
-QDialog[role="formDialog"] QSpinBox::down-arrow {
+QDialog[role="formDialog"] QSpinBox::down-arrow, QFrame#reorderToolbar QSpinBox::down-arrow {
     image: url(plotlibtheme:chevron-down.xpm);
     width: 11px;
     height: 6px;
+}
+
+QFrame#reorderDivider {
+    background-color: #e5e7eb;
+    border: 0;
+    min-width: 1px;
+    max-width: 1px;
+}
+
+QFrame#reorderToolbar QSpinBox {
+    padding: 3px 6px;
+    min-width: 56px;
+}
+
+QTableWidget[role="reorderTable"]::item:disabled {
+    background-color: #f1f5f9;
+    color: #64748b;
+}
+
+QListWidget[role="reorderChecklist"] QScrollBar:vertical,
+QTableWidget[role="reorderTable"] QScrollBar:vertical,
+QTableWidget[role="collectChannels"] QScrollBar:vertical,
+QPlainTextEdit[role="reorderText"] QScrollBar:vertical,
+QScrollArea#reorderHeaders QScrollBar:vertical {
+    background-color: #f1f5f9;
+    width: 8px;
+    margin: 0;
+}
+
+QPlainTextEdit[role="reorderText"] QScrollBar:horizontal {
+    background-color: #f1f5f9;
+    height: 8px;
+    margin: 0;
+}
+
+QListWidget[role="reorderChecklist"] QScrollBar::handle,
+QTableWidget[role="reorderTable"] QScrollBar::handle,
+QTableWidget[role="collectChannels"] QScrollBar::handle,
+QPlainTextEdit[role="reorderText"] QScrollBar::handle,
+QScrollArea#reorderHeaders QScrollBar::handle {
+    background-color: #64748b;
+    min-height: 24px;
+    min-width: 24px;
+    border-radius: 0;
+}
+
+QListWidget[role="reorderChecklist"] QScrollBar::add-line, QListWidget[role="reorderChecklist"] QScrollBar::sub-line,
+QTableWidget[role="reorderTable"] QScrollBar::add-line, QTableWidget[role="reorderTable"] QScrollBar::sub-line,
+QTableWidget[role="collectChannels"] QScrollBar::add-line, QTableWidget[role="collectChannels"] QScrollBar::sub-line,
+QPlainTextEdit[role="reorderText"] QScrollBar::add-line, QPlainTextEdit[role="reorderText"] QScrollBar::sub-line,
+QScrollArea#reorderHeaders QScrollBar::add-line, QScrollArea#reorderHeaders QScrollBar::sub-line {
+    height: 0;
+    width: 0;
+}
+
+QTableWidget[role="collectChannels"] QSpinBox {
+    background-color: #f1f5f9;
+    border-bottom-color: transparent;
+    padding: 4px 8px;
+}
+
+QTableWidget[role="collectChannels"] QSpinBox:focus {
+    border-bottom-color: #3b82f6;
 }
 
 QLineEdit, QComboBox {

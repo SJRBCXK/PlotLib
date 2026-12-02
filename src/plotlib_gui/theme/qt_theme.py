@@ -10,7 +10,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QDir, QEvent, Qt
 from PySide6.QtGui import QFont, QFontDatabase, QResizeEvent
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy
 
 THEME_DIR = Path(__file__).resolve().parent
 FONT_DIR = THEME_DIR / "fonts"
@@ -121,6 +121,16 @@ def make_dialog_footer() -> tuple[QFrame, QHBoxLayout]:
     layout.setContentsMargins(0, 8, 0, 0)
     layout.setSpacing(8)
     return footer, layout
+
+
+def make_action_button(text: str, *, primary: bool = False, compact: bool = False) -> QPushButton:
+    """创建符合共享主题的按钮，由对话框明确指定默认动作。"""
+    button = QPushButton(text)
+    button.setProperty("variant", "primary" if primary else "neutral")
+    if compact:
+        button.setProperty("density", "compact")
+    button.setAutoDefault(False)
+    return button
 
 
 def make_label(text, role):

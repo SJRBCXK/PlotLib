@@ -12,8 +12,7 @@ docs/
     gui/      gui_plan.md  gui_log/            桌面程序：计划与日志（同上）
               gui_components.md  gui_design_prompt.txt   组件与接口 / 设计输入
     collab/   threads.md  threads/YYYY-MM-DD.md                           前后端往来：索引 / 按天的帖子
-    reviews/  third_party.md  third_party_ii.md  third_party_ii_claude_reply.md  third_party_ii_gpt_reply.md  GUI_refine_review.md
-                                                                          第三方审查与复核、前后端的回复
+    reviews/  README.md  YYYY-MM-DD/            第三方审查索引；每轮的报告、回复与复验同目录
     api/                                                                  Sphinx API 文档源文件
 ```
 
@@ -22,7 +21,7 @@ docs/
 | 类型 | 回答什么 | 写法 |
 |---|---|---|
 | **现状** | 架构、接口、现在做到哪、下一步 | 随时改成最新的，不留过时的说法；历史挪到记录里 |
-| **记录** | 每一步做了什么、为什么、讨论和实验的过程 | 只追加，不改原文 |
+| **记录** | 每一步做了什么、为什么、讨论和实验的过程 | 保留原文，补充内容用追加方式；迁移时同步更新链接 |
 | **参考** | 用法、词汇、规范、生成的 API 文档 | 跟着代码一起改 |
 
 一件事只写在一个地方，别处放链接。每个领域保留一份计划 `*_plan.md` 和一组执行记录 `*_log/`，另有少量参考文档。
@@ -43,11 +42,7 @@ docs/
 | [`gui/gui_design_prompt.txt`](gui/gui_design_prompt.txt) | 前端 | 界面风格和设计来源，作为一整段设计输入使用 | 参考 | 设计方向变了 |
 | [`collab/threads.md`](collab/threads.md) | 前端、后端、用户 | 往来的索引：进行中和已结束的主题（首帖链接、状态）、按天的文件、发帖用法 | 现状 | 新建当天文件、开启或结束主题、主题状态变了 |
 | [`collab/threads/`](collab/threads/) | 前端、后端、用户 | 前后端（和涉及两边的项目级事项）的讨论、通知、确认、交付，一天一个文件 `YYYY-MM-DD.md`（超过 3000 行续 `-2`） | 记录 | 每次往来追加一帖，格式见 `CLAUDE.md` 第 7 节 |
-| [`reviews/third_party.md`](reviews/third_party.md) | 用户、后端、前端 | 第三方代码审查和复核（2026-11-20 起，按日期分节） | 记录 | 由复核方追加；处理结果记在对应的记录 |
-| [`reviews/third_party_ii.md`](reviews/third_party_ii.md) | 用户、后端、前端 | 第三方完整代码审阅（II，2026-12-01）：宏观架构与库、桌面程序的代码级问题；第六节是审阅方综合两份回复后的最终提议 | 记录 | 同上 |
-| [`reviews/third_party_ii_claude_reply.md`](reviews/third_party_ii_claude_reply.md) | 审阅方、用户、前端 | 后端对审阅 II 的逐条回复：核对结果、项目背景、采纳与否；第六节是交第三方复核的修复清单（2026-12-02 追加） | 记录 | 原文不改，复核清单追加在第六节；后续讨论进 `collab/threads.md` |
-| [`reviews/third_party_ii_gpt_reply.md`](reviews/third_party_ii_gpt_reply.md) | 审阅方、用户、后端 | 前端对审阅 II 的回复：补充复现、对后端回复的意见、跨端迁移的验收条件 | 记录 | 同上 |
-| [`reviews/GUI_refine_review.md`](reviews/GUI_refine_review.md) | 前端、用户 | 界面视觉审阅与精修任务单（2026-12-01，V1～V6 和给前端的设计提示） | 记录 | 由复核方追加；精修进度记在 [桌面程序执行记录](gui/gui_log/README.md) |
+| [第三方审查归档索引](reviews/README.md) | 审阅方、用户、后端、前端 | 按审查发起日期查找第三方报告、补充材料、复验及前后端给第三方的正式回复 | 记录 | 新开一轮审查或新增本轮材料时登记 |
 | [API 文档与维护说明](api/README.md) | 使用者、前端、后端 | 使用指南、桌面程序、内部结构与 Sphinx 生成的 API 参考 | 参考 | 公开接口、使用步骤或发布流程变化时 |
 | [`../tests/README.md`](../tests/README.md) | 所有参与者 | 每个测试文件保证了什么，不用逐行读测试 | 现状 | 测试增删或改了保证的行为 |
 | [`../learning/`](../learning/) | 用户 | PySide6、pytest 的学习路线和练习 | 参考 | 学习进度变了 |
@@ -57,8 +52,8 @@ docs/
 - **每做完一步**：按 [`CLAUDE.md` 第 9 节](../CLAUDE.md#9-做完一步之后) 将执行记录追加到对应的 `*_log/` 当日分卷，并更新相应的计划和测试说明。
 - **前后端往来**：讨论、通知、确认、交付写进当天的 `collab/threads/YYYY-MM-DD.md`，主题的开启、结束登记在索引 `collab/threads.md`；定下来的结论同步进 `gui/gui_components.md` 正文、需要时的 `view_types.py`，项目级约定经用户定稿进 `CLAUDE.md`。
 - **每完成一个阶段**：把计划里已经做完的部分归档进记录（原文整段搬），计划只留现状和指向记录的链接。
-- **第三方复核之后**：复核方在 `reviews/` 追加或新建一份；处理结果按条记进对应的记录，计划里只更新状态和待办。
-- **新建文档前先问**：它属于哪个领域，是现状还是记录；能并进已有文档的就不新建。确实要新建，先在 `collab/threads.md` 提议，并登记进本文。
+- **第三方审查与复核**：第三方的报告与复验、前后端给第三方的正式回复归入同一轮的日期目录，并登记到 [审查归档索引](reviews/README.md)。两边围绕审查的讨论、排期和交付写进 [往来帖](collab/threads.md)。命名和分工见 [协作说明第 9 节](../CLAUDE.md#9-做完一步之后)。
+- **新建文档前先问**：它属于哪个领域，是现状还是记录；能并进已有文档的就不新建。按既定方式分卷或建立审查目录时直接登记到对应索引，新增其他文档先在 `collab/threads.md` 提议，再登记进本文。
 
 ## 旧位置索引
 
@@ -84,5 +79,11 @@ docs/
 | `GUI_COMPONENTS.md` | [`gui/gui_components.md`](gui/gui_components.md)；「组件接口定稿」与字段总表的现行版本在第 4 节 |
 | `GUI_I18N_PLAN.md` | 长期规则在 [`gui/gui_components.md`](gui/gui_components.md) 第 5 节「界面文案与多语言」；逐组件迁移顺序在 [`gui/gui_log.md`](gui/gui_log/gui_log.md) 第 4 节 |
 | `GUI_DESIGN_PROMPT.txt` | [`gui/gui_design_prompt.txt`](gui/gui_design_prompt.txt) |
-| `ThirdPary_review.md`、`ThirdPary_review_II.md` | [`reviews/third_party.md`](reviews/third_party.md)、[`reviews/third_party_ii.md`](reviews/third_party_ii.md) |
+| `ThirdPary_review.md`、`reviews/third_party.md` | [2026-11-20 历史审查合卷](reviews/2026-11-20/third_party.md) |
+| `ThirdPary_review_II.md`、`reviews/third_party_ii.md` | [2026-12-01 完整代码审阅（II）](reviews/2026-12-01/third_party_ii.md) |
+| `reviews/third_party_ii_claude_reply.md`、`reviews/third_party_ii_gpt_reply.md`、`reviews/GUI_refine_review.md` | 2026-12-01 的 [后端回复](reviews/2026-12-01/third_party_ii_claude_reply.md)、[前端回复](reviews/2026-12-01/third_party_ii_gpt_reply.md) 和 [视觉精修任务单](reviews/2026-12-01/GUI_refine_review.md) |
+| `reviews/2026-12-03.md` | [2026-12-03 版本收尾后的审阅报告](reviews/2026-12-03/2026-12-03.md) |
+| 旧审查引用的 `tests/test_*.py` | 测试已分目录，按同名文件查 [测试清单](../tests/README.md#文件与被测模块) |
+| `src/plotlib_gui/_preview_all_windows.py`、`src/plotlib_gui/panels/gallery.py`、`src/plotlib_gui/theme/preview_theme.py` | 同名开发预览脚本在 [`gui_preview/`](../gui_preview/) |
+| `tools/data_collector.py` | 旧 Tk 工具已移除。用审查基点的提交和原路径查源码 |
 | 指向某个文档行号的链接（如 `GUI_WORK_PLAN.md#L771`） | 搬家时链接已改指新文件，但行号对应的是写下那天的版本。按链接旁的标题找；要看当时原文，用 `git log -- <旧文件>` 找到那天的提交，再 `git show <提交>:<旧文件>` |

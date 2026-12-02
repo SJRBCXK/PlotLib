@@ -69,4 +69,5 @@
 
    figure.savefig("curves.png", dpi=150)
 
-如需在绘图前筛选样品或计算派生通道，见 :doc:`data`。要加图层、按分组出图或生成交互页面，见 :doc:`plotting`。
+如需从每个样品的独立文件整理宽表，或在绘图前筛选、计算和编组，见 :doc:`data`。
+要加图层、按分组出图或生成交互页面，见 :doc:`plotting`。

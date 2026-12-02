@@ -8,6 +8,8 @@ import os
 import sys
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+# 离屏 WebEngine 测试需要使用软件渲染，以免 Chromium 尝试使用 GPU 时挂起。
+os.environ.setdefault('QTWEBENGINE_CHROMIUM_FLAGS', '--disable-gpu')
 
 import numpy as np
 import pytest
@@ -27,13 +29,18 @@ from plotlib_gui.forms import bar_request, curve_request
 from plotlib_gui.i18n import ui_count, ui_text
 from plotlib_gui.main_window import MainWindow
 from plotlib_gui.panels.bar_plot_form import BarPlotForm
+from plotlib_gui.panels.collect import CollectWizard
 from plotlib_gui.panels.curve_plot_form import CurvePlotForm
 from plotlib_gui.panels.data_views import DataPreview
 from plotlib_gui.panels.feedback import ErrorDialog
 from plotlib_gui.panels.group_editor import GroupEditorDialog
+from plotlib_gui.panels.reorder import GroupCreateDialog, ReorderDialog
 from plotlib_gui.requests import CurveRequest
 from plotlib_gui.session import Session
+from plotlib_gui.theme.qt_theme import ElidedLabel
+from plotlib_gui.views import preview_column_items, sample_items
 from plotlib_gui.wiring import Wiring, install_error_hook
+from plotlib_prep import CollectConfig
 from conftest import write_samples_file
 
 
@@ -112,11 +119,9 @@ def click_dataset(window, dataset_id):
     QApplication.processEvents()
 
 
-def edit_group_in_editor(window, name=None, check=(), uncheck=()):
-    """在唯一开着的分组编辑器里填组名、勾选成员，然后点确定。"""
+def edit_group_in_editor(window, check=(), uncheck=()):
+    """在分组编辑器里修改成员，再点确定。"""
     [editor] = open_dialogs(window, GroupEditorDialog)
-    if name is not None:
-        editor.findChild(QLineEdit).setText(name)
     members = editor.findChild(QListWidget)
     for row in range(members.count()):
         item = members.item(row)
@@ -126,6 +131,19 @@ def edit_group_in_editor(window, name=None, check=(), uncheck=()):
         if sample in uncheck:
             item.setCheckState(Qt.CheckState.Unchecked)
     editor.accept()
+    QApplication.processEvents()
+
+
+def create_group_in_dialog(window, name, ids):
+    [dialog] = open_dialogs(window, GroupCreateDialog)
+    for row in range(dialog._sample_list.count()):
+        item = dialog._sample_list.item(row)
+        item.setSelected(item.data(Qt.ItemDataRole.UserRole) in ids)
+    dialog._add_group.click()
+    cell = dialog._groups.item(0, 0)
+    assert cell is not None
+    cell.setText(name)
+    dialog._submit.click()
     QApplication.processEvents()
 
 
@@ -141,16 +159,14 @@ def test_import_and_group_flow_refreshes_panels(workbench, tmp_path):
         assert window._actions[action].isEnabled(), action
 
     group_view = window.group_list.findChild(QListWidget)
-    steps = [
-        (lambda: window.new_group_requested.emit(), dict(name="对照组", check=(0, 1)), {"对照组": [0, 1]}),
-        (lambda: window.group_list.edit_requested.emit(dataset_id, "对照组"), dict(uncheck=(1,)), {"对照组": [0]}),
-    ]
-    for open_editor, edits, expected in steps:
-        open_editor()
-        edit_group_in_editor(window, **edits)
-        groups = session.entry(dataset_id).groups
-        assert {name: groups.sample_ids(name) for name in groups.names} == expected
-        assert [group_view.item(i).text() for i in range(group_view.count())] == list(expected)
+    window._actions['new_group'].trigger()
+    create_group_in_dialog(window, "对照组", (0, 1))
+    groups = session.entry(dataset_id).groups
+    assert groups.sample_ids("对照组") == [0, 1]
+    assert [group_view.item(i).text() for i in range(group_view.count())] == ["对照组"]
+    window.group_list.edit_requested.emit(dataset_id, "对照组")
+    edit_group_in_editor(window, uncheck=(1,))
+    assert groups.sample_ids("对照组") == [0]
 
     window.group_list.delete_requested.emit(dataset_id, "对照组")
     assert session.entry(dataset_id).groups.names == []
@@ -198,17 +214,17 @@ def test_group_editor_keeps_its_dataset(workbench, tmp_path):
         session.add_group(dataset_id, {"对照组": {"num": [0]}})
 
     scenarios = [
-        (lambda: window.group_list.add_requested.emit(a), dict(name="实验组", check=(2,)),
+        (lambda: window.dataset_list.new_group_requested.emit(a), lambda: create_group_in_dialog(window, "实验组", (2,)),
          lambda groups: groups.sample_ids("实验组") == [2]),
-        (lambda: window.group_list.edit_requested.emit(a, "对照组"), dict(check=(1,)),
+        (lambda: window.group_list.edit_requested.emit(a, "对照组"), lambda: edit_group_in_editor(window, check=(1,)),
          lambda groups: groups.sample_ids("对照组") == [0, 1]),
     ]
-    for open_editor, edits, changed in scenarios:
+    for open_editor, submit, changed in scenarios:
         click_dataset(window, a)
         open_editor()
         click_dataset(window, b)
         assert window.dataset_list.current_id() == b        # 点击没被编辑器拦住
-        edit_group_in_editor(window, **edits)
+        submit()
         assert changed(session.entry(a).groups)
         assert session.entry(b).groups.to_config() == {"对照组": {"num": [0]}}
 
@@ -242,9 +258,34 @@ def test_dataset_menu_acts_on_its_row(workbench, tmp_path, monkeypatch):
     window.data_preview_requested.emit()                # 菜单栏的入口仍按当前选择
     assert preview_rows() == 4
 
-    window.dataset_list.new_group_requested.emit(a)
-    edit_group_in_editor(window, name="实验组", check=(2,))
-    assert (session.entry(a).groups.names, session.entry(b).groups.names) == (["实验组"], [])
+    session.add_group(a, {"1st": {"num": [0]}, "3rd": {"num": [1]}})
+    menu = window.dataset_list._dataset_menu(a)
+    action = next(action for action in menu.actions() if action.text() == ui_text("workspace.new_group_action"))
+    action.trigger()
+    [dialog] = open_dialogs(window, GroupCreateDialog)
+    action.trigger()
+    assert open_dialogs(window, GroupCreateDialog) == [dialog]
+    assert not open_dialogs(window, GroupEditorDialog)
+    dialog._amount.setValue(2)
+    dialog._apply_grouping.click()
+    first, second = dialog._groups.item(0, 0), dialog._groups.item(1, 0)
+    assert first is not None and second is not None and (first.text(), second.text()) == ("4th", "5th")
+    first.setText("3rd")
+    assert not dialog._submit.isEnabled()
+    first.setText("4th")
+    dialog._linestyles.setChecked(False)
+    dialog.create_requested.emit(a, {"bad": {"num": [99]}})
+    assert open_dialogs(window, GroupCreateDialog) == [dialog]
+    [group_error] = open_dialogs(window, ErrorDialog)
+    group_error.close()
+    saved_draft = dialog._groups.item(0, 0)
+    assert saved_draft is not None and saved_draft.text() == "4th"
+    dialog._submit.click()
+    assert not open_dialogs(window, GroupCreateDialog)
+    assert session.entry(a).groups.to_config() == {
+        "1st": {"num": [0]}, "3rd": {"num": [1]}, "4th": {"num": [0, 1]}, "5th": {"num": [2]},
+    }
+    assert session.entry(b).groups.names == [] and len(session.datasets) == 2
 
     window.dataset_list.preview_requested.emit(a)
     batch_id = session.plot(CurveRequest(dataset_id=a))
@@ -584,3 +625,122 @@ def test_plot_opens_windows_and_catalog_follows(workbench, tmp_path, monkeypatch
     window.result_tree.delete_batch_requested.emit(batch_id)
     assert windows() == {} and session.batches == {}
     assert not open_figures & {id(plt.figure(num)) for num in plt.get_fignums()}     # 图已交还 pyplot 关闭
+
+
+def test_reorder_dialog_derives_dataset(workbench, tmp_path, monkeypatch):
+    """重排对话框：接线层给它自然顺序、绑定父数据集的编组函数和数值预览；提交失败时报错、窗口和 Session 不动，
+    成功后登记派生数据集和分组、关掉窗口、新数据集成为当前。"""
+    session, window = workbench
+    given = {}
+    for method in ('set_natural_order', 'set_group_planner', 'set_preview_source'):
+        original = getattr(ReorderDialog, method)
+        monkeypatch.setattr(ReorderDialog, method,
+                            lambda self, *args, _name=method, _original=original: (given.__setitem__(_name, args),
+                                                                                   _original(self, *args)))
+    t = np.arange(6.0)
+    rows = {name: np.column_stack([t, (i + 1) * t]).tolist() for i, name in enumerate(['S10', 'S2', 'S1'])}
+    window.open_data_requested.emit(str(write_samples_file(tmp_path / 'a.csv', ['t(s)', 'V(V)'], rows)), 3)
+    shown = []
+    monkeypatch.setattr(window.status_strip, 'show_message', lambda text, level='info', details='': shown.append(text))
+
+    window.dataset_list.reorder_requested.emit(1)
+    [dialog] = open_dialogs(window, ReorderDialog)
+    assert given['set_natural_order'] == ([2, 1, 0],)                       # S1、S2、S10
+    planner = given['set_group_planner'][0]
+    plan = planner([2, 1, 0], groups=2)
+    assert plan == {'1st': {'num': [2, 1], 'linestyle': 'solid'}, '2nd': {'num': [0], 'linestyle': 'dash'}}
+    columns, row_count, read = given['set_preview_source']
+    assert columns == preview_column_items(session.entry(1).dataset) and row_count == 6
+    assert read(5, 2, 1) == 15.0                                            # S1（样品 2）的 V 列：3 × 5
+
+    errors_before = len(open_dialogs(window, ErrorDialog))
+    dialog.submit_requested.emit(1, [2, 0], {'A': {'num': [1]}})            # 样品 1 不在这次重排里
+    errors = open_dialogs(window, ErrorDialog)
+    assert len(errors) == errors_before + 1
+    assert error_text(errors[-1]).startswith(ui_text('error.reorder_failed', error=''))
+    assert list(session.datasets) == [1] and open_dialogs(window, ReorderDialog) == [dialog]   # 草稿留着改
+
+    dialog.submit_requested.emit(1, [2, 1, 0], plan)
+    assert list(session.datasets) == [1, 2]
+    derived = session.entry(2)
+    assert [sample['name'] for sample in sample_items(derived.dataset)] == ['S1', 'S2', 'S10']
+    assert derived.groups.to_config() == {'1st': {'num': [0, 1], 'linestyle': 'solid'},
+                                          '2nd': {'num': [2], 'linestyle': 'dash'}}
+    assert open_dialogs(window, ReorderDialog) == []
+    assert window.dataset_list.current_id() == 2
+    assert shown[-1] == ui_text('status.reordered', name=derived.name)
+
+    # 使用不同于键名排序的组序，验证两个窗口提交后仍按预览行序登记。
+    unsorted = {'2nd': {'num': [0]}, '10th': {'num': [1]}, '1st': {'num': [2]}}
+    window.dataset_list.reorder_requested.emit(1)
+    [reorder] = open_dialogs(window, ReorderDialog)
+    reorder.submit_requested.emit(1, [0, 1, 2], unsorted)
+    window.dataset_list.new_group_requested.emit(1)
+    [creator] = open_dialogs(window, GroupCreateDialog)
+    creator.create_requested.emit(1, unsorted)
+    assert session.entry(max(session.datasets)).groups.names == ['2nd', '10th', '1st']    # 重排窗口
+    assert session.entry(1).groups.names == ['2nd', '10th', '1st']                       # 批量编组窗口
+
+    # 父数据集改名时更新打开窗口的来源名称，删除时关闭这些窗口。
+    window.dataset_list.reorder_requested.emit(1)
+    window.dataset_list.reorder_requested.emit(1)
+    window.dataset_list.new_group_requested.emit(1)
+    dialogs = open_dialogs(window, ReorderDialog)          # GroupCreateDialog 是 ReorderDialog 的子类，也在里面
+    assert len(dialogs) == 3
+    session.rename_dataset(1, '改名.csv')
+    for dialog in dialogs:
+        assert any('改名.csv' in label.toolTip() for label in dialog.findChildren(ElidedLabel)), dialog
+    session.delete_dataset(1)
+    assert open_dialogs(window, ReorderDialog) == []
+
+
+def test_collect_wizard_imports_collected_file(workbench, tmp_path, monkeypatch):
+    """收集向导：配置 JSON 由接线层读写并回填；收集失败时报错、向导留着；成功后写出产物（不收进上次的产物）、
+    导入成新数据集并设为当前，关掉向导。"""
+    session, window = workbench
+    shown = []
+    monkeypatch.setattr(window.status_strip, 'show_message', lambda text, level='info', details='': shown.append(text))
+    folder = tmp_path / 'raw'
+    folder.mkdir()
+    (folder / 'b.csv').write_text('header\n1,10\n2,20\n', encoding='utf-8')
+    (folder / 'a.csv').write_text('header\n3,30\n4,40\n', encoding='utf-8')
+    output = folder / 'data_Set.csv'
+    output.write_text('stale,product\n', encoding='utf-8')                  # 上次的产物，不能被收进去
+    values = {'folder': str(folder), 'file_type': '*.csv', 'skip_lines': 1,
+              'channels': [('电压 (V)', 2), ('时间 (s)', 1)], 'output': str(output)}
+
+    window.collect_requested.emit()
+    [wizard] = open_dialogs(window, CollectWizard)
+    config_path = tmp_path / 'collect.json'
+    wizard.save_config_requested.emit(str(config_path), values)
+    assert CollectConfig.load(config_path) == CollectConfig('*.csv', [('电压 (V)', 2), ('时间 (s)', 1)], 1)
+    wizard.set_config_values('*.txt', 0, [])
+    wizard.load_config_requested.emit(str(config_path))
+    filled = wizard.values()
+    assert (filled['file_type'], filled['skip_lines'], filled['channels']) == ('*.csv', 1, values['channels'])
+    assert shown == [ui_text('status.collect_config_saved', path=str(config_path)),
+                     ui_text('status.collect_config_loaded', path=str(config_path))]
+
+    malformed = tmp_path / 'malformed.json'           # 类型不对的配置：报「读取配置失败」，不落到异常钩子
+    malformed.write_text('{"file_type": 123, "skip_lines": "two", "columns": [{"name": 99, "col": "1"}]}', encoding='utf-8')
+    failures = [('error.collect_config_failed', lambda: wizard.load_config_requested.emit(str(tmp_path / 'none.json'))),
+                ('error.collect_config_failed', lambda: wizard.load_config_requested.emit(str(malformed))),
+                ('error.collect_failed', lambda: wizard.submit_requested.emit({**values, 'folder': str(tmp_path / 'none')})),
+                ('error.collect_failed', lambda: wizard.submit_requested.emit({**values, 'file_type': '*.txt'}))]
+    for message_key, act in failures:
+        errors_before = len(open_dialogs(window, ErrorDialog))
+        act()
+        errors = open_dialogs(window, ErrorDialog)
+        assert len(errors) == errors_before + 1, message_key
+        assert error_text(errors[-1]).startswith(ui_text(message_key, error='')), message_key
+        assert session.datasets == {} and open_dialogs(window, CollectWizard) == [wizard], message_key
+
+    wizard.submit_requested.emit(values)
+    [dataset_id] = session.datasets
+    dataset = session.entry(dataset_id).dataset
+    assert dataset.names == ['a.csv', 'a.csv', 'b.csv', 'b.csv'] and dataset.units == ['电压 (V)', '时间 (s)'] * 2
+    np.testing.assert_array_equal(dataset.data, [[30, 3, 10, 1], [40, 4, 20, 2]])
+    assert session.entry(dataset_id).source.columns_per_sample == 3
+    assert open_dialogs(window, CollectWizard) == []
+    assert window.dataset_list.current_id() == dataset_id
+    assert shown[-1] == ui_text('status.collected', name='data_Set.csv')

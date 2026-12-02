@@ -39,6 +39,7 @@
 把 :class:`~plotlib.Group` 传给绘图器后，``by="group"`` 按组分图，
 搭配 ``merge_groups=True`` 可把各组汇到一张图。``by="sample"`` 每样品一张，
 ``by="all"`` 则在同一图上绘制所有样品。
+按组绘图时，分组顺序沿用配置中字典键的次序，组内样品沿用各组 ``num`` 的次序。
 
 柱状图的类别和系列中，一维是通道，另一维是样品或分组。下例用通道 1 的列均值作为柱高。
 使用 ``errors="std"`` 时，按样品绘图使用列内数据计算样本标准差，按组绘图使用组内各样品的汇总值。
@@ -88,6 +89,18 @@
 
    2
    True
+
+下面把两个样品分别作为一页。累积模式在第一档显示样品 0，在第二档同时显示两个样品。
+
+.. testcode:: plots
+
+   pages = DataPlotter(data, backend="plotly").plot(by="sample").add_page_slider(mode="cumulative")
+   steps = pages.layout.sliders[0].steps
+   print([list(step.args[0]["visible"]) for step in steps])
+
+.. testoutput:: plots
+
+   [[True, False], [True, True]]
 
 使用 :func:`~plotlib.html_export.write_fit_html` 将 Figure 保存为可离线打开的网页。
 默认内嵌 Plotly.js，页面会按图形的固定宽高同比缩放，可附加 HTML 侧栏。

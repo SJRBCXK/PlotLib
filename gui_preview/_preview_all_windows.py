@@ -1,9 +1,8 @@
-"""Render all implemented PlotLib views with demo data.
+"""用示例数据渲染 PlotLib 界面预览。
 
-Run `python -m gui_preview._preview_all_windows` from the project directory.
-Add `--language en` for English or `--compact` for a minimum-size workbench.
-Find the PNGs under `output/plotlib-gui-all-windows/` or a sibling directory
-with a language or compact-size suffix.
+从仓库根目录运行 ``python -m gui_preview._preview_all_windows``。
+用 ``--language en`` 切换英文，用 ``--compact`` 检查最小窗口。
+PNG 输出到 ``output/plotlib-gui-all-windows/`` 或带语言、尺寸后缀的同级目录。
 """
 
 import argparse
@@ -24,17 +23,20 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from gui_preview.gallery import build_preview
+from gui_preview.gallery import build_preview, build_reorder_preview
 from plotlib_gui.i18n import DEFAULT_LANGUAGE, LANGUAGES, set_language, ui_count, ui_text
 from plotlib_gui.main_window import MainWindow
 from plotlib_gui.panels.bar_plot_form import BarPlotForm
+from plotlib_gui.panels.collect import CollectWizard
 from plotlib_gui.panels.curve_plot_form import CurvePlotForm
 from plotlib_gui.panels.data_views import DataPreview, SampleTable
 from plotlib_gui.panels.feedback import ErrorDialog
 from plotlib_gui.panels.file_dialogs import ExportDialog, ImportDialog
 from plotlib_gui.panels.group_editor import GroupEditorDialog
 from plotlib_gui.panels.plot_style_dialog import PlotStyleDialog
+from plotlib_gui.panels.reorder import GroupCreateDialog, ReorderDialog
 from plotlib_gui.theme.qt_theme import configure_fonts, make_label, qt_application_args
+from tools.data_reorder_qt import CodeDialog, GroupSelectionDialog, GroupStructureDialog, ReorderMainWindow
 
 _PREVIEW_SCALE = 2
 _PREVIEW_FILENAME = re.compile(r"[0-9]{2,}-[a-z0-9]+(?:-[a-z0-9]+)*\.png")
@@ -45,7 +47,7 @@ _PREVIEWS = (
     ("dataset", "dataset-catalog", None),
     ("import", "import", ImportDialog),
     ("groups", "groups", None),
-    ("group-new", "group-new", GroupEditorDialog),
+    ("group-new", "group-new", GroupCreateDialog),
     ("group-edit", "group-edit", GroupEditorDialog),
     ("curve-line", "curve-line", CurvePlotForm),
     ("curve-scatter", "curve-scatter", CurvePlotForm),
@@ -58,6 +60,8 @@ _PREVIEWS = (
     ("export-plotly", "export-html-batch", ExportDialog),
     ("error-details", "error-details", ErrorDialog),
     ("results-hidden", "figure-hidden", None),
+    ("derive", "derive-samples", ReorderDialog),
+    ("collect", "collect-raw-files", CollectWizard),
 )
 
 
@@ -122,6 +126,49 @@ def _capture_variants(window: MainWindow, state: str, capture: Callable[[str, QW
         dialog = _child(window, DataPreview)
         dialog._sample.set_value(3)
         capture("data-preview-filtered", dialog)
+    elif state == "derive":
+        dialog = _child(window, ReorderDialog)
+        dialog._linestyles.setChecked(False)
+        first, second = dialog._groups.item(0, 0), dialog._groups.item(1, 0)
+        if first is not None and second is not None:
+            second.setText(first.text())
+        capture("derive-group-conflict", dialog)
+    elif state == "collect":
+        dialog = _child(window, CollectWizard)
+        dialog.set_config_values("*.txt", 3, [("Time (s)", 1), ("Voltage (V)", 1)])
+        capture("collect-channel-conflict", dialog)
+
+
+def _capture_reorder(capture: Callable[[str, QWidget], None], *, compact: bool):
+    empty = ReorderMainWindow()
+    window = build_reorder_preview()
+    names = list(window.list_widget.sample_names().values())
+    groups = GroupSelectionDialog(names, window)
+    groups.group_mode.setCurrentIndex(1)
+    groups.group_count.setValue(2)
+    groups.split_btn.click()
+    code = CodeDialog(groups.get_code(), window)
+    columns = GroupStructureDialog(window.logic, window)
+    try:
+        for name, widget in (("reorder-empty", empty), ("reorder", window), ("reorder-columns", columns),
+                             ("reorder-groups", groups), ("reorder-code", code)):
+            if compact:
+                widget.resize(widget.minimumSizeHint().expandedTo(widget.minimumSize()))
+            widget.show()
+            capture(name, widget)
+            if widget is groups:
+                groups.linestyles_check.setChecked(False)
+                first, second = groups.preview.item(0, 0), groups.preview.item(1, 0)
+                if first is not None and second is not None:
+                    second.setText(first.text())
+                capture("reorder-groups-conflict", groups)
+            if isinstance(widget, QDialog):
+                widget.hide()
+    finally:
+        for widget in (empty, window):
+            widget.close()
+            widget.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
 def _render_previews(app: QApplication, output: Path, *, compact: bool) -> list[Path]:
@@ -133,7 +180,7 @@ def _render_previews(app: QApplication, output: Path, *, compact: bool) -> list[
         path = output / f"{len(saved) + 1:02d}-{name}.png"
         if not widget.isVisible():
             raise RuntimeError(ui_text("preview.component_hidden", path=path))
-        # Render at a higher device pixel ratio while keeping the widget's logical size.
+        # 提高输出像素密度，保留组件的逻辑尺寸。
         image = QImage(widget.size() * _PREVIEW_SCALE, QImage.Format.Format_ARGB32_Premultiplied)
         image.setDevicePixelRatio(_PREVIEW_SCALE)
         image.fill(0)
@@ -156,6 +203,8 @@ def _render_previews(app: QApplication, output: Path, *, compact: bool) -> list[
             if state == "groups":
                 _child(window, QListWidget, "groupList").setCurrentRow(0)
             widget = _child(window, dialog_type) if dialog_type is not None else window
+            if compact and state in ("derive", "collect", "group-new"):
+                widget.resize(widget.minimumSizeHint().expandedTo(widget.minimumSize()))
             capture(name, widget)
             _capture_variants(window, state, capture)
         finally:
@@ -167,6 +216,7 @@ def _render_previews(app: QApplication, output: Path, *, compact: bool) -> list[
             QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
             app.processEvents()
 
+    _capture_reorder(capture, compact=compact)
     return saved
 
 

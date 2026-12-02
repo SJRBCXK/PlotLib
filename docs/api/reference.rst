@@ -1,8 +1,8 @@
 API 参考
 ========
 
-公开入口可以直接从 ``plotlib`` 导入，例如 ``from plotlib import DataSet, DataPlotter``。
-表格中带模块前缀的名称是相关数据类型和导出函数，页面中列出完整的导入路径。
+绘图和数据处理的公开入口从 ``plotlib`` 导入，例如 ``from plotlib import DataSet, DataPlotter``。
+原始文件收集接口从 ``plotlib_prep`` 导入。带子模块前缀的条目可按相应页面的完整路径导入。
 初次使用时，可从 :doc:`quickstart` 运行示例，再来查参数与返回值。
 
 .. currentmodule:: plotlib
@@ -48,11 +48,14 @@ API 参考
 分组
 ----
 
+``Group`` 保存样品分组。``GroupBuilder`` 可按名称自然排序、切分样品与生成续编配置。见 :doc:`data`。
+
 .. autosummary::
    :toctree: generated
    :nosignatures:
 
    Group
+   GroupBuilder
 
 绘图
 ----
@@ -128,3 +131,21 @@ API 参考
    html_export.write_fit_html
    html_export.build_fit_html
    html_export.figure_size
+
+原始文件收集
+------------
+
+从 ``plotlib_prep`` 导入下列接口。收集结果可用 ``plotlib.Dataloader`` 读取。
+完整示例见 :ref:`collect-raw-files`。
+
+.. currentmodule:: plotlib_prep
+
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   list_files
+   read_raw
+   collect
+   write_table
+   CollectConfig

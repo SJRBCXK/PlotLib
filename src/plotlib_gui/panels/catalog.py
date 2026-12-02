@@ -61,6 +61,7 @@ class DataSetList(QWidget):
     """以数据集编号跟踪目录项，并提供数据集操作入口。"""
     current_changed = Signal(object)  # int or None
     preview_requested = Signal(int)
+    reorder_requested = Signal(int)
     manage_groups_requested = Signal(int)
     new_group_requested = Signal(int)
     delete_requested = Signal(int)
@@ -167,6 +168,7 @@ class DataSetList(QWidget):
     def _dataset_menu(self, dataset_id: int) -> QMenu:
         menu = QMenu(self)
         menu.addAction(ui_text("common.data_preview"), lambda: self.preview_requested.emit(dataset_id))
+        menu.addAction(ui_text("derive.action"), lambda: self.reorder_requested.emit(dataset_id))
         menu.addAction(ui_text("catalog.manage_groups"), lambda: self._manage_groups(dataset_id))
         menu.addAction(ui_text("workspace.new_group_action"), lambda: self.new_group_requested.emit(dataset_id))
         menu.addSeparator()
@@ -263,7 +265,6 @@ class _GroupRow(QStyledItemDelegate):
 
 class GroupList(QWidget):
     """按当前数据集显示分组及其样式小样。"""
-    add_requested = Signal(int)  # 旧接线仍连接此信号，迁移后移除。
     edit_requested = Signal(int, str)
     delete_requested = Signal(int, str)
 

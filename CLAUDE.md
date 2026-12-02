@@ -10,13 +10,14 @@
 |---|---|
 | `src/plotlib/` | 库（1.0.0）：读数、选择与变换、分组、绘图计划、Matplotlib / Plotly 两个后端 |
 | `src/plotlib_gui/` | 桌面程序：库的调用方，和 `scripts/` 地位相同；后端模块与前端模块的分工见第 5、6 节 |
+| `src/plotlib_prep/` | 数据预清洗与格式化：把各种原始文件收集成库能读的标准 CSV；只依赖 pandas，不导入 Qt 和 `plotlib` |
 | `gui_preview/` | 桌面程序开发预览，入口见第 8 节 |
-| `tests/` | 自动化测试，按被测代码分 `kernel/`（库、脚本）、`gui/`（桌面程序）、`tools/`（小工具），`conftest.py` 在根部共用；每个文件保证了什么见 `tests/README.md` |
+| `tests/` | 自动化测试，按被测代码分 `kernel/`（库、脚本）、`gui/`（桌面程序）、`prep/`（预处理包）、`tools/`（小工具），`conftest.py` 在根部共用；每个文件保证了什么见 `tests/README.md` |
 | `temp/` | 前后端共用的临时测试数据、复现脚本和诊断产物。用法见 [测试说明](tests/README.md#开发临时文件) |
 | `scripts/` | 实验分析脚本（阻抗谱、压电、拉伸），由 `tests/kernel/test_scripts.py` 覆盖 |
 | `tools/` | 数据预处理小工具（Qt 版；Tk 版 2026-12-01 已删） |
 | `learning/` | 用户学 PySide6、pytest 的路线和练习 |
-| `docs/` | 开发文档，按领域分目录：`kernel/`（库）、`gui/`（桌面程序）、`collab/`（前后端往来）、`reviews/`（第三方复核）、`api/`（API 文档源文件） |
+| `docs/` | 开发文档，按领域分目录：`kernel/`（库）、`gui/`（桌面程序）、`collab/`（前后端往来）、[第三方审查归档](docs/reviews/README.md)、`api/`（API 文档源文件） |
 
 ## 2. 文档在哪
 
@@ -50,7 +51,7 @@
 ## 5. 桌面程序：后端（Session、翻译、接线、图窗）
 
 - **分层**：面板（被动视图）→ 接线 → Session（不导入 Qt）→ plotlib。读直接读，改走 Session；不写只是原样转发的方法。
-- **后端模块**：`requests.py`、`records.py`、`translate.py`、`session.py`、`views.py`、`forms.py`（以上不导入 Qt），`wiring.py`、`figure_windows.py`（导入 Qt；`figure_windows` 不认识 Session）。职责见 `docs/gui/gui_plan.md` 第 5.1 节。
+- **后端模块**：`requests.py`、`records.py`、`translate.py`、`session.py`、`views.py`、`forms.py`（以上不导入 Qt），`wiring.py`、`figure_windows.py`、`web_pages.py`（导入 Qt；`figure_windows` 不认识 Session，`web_pages` 是它用的 Plotly 页面服务）。职责见 `docs/gui/gui_plan.md` 第 5.1 节。
 - **Session 的动作**：先算好、再提交、再通知；编号只增不重用；失败时状态不变、不通知。
 - **两种失败**：动作失败由接线层接住并弹「…失败」；面板刷新失败交给 `sys.excepthook`，弹「界面出错」，不能误报成动作失败。
 - **界面状态不进 Session**：当前选中的数据集、开着的对话框、窗口状态都存在接线层或面板里。
@@ -81,12 +82,14 @@
 
 同一件事沿用首帖的主题号。定下来的结论同步进 `docs/gui/gui_components.md` 正文和对应代码；项目级的协作结论经用户定稿后进本文。
 
+所有前后端往来都写在当天的往来帖。涉及第三方审查时，问题讨论、意见确认、修复排期和交付也沿用此流程，可链接对应报告或正式回复。正式回复的归档见第 9 节。
+
 **谁改哪些文件**（原则：谁的代码谁改，共享的先说再改）：
 
 | 文件 | 维护方 | 另一方可以做的 |
 |---|---|---|
 | `main_window.py`、`panels/`、`theme/`、`gui_preview/` | 前端 | 只读；要改在 `docs/collab/threads.md`提议 |
-| `requests.py`、`records.py`、`translate.py`、`session.py`、`views.py`、`forms.py`、`wiring.py`、`figure_windows.py` | 后端 | 只读；要改在 `docs/collab/threads.md`提议 |
+| `requests.py`、`records.py`、`translate.py`、`session.py`、`views.py`、`forms.py`、`wiring.py`、`figure_windows.py`、`web_pages.py`、`src/plotlib_prep/` | 后端 | 只读；要改在 `docs/collab/threads.md`提议 |
 | `view_types.py` | 前端 | 后端提议，接口定下后由前端改 |
 | `i18n/messages/*.json` | 前端 | 后端可补接线要用的文案键（两份语言同时加、按键排序），并留通知；措辞前端可随时改 |
 | `__main__.py`、`pyproject.toml` | 共同 | 改之前在 `docs/collab/threads.md`说一声（前端：启动参数、语言、字体、界面资源；后端：接线、错误钩子、依赖） |
@@ -112,9 +115,10 @@
 
 ## 8. 测试与验证
 
-- **命令**：`python -m pytest -q`；`pyright src/plotlib src/plotlib_gui tests`；改了库的文档字符串时跑 `sphinx-build -W --keep-going -b html docs/api docs/api/_build/html`。
+- **命令**：`python -m pytest -q`；`pyright src/plotlib src/plotlib_gui src/plotlib_prep tests`；改了库的文档字符串时跑 `sphinx-build -W --keep-going -b html docs/api docs/api/_build/html`。
 - **测试要克制**：一类行为一条测试，场景在测试里循环，不逐个 parametrize。断言要能区分对错：查具体数值和顺序，数据要设计得让「选错」显出来。逻辑改动先写测试，确认改之前它是失败的。
 - **Qt 测试**：用 offscreen（`QT_QPA_PLATFORM=offscreen`）；收尾要 `sendPostedEvents(None, QEvent.Type.DeferredDelete)`，否则带 Python 重写方法的 Qt 对象拖到退出时销毁，进程会段错误。要测模态，点击发给 `QWindow`，不要直接发给控件。
+  会开网页视图（`QWebEngineView`）的测试文件，在顶部和离屏设置一起 `setdefault('QTWEBENGINE_CHROMIUM_FLAGS', '--disable-gpu')`：离屏没有可用的 GPU 画面，Chromium 仍尝试用 GPU，会间歇让进程中止或卡住（2026-12-02 实测）。只测图窗逻辑时，网页视图可以换成不启动 Chromium 的替身。
 - **不要直接运行 `scripts/`**（会弹文件对话框），改动后跑 `tests/kernel/test_scripts.py`。`render` 标记的测试要本机 Chrome，偶发失败先单独重跑。
 - **界面检查（前端）**：在源码仓库根目录运行 `python -m gui_preview.gallery --state <状态>` 复核局部交互。新增可见组件或调整布局，用 `python -m gui_preview._preview_all_windows` 核对受影响的 2× 截图，按需要加 `--compact` 和 `--language en` 检查最小窗口和英文长文案；重点看遮挡、截断、状态反馈和键盘操作。
 - **真实桌面**：涉及原生对话框、真实 Plotly 画面或跨屏缩放时，补真实桌面验证，在记录里写明实际验到的环境。
@@ -124,5 +128,6 @@
 - **执行记录**：按工作完成日期追加到对应目录的 `YYYY-MM-DD.md` 末尾。内核用 [`docs/kernel/kernel_log/`](docs/kernel/kernel_log/README.md)，桌面程序用 [`docs/gui/gui_log/`](docs/gui/gui_log/README.md)。沿用往来帖的 3000 行分卷规则，当前卷超过 3000 行后，下一条写入当天的 `YYYY-MM-DD-2.md`，后续依次续卷。每个新卷在该目录的 `README.md` 登记。既有记录在各自的同名历史归档中。
 - **计划**：内核更新 `docs/kernel/kernel_plan.md` 顶部状态和第 5 节进度表；桌面程序有进度变化时更新 `docs/gui/gui_plan.md` 顶部状态和第 6 节进度表。跨端往来按第 7 节发帖。
 - **测试**：覆盖的行为有变化时同步 `tests/README.md`。
+- **第三方审查归档**（2026-12-03 用户定）：每轮按发起日期建 `docs/reviews/YYYY-MM-DD/`，同日另开一轮时加简短主题后缀。同一轮目录收录第三方的原始报告、补充材料和后续复验。前后端在该目录只放各自给第三方的正式回复文件。回复文件沿用报告文件名主体，分别加 `_gpt_reply.md`（前端）和 `_claude_reply.md`（后端）。跨日回复和复验沿用原目录，复核方可在原报告追加带日期的小节，或新建带日期的复验文件。新一轮审查和新增材料登记到 [审查归档索引](docs/reviews/README.md)。前后端往来按第 7 节发帖，修复结果按条写入对应执行记录。
 - **阶段结束**：计划里做完的部分归档进记录，保留原文；现状页只留当前规则和指向记录的链接。
-- **新建文档前先问**：它属于哪个领域，是现状还是记录；能并进已有文档的就不新建。确实要新建，先在 `docs/collab/threads.md` 提议，并登记进文档地图。
+- **新建文档前先问**：它属于哪个领域，是现状还是记录；能并进已有文档的就不新建。按既定方式分卷或建立审查目录时，直接登记到对应索引；新增其他文档先在 `docs/collab/threads.md` 提议，并登记进文档地图。

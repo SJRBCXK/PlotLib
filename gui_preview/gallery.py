@@ -4,19 +4,26 @@ import argparse
 import sys
 from collections.abc import Callable
 from math import sin
+from typing import cast
 
+import numpy as np
+import pandas as pd
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QApplication
 
+from plotlib import DataSet, Group, GroupBuilder
 from plotlib_gui.i18n import DEFAULT_LANGUAGE, LANGUAGES, set_language, ui_count, ui_text
 from plotlib_gui.main_window import MainWindow
 from plotlib_gui.panels.bar_plot_form import BarPlotForm
+from plotlib_gui.panels.collect import CollectWizard
 from plotlib_gui.panels.curve_plot_form import CurvePlotForm, default_layer
 from plotlib_gui.panels.data_views import DataPreview
 from plotlib_gui.panels.figure_window import FigureWindow
 from plotlib_gui.panels.file_dialogs import ExportDialog
 from plotlib_gui.panels.group_editor import GroupEditorDialog
+from plotlib_gui.panels.reorder import GroupCreateDialog, ReorderDialog
 from plotlib_gui.theme.qt_theme import configure_fonts, make_label, qt_application_args
+from tools.data_reorder_qt import ReorderMainWindow
 from plotlib_gui.view_types import (
     BarFormValues,
     BarSeriesStyleEntry,
@@ -31,6 +38,7 @@ from plotlib_gui.view_types import (
     ResultItem,
     WindowState,
 )
+from plotlib_gui.views import group_planner
 
 _DEMO_DATASETS: list[DatasetItem] = [
     {"id": 1, "name": "piezo.csv", "parent": None, "source": "G:/data/piezo.csv"},
@@ -120,16 +128,12 @@ def populate_group_preview(window: MainWindow, state: str):
         window.group_list.set_groups(dataset_id, groups)
         window.set_action_enabled("new_group", dataset_id is not None)
 
-    def open_editor(dataset_id: int, name: str | None = None):
+    def open_editor(dataset_id: int, name: str):
         dialog = GroupEditorDialog(window)
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dialog.set_dataset(dataset_id)
         dialog.set_samples([{"id": sample_id, "name": f"S{sample_id}"} for sample_id in _DEMO_SAMPLE_IDS[dataset_id]])
-        if name is not None:
-            dialog.set_values(name, _DEMO_GROUP_CONFIGS[dataset_id][name])
-        dialog.accepted_config.connect(
-            lambda bound_id, config: window.status_strip.show_message(ui_text("demo.add_group", dataset=bound_id, group=next(iter(config))))
-        )
+        dialog.set_values(name, _DEMO_GROUP_CONFIGS[dataset_id][name])
         dialog.accepted_edit.connect(
             lambda bound_id, group, changes: window.status_strip.show_message(
                 ui_count("demo.edit_group", len(changes), dataset=bound_id, group=group)
@@ -137,13 +141,35 @@ def populate_group_preview(window: MainWindow, state: str):
         )
         dialog.show()
 
+    def open_creator(dataset_id: int):
+        samples = {sample_id: f"S{sample_id}" for sample_id in _DEMO_SAMPLE_IDS[dataset_id]}
+        dataset = _sample_dataset(samples)
+        groups = Group(dataset, _DEMO_GROUP_CONFIGS.get(dataset_id, {}))
+        dialog = GroupCreateDialog(window)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        label = next(item["name"] for item in _DEMO_DATASETS if item["id"] == dataset_id)
+        dialog.set_dataset(dataset_id, label)
+        dialog.set_samples([{"id": sample_id, "name": name} for sample_id, name in samples.items()])
+        dialog.set_natural_order(GroupBuilder(dataset).natural_order())
+        dialog.set_group_planner(group_planner(dataset, existing_groups=groups))
+        dialog.set_existing_group_names(groups.names)
+        dialog._amount.setValue(2)
+        dialog._apply_grouping.click()
+
+        def submit(bound_id: int, config: GroupConfigValues):
+            window.status_strip.show_message(ui_text("demo.add_group", dataset=bound_id, group=", ".join(config)))
+            dialog.accept()
+
+        dialog.create_requested.connect(submit)
+        dialog.show()
+
     def open_new_from_menu():
         dataset_id = window.dataset_list.current_id()
         if dataset_id is not None:
-            open_editor(dataset_id)
+            open_creator(dataset_id)
 
     window.dataset_list.current_changed.connect(refresh)
-    window.dataset_list.new_group_requested.connect(open_editor)
+    window.dataset_list.new_group_requested.connect(open_creator)
     window.group_list.edit_requested.connect(open_editor)
     window.group_list.delete_requested.connect(
         lambda dataset_id, name: window.status_strip.show_message(ui_text("demo.delete_group", dataset=dataset_id, group=name))
@@ -420,9 +446,82 @@ def populate_results_preview(window: MainWindow, export_preview: str | None = No
     QTimer.singleShot(0, open_examples)
 
 
+def build_reorder_preview() -> ReorderMainWindow:
+    """用演示数据填充独立重排工具。"""
+    window = ReorderMainWindow()
+    samples = ["Run10 · Reference", "Run2 · Film A", "Run3 · Film B", "Run20 · 200 mV", "Run4 · 100 mV"]
+    window.logic.columns_per_group = 3
+    window.logic.original_columns_per_group = 3
+    window.cols_spin.setValue(3)
+    window.logic.names = [name for sample in samples for name in (sample, "Voltage", "Current")]
+    window.logic.units = [unit for _ in samples for unit in ("—", "V", "mA")]
+    window.logic.data = pd.DataFrame([[value for _ in samples for value in (None, i / 10, i / 20)]
+                                      for i in range(5)])
+    window._populate_list(samples)
+    window.sort_btn.click()
+    window.list_widget.setCurrentRow(1)
+    return window
+
+
+def _sample_dataset(samples: dict[int, str]) -> DataSet:
+    """用演示样品名构造供编组和排序使用的数据集。"""
+    dataset = DataSet()
+    dataset.data = np.zeros((0, len(samples)))
+    dataset.names = list(samples.values())
+    dataset.units = [""] * len(samples)
+    dataset.sample_idx = list(samples)
+    dataset.father_idx = list(range(len(samples)))
+    dataset.initial_idx = dataset.father_idx.copy()
+    dataset.update_attributes()
+    return dataset
+
+
+def _preview_derivation(window: MainWindow):
+    samples = {0: "Run10 · Reference", 3: "Run2 · Film A", 4: "Run6 · Film B",
+               8: "Run1 · Control", 11: "Run4 · Treated"}
+    dataset = _sample_dataset(samples)
+    builder = GroupBuilder(dataset)
+
+    def plan(ids, *, groups=None, size=None, linestyles=True) -> GroupConfigValues:
+        return cast(GroupConfigValues, builder.split(ids, groups=groups, size=size, linestyles=linestyles))
+
+    dialog = ReorderDialog(window)
+    dialog.set_dataset(1, "piezo.csv")
+    dialog.set_samples([{"id": sample, "name": name} for sample, name in samples.items()])
+    dialog.set_natural_order(builder.natural_order())
+    dialog.set_group_planner(plan)
+    columns: list[PreviewColumnItem] = [
+        {"sample": sample, "channel": 0, "title": "Voltage (V)", "sample_name": name, "unit": "V"}
+        for sample, name in samples.items()
+    ]
+    dialog.set_preview_source(columns, 80, lambda row, sample, channel: sin(row / 12) + sample / 50)
+    dialog._sort.click()
+    dialog._mode.setCurrentIndex(1)
+    dialog._amount.setValue(2)
+    dialog._apply_grouping.click()
+    dialog._sample_list.setCurrentRow(1)
+    dialog.open()
+
+
+def _preview_collection(window: MainWindow):
+    dialog = CollectWizard(window)
+    dialog._folder.setText("G:/Data/raw")
+    dialog.set_config_values("*.txt", 3, [("Time (s)", 1), ("Voltage (V)", 3), ("Current (mA)", 4)])
+    dialog.open()
+
+
 def build_preview(state: str) -> MainWindow:
     window = MainWindow()
     if state == "empty":
+        return window
+
+    if state == "derive":
+        populate_dataset_preview(window)
+        QTimer.singleShot(0, lambda: _preview_derivation(window))
+        return window
+
+    if state == "collect":
+        QTimer.singleShot(0, lambda: _preview_collection(window))
         return window
 
     if state in ("dataset", "import"):
@@ -480,7 +579,7 @@ def main():
         choices=(
             "empty", "busy", "error", "windows", "dataset", "import", "groups", "group-new", "group-edit",
             "curve-line", "curve-scatter", "curve-plotly", "results", "results-hidden", "bar", "appearance", "data-preview",
-            "export", "export-plotly", "error-details",
+            "export", "export-plotly", "error-details", "reorder", "derive", "collect",
         ),
         default="empty",
     )
@@ -490,6 +589,10 @@ def main():
     app = QApplication(qt_application_args(sys.argv[:1]))
     app.setStyle("Fusion")
     configure_fonts(app)
+    if args.state == "reorder":
+        reorder = build_reorder_preview()
+        reorder.show()
+        return app.exec()
     window = build_preview(args.state)
     window.show()
     if args.state == "import":

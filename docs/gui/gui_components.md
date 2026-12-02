@@ -57,6 +57,8 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 | `catalog.py` | 数据集、组、图形三个目录页 |
 | `data_views.py` | 数值预览、样品与通道表 |
 | `file_dialogs.py` | 导入与导出设置 |
+| `reorder.py` | 样品重排 `ReorderDialog`、批量编组 `GroupCreateDialog` |
+| `collect.py` | 原始文件收集向导 `CollectWizard` |
 | `feedback.py` | 状态栏与错误详情 |
 | `form_fields.py` | 下拉、数值、颜色字段与样式示例 |
 | `curve_plot_form.py` | 曲线设置、图层编辑、颜色条 |
@@ -106,11 +108,11 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 - **菜单**：
   - 文件：打开工程…（`*.plb`）、保存工程、工程另存为…、导出当前图…、退出（工程和导出在 G4 之后接通）；
   - 数据：导入数据…（打开 3.2 的导入对话框）、数据预览（第二批，3.16）；
-  - 分组：新建分组…、保存分组方案…、载入分组方案…；
+  - 分组：批量编组…；
   - 绘图：折线图…、散点图…、柱状图…：各打开对应的绘图设置窗口（3.6、3.13），折线图和散点图打开的是同一个曲线图设置，只是新图层的默认画法不同；
     设置窗口里的「绘制」按钮才真正提交；
   - 视图：层叠窗口、平铺窗口、关闭全部窗口。
-- **快捷栏**：菜单下方一行，与目录页签等高，提供导入数据、数据预览、新建分组、折线图、散点图和柱状图。按钮和菜单共用同一个 `QAction`，可用状态同步。
+- **快捷栏**：菜单下方一行，与目录页签等高，提供导入数据、数据预览、批量编组、折线图、散点图和柱状图。按钮和菜单共用同一个 `QAction`，可用状态同步。
 - **左栏**：「数据集 / 组 / 图形」三个页签都是目录。数据集页按来源层级列出**数据集名称**（3.2），组页显示选中数据集上的分组（3.4），
   图形页显示绘图结果（3.9）。**支持多个数据集并存**（用户 11-27 定）：导入的数据和以后处理产生的子数据集都是独立的数据集，导入不会替换已有的。
 - **中央**：`QMdiArea`，装图窗（3.8）。
@@ -129,7 +131,7 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
   定稿接口 `set_datasets(datasets: Sequence[DatasetItem])` 接收 `id`、`name` 和必填的 `parent`。导入条目的 `parent` 为 `None`，派生条目保留来源数据集的编号。父项已删除时，派生条目显示在顶层。
   可选的 `source` 显示在悬停提示第二行。导入条目传文件路径，派生条目传父数据集名称。
 - `set_current(id)` 刷新选中项。用户单击时发出 `current_changed(id)`，接线层据此刷新组页。当前选择属于界面状态。
-- **目录操作（已接通）**：`preview_requested(dataset_id: int)` 由双击、回车或右键发出，打开或复用数值预览。`manage_groups_requested(dataset_id: int)` 由主窗口处理，切到「组」页。`new_group_requested(dataset_id: int)` 请求新建分组。`delete_requested(dataset_id: int)` 在用户确认后发出。右键动作使用菜单所在行的数据集编号。刷新后，选中项仍存在则按编号保留，当前项被删除则清空选择。 [数据集目录交互](gui_plan.md#数据集目录交互已接通)
+- **目录操作（已接通）**：`preview_requested(dataset_id: int)` 由双击、回车或右键发出，打开或复用数值预览。`manage_groups_requested(dataset_id: int)` 由主窗口处理，切到「组」页。`new_group_requested(dataset_id: int)` 打开批量编组。`delete_requested(dataset_id: int)` 在用户确认后发出。右键动作使用菜单所在行的数据集编号。刷新后，选中项仍存在则按编号保留，当前项被删除则清空选择。 [数据集目录交互](gui_plan.md#数据集目录交互已接通)
 
 #### 3.3 样品表 `SampleTable`（独立组件）
 
@@ -149,8 +151,8 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
   `set_groups(dataset_id: int | None, groups: Sequence[GroupItem])`，组件记住这个编号。条目如 `{'name': 'A', 'num': [0, 3], 'color': '#1e40af', 'linestyle': 'dash'}`，默认样式可省略。
   传 `None` 表示目录里没有选中数据集，此时禁用分组按钮。
   刚由分组计算（`Group.apply`）等处理得到的子数据集没有分组，显示为空列表即可。
-- 按钮是「编辑」和「删除」。新建分组从数据集右键菜单、顶栏或分组主菜单进入。
-- 组件发出 `edit_requested(dataset_id, name: str)` 和 `delete_requested(dataset_id, name: str)`。旧 `add_requested(dataset_id)` 暂供现有接线兼容，待接线层迁移后清理。
+- 按钮是「编辑」和「删除」。批量编组从数据集右键菜单、顶栏或分组主菜单进入。
+- 组件发出 `edit_requested(dataset_id, name: str)` 和 `delete_requested(dataset_id, name: str)`。
 
 #### 3.5 分组编辑对话框 `GroupEditorDialog`
 
@@ -158,8 +160,6 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
   可选样式：颜色、线型、标记、纹理（都可以「默认」）。
 - 方法：`set_dataset(dataset_id: int)`（打开时绑定，之后不随目录里的选择变化）、`set_samples(samples)`（同 3.3，是这个数据集的样品）、
   `set_values(name: str, options: dict)`（编辑时填入现有分组的完整配置）。
-- 下面两个信号的第一个参数都是绑定的 `dataset_id`。
-- **新建**：组名可编辑。点「确定」后发出 `accepted_config(dataset_id, config: dict)`，形如 `{'A': {'num': [3, 0], 'color': '#1e40af', 'linestyle': 'dash'}}`，只放写了的样式字段。
 - **编辑**：组名锁定，不可改（库的 `Group.set` 按组名找到分组、替换整份配置；改名以后另作一个动作）。
   点「确定」后发出 `accepted_edit(dataset_id, name: str, changes: dict)`，`changes` **只放用户动过的字段**：改成新值的给新值，用户明确选了「默认」（重置）的给 `None`，
   没动过的字段不出现。接线层在原配置的**副本**上应用：非空值覆盖，`None` **删除这个键**（库的 `Group.set` 收到 `color=None` 会报错，省略这个键才是恢复默认），
@@ -167,6 +167,8 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 - 原配置里可能有编辑器表示不了的写法：库还接受 CSS 颜色名（如 `'red'`）、RGB 三元组、自定义虚线（如 `(6, 2)`）。
   遇到这种值，对应控件显示为「自定义（保持原样）」，用户不动它就不出现在 `changes` 里。
 - 点「取消」什么都不发。对话框里没点确定的修改只留在对话框里。
+
+批量新增使用 `GroupCreateDialog`。它复用重排界面的样品选择、两种切分、手动建组、组名校验和自动线型。样品顺序用于编组，保留原数据集的顺序与已有分组。默认组名从同一数据集已占用的最大序数继续，手动追加时按选中的新组名取自动线型。同一数据集重复打开时复用现有草稿。
 
 #### 3.6 曲线图设置 `CurvePlotForm`（从「绘图」菜单打开的设置窗口，表单类）
 
@@ -285,6 +287,26 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 - `set_columns(columns: list[dict])` 提供列元数据，如 `{'sample': 3, 'channel': 1, 'title': "S3 · Zs'(ohm)"}`。可用 `sample_name` 和 `unit` 提供筛选项名称。
 - `set_source(row_count, read_value)` 提供行数和取数函数。模型仅在需要显示时调用 `read_value(row, sample_id, channel_id)`，行下标从 0 开始，缺失时返回 `None` 或 NaN。清空时可用 `set_source(0, None)`。
 
+#### 3.17 独立重排工具
+
+主窗顶部集中加载、每组列数、列结构、编组和保存。左栏是样品顺序与勾选，右栏显示当前样品的列、单位和前五行数值。自然排序保留勾选，可以恢复排序前的顺序。空态、当前样品、选中计数和操作结果使用与主程序相同的视觉状态。
+
+「批量编组…」按打开时主窗的勾选顺序生成从 0 起的样品编号。可以按固定组数或每组样品数切分，也可以把勾选项直接添加为一组。预览按导出顺序显示组名、样品数、成员和线型。空名与重名阻止导出，关闭自动线型后线型列置灰，导出的配置省略 `linestyle`。
+
+独立入口为 `python tools/data_reorder_qt.py`，支持 `--language en`。用 `python -m gui_preview.gallery --state reorder` 查看演示主窗。总预览包含空态、列结构、编组、重名与禁用线型、代码弹窗。 [工具代码](../../tools/data_reorder_qt.py)
+
+#### 3.18 主程序重排 `ReorderDialog`
+
+从数据集右键进入。左栏勾选要保留的样品，可拖动、用 Alt＋方向键换序、按名称排序、恢复排序前顺序或重置为初始顺序。当前样品显示父样品号与输出位置。数值按钮复用 `DataPreview`，按当前样品过滤。
+
+右栏可按固定组数或固定每组样品数切分全部勾选项，也可选中尚未分组的样品行后追加。预览允许修改组名、移除组和切换自动线型。空名、重名或组里含未勾选样品时保留草稿并停用提交。组序与成员序按预览提交，接线成功后关闭。 [组件代码](../../src/plotlib_gui/panels/reorder.py)
+
+#### 3.19 原始文件收集 `CollectWizard`
+
+从「数据 → 收集原始文件…」进入。左栏选源目录、文件类型、跳行与 CSV 位置，右栏按输出列序填写通道标签和从 1 开始的源列号。默认输出 `输入目录/data_Set.csv`，确认时检查重复列号、空标签和已有文件覆盖。JSON 配置的加载只回填文件类型、跳行和通道。 [组件代码](../../src/plotlib_gui/panels/collect.py)
+
+画廊用 `--state derive` 和 `--state collect` 查看两个界面。总预览包含正常配置和冲突提示。 [总预览脚本](../../gui_preview/_preview_all_windows.py)
+
 ### 以后（现在不画）
 
 - 数据前处理：导入向导（从一个文件夹的多个文件抽列拼表）、样品挑选与排序（现有两个 Qt 工具会并入这里）；
@@ -308,7 +330,9 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 | `SampleItem` | `id: int`、`name: str` | 样品表、柱图表单和组编辑器共用。编号可不连续，名称来自样品通道 0 对应列。 |
 | `GroupOptions` | `num: list[int]` 必填。可省 `color: ColorValue`、`linestyle: LineStyleValue`、`marker: str`、`hatch: str` | `GroupEditorDialog.set_values(name, options)` 需要成员和样式，来源是 `Group.sample_ids(name)` 加已知的 `Group.options(name)` 字段。成员次序原样传递。 |
 | `GroupItem` | 继承 `GroupOptions`，加 `name: str` | 组列表和表单共用。组列表读取成员和样式，柱图表单只读组名，曲线图表单只用条目数。 |
-| `GroupConfigValues` | `dict[str, GroupOptions]` | 新建信号的外层键是用户输入的组名，内层至少有 `num`。默认样式键省略，对应 `Session.add_group`。 |
+| `GroupConfigValues` | `dict[str, GroupOptions]` | 重排和批量编组共用。组名键按预览行序排列，每组至少有 `num`，默认样式键省略。提交信号用 Qt 的 `object` 参数保留字典的插入顺序。 |
+| `GroupPlanner` | `planner(samples, *, groups=None, size=None, linestyles=True) -> GroupConfigValues` | 重排对话框的预览回调。`samples` 及返回的 `num` 按父数据集样品号计算。`groups` 与 `size` 恰填一个。输入错误以 `ValueError` 抛出，面板显示异常原文。 |
+| `CollectValues` | `folder: str`、`file_type: str`、`skip_lines: int`、`channels: list[tuple[str, int]]`、`output: str` | 通道由标签和从 1 开始的源列号组成，顺序即输出列顺序。配置 JSON 对应 `file_type`、`skip_lines`、`channels` 三项。 |
 | `GroupChanges` | 可省 `num: list[int]`、`color: ColorValue \| None`、`linestyle: LineStyleValue \| None`、`marker: str \| None`、`hatch: str \| None` | 省略表示未改。只有样式值的 `None` 表示删键恢复默认。成员改动传完整、有序的编号列表，整组是否合法由库检查。未涉及的原配置由 `Session.edit_group` 保留。 |
 | `ResultItem` | `id: int`、`title: str`、`dataset: int`、`figures: list[ResultFigureItem]` | 对应批次编号、显示标题、`recipe.dataset_id` 与显示条目。 |
 | `ResultFigureItem` | `key: int \| str \| None`、`title: str`、`window_state: Literal["visible", "hidden", "closed"]`、`active: bool` | Matplotlib 使用真实图键，Plotly 每批一条「全部页」，GUI 用 `None` 标识。状态和激活标记由接线层提供，只有可见窗口可以激活。 |
@@ -316,6 +340,13 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 | `ExportValues` | `scope: Literal["figure", "batch"]`、`format: Literal["png", "svg", "pdf", "html"]`、`dpi: int \| None`、`path: str` | 当前图用文件路径，整批用目录路径。PNG 提供 DPI，其他格式为 `None`。批次和图键由调用方绑定到对话框。 |
 
 G4.5b 定义窗口状态三态，G4.5f 接入隐藏窗口及其目录显示。最小化后仍有标题栏的窗口按可见处理。G4.5e 将结果目录导出信号改为 `export_requested(batch_id, scope, key)`。批次行发 `(batch_id, "batch", None)`，Plotly「全部页」的图形行发 `(batch_id, "figure", None)`。Plotly 的 `Batch.figures` 保存库返回的页键。接线层按批次处理「全部页」，用 `(batch_id, key)` 管理窗口与激活状态。显示标题由 GUI 文案库和数据名称组合，目录按标识符定位。[结果目录](../../src/plotlib_gui/panels/catalog.py#L296) · [库的结果键](../../src/plotlib/plotter.py#L193)
+
+**重排与收集**
+
+- `GroupCreateDialog` 复用重排的样品、排序、编组和预览回填方法，另用 `set_existing_group_names(names)` 更新冲突检查。接线提供能续号的 `GroupPlanner`。`create_requested(dataset_id, groups)` 声明为 `Signal(int, object)`，成员按目标数据集的样品号提交，经 `Session.add_group()` 整批追加。成功后关闭并刷新组页，失败时保留草稿。
+- `DataSetList.reorder_requested(dataset_id)` 按右键条目的编号发出。`ReorderDialog` 接收 `set_dataset(dataset_id, name)`、`set_samples(samples)`、`set_natural_order(order)` 和 `set_group_planner(planner)`。`submit_requested(dataset_id, samples, groups)` 声明为 `Signal(int, list, object)`，样品顺序与分组成员均使用父数据集样品号。接线可用 `set_preview_source(columns, row_count, read_value)` 传入数值预览的列和读取回调。
+- `MainWindow.collect_requested()` 打开 `CollectWizard`。向导发出 `submit_requested(values)`、`save_config_requested(path, values)` 和 `load_config_requested(path)`。接线读取配置后调用 `set_config_values(file_type, skip_lines, channels)`，保留向导中的目录和输出路径。
+- 接线收到提交后执行操作，成功才调用 `accept()`。失败时保留当前窗口和草稿。 [接口确认](../collab/threads/2026-12-02.md#2026-12-02--预处理工具整合--前端--确认第-3-期接口)
 
 **绘图表单与嵌套样式**
 

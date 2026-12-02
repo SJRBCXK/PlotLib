@@ -1,4 +1,5 @@
 """生成 PlotLib 使用指南、API 参考和内部结构说明。"""
+import re
 import sys
 from pathlib import Path
 
@@ -68,3 +69,34 @@ html_theme_options = {
     'github_url': 'https://github.com/SJRBCXK/PlotLib',     # 页面右上角的 GitHub 图标
 }
 exclude_patterns = ['_build']
+
+# viewcode 按源码模块共用一个文档前缀。模块同时有顶层重导出和完整路径页时，
+# 用 Python 域登记的锚点修正指回同一文档的链接。
+_VIEWCODE_BACKLINK = re.compile(
+    r'(<div class="viewcode-block" id="([^"]+)">\s*'
+    r'<a class="viewcode-back" href="([^"#]+)#)[^"]+'
+)
+
+
+def _fix_viewcode_backlinks(app, pagename, _template, context, _doctree):
+    """让源码页返回对应文档实际登记的对象锚点。"""
+    if not pagename.startswith('_modules/'):
+        return
+
+    prefix = pagename.removeprefix('_modules/').replace('/', '.') + '.'
+    targets = {
+        (app.builder.get_relative_uri(pagename, docname), name.removeprefix(prefix)): anchor
+        for name, _, _, docname, anchor, _ in app.env.get_domain('py').get_objects()
+        if name.startswith(prefix)
+    }
+
+    def replace(match):
+        anchor = targets.get((match[3], match[2]))
+        return match[1] + anchor if anchor else match[0]
+
+    context['body'] = _VIEWCODE_BACKLINK.sub(replace, context['body'])
+
+
+def setup(app):
+    """在生成 HTML 源码页时同步文档锚点。"""
+    app.connect('html-page-context', _fix_viewcode_backlinks)

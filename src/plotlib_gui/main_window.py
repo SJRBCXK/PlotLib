@@ -32,11 +32,10 @@ class MainWindow(QMainWindow):
     save_project_requested = Signal(object)
     export_requested = Signal()
     import_requested = Signal()
+    collect_requested = Signal()
     open_data_requested = Signal(str, int)
     data_preview_requested = Signal()
     new_group_requested = Signal()
-    save_group_config_requested = Signal()
-    load_group_config_requested = Signal()
     plot_form_requested = Signal(str)
 
     def __init__(self):
@@ -101,17 +100,13 @@ class MainWindow(QMainWindow):
         self._add_action(
             data_menu, "import_data", ui_text("workspace.import_data_action"), self.import_requested.emit, enabled=True,
         )
+        self._add_action(
+            data_menu, "collect", ui_text("collect.action"), self.collect_requested.emit, enabled=True,
+        )
         self._add_action(data_menu, "data_preview", ui_text("common.data_preview"), self.data_preview_requested.emit)
 
         group_menu = menu_bar.addMenu(ui_text("workspace.menu.groups"))
         self._add_action(group_menu, "new_group", ui_text("workspace.new_group_action"), self.new_group_requested.emit)
-        group_menu.addSeparator()
-        self._add_action(
-            group_menu, "save_group_config", ui_text("workspace.save_group_config"), self.save_group_config_requested.emit,
-        )
-        self._add_action(
-            group_menu, "load_group_config", ui_text("workspace.load_group_config"), self.load_group_config_requested.emit,
-        )
 
         plot_menu = menu_bar.addMenu(ui_text("workspace.menu.plot"))
         self._add_action(

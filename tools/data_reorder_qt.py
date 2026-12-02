@@ -1,14 +1,13 @@
-"""
-Data Reorder App - PySide6 版本
+"""独立的 Qt 样品重排工具。
 
-架构：三层分离
-- Logic 层：ReorderLogic（纯 Python，数据加载/重排/导出/分组代码生成）
-- View 层：CheckableListWidget / Dialogs 布局
-- Signal/Slot 层：MainWindow 连接 View 事件与 Logic
-
+`ReorderLogic` 负责读取、重排、导出和生成分组代码，界面保留勾选与顺序草稿。
+`ReorderMainWindow` 将列表和对话框的操作连接到数据处理逻辑。
 """
 
+import argparse
 import sys
+from collections import Counter
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, cast
 
@@ -17,16 +16,50 @@ import numpy as np
 
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget,
-    QVBoxLayout, QHBoxLayout, QFormLayout,
-    QLabel, QPushButton, QLineEdit, QSpinBox, QComboBox,
+    QVBoxLayout, QHBoxLayout,
+    QPushButton, QLineEdit, QSpinBox, QComboBox,
     QCheckBox, QFileDialog, QMessageBox, QScrollArea,
-    QGroupBox, QSplitter, QTextEdit, QFrame,
+    QSplitter, QFrame,
     QListWidget, QListWidgetItem, QAbstractItemView,
-    QDialog, QDialogButtonBox, QPlainTextEdit, QStatusBar,
-    QToolBar, QSizePolicy, QStyledItemDelegate, QStyleOptionViewItem
+    QDialog, QPlainTextEdit, QStyledItemDelegate, QStyleOptionViewItem, QStyle,
+    QHeaderView, QTableWidget, QTableWidgetItem,
 )
-from PySide6.QtCore import Qt, Signal, QMimeData, QSize, QTimer
-from PySide6.QtGui import QFont, QAction, QPen, QPainter, QCursor
+from PySide6.QtCore import Qt, Signal, QSize, QTimer, QSignalBlocker
+from PySide6.QtGui import QColor, QFontDatabase, QPainter, QCursor, QBrush
+
+from plotlib import DataSet, GroupBuilder
+from plotlib_gui.i18n import DEFAULT_LANGUAGE, LANGUAGES, set_language, ui_text
+from plotlib_gui.panels.feedback import ErrorDialog, StatusStrip
+from plotlib_gui.theme.qt_theme import (
+    apply_theme, configure_fonts, make_dialog_footer, make_label, make_panel, plain_tooltip,
+    qt_application_args,
+)
+
+
+def _button(key: str, *, primary: bool = False, compact: bool = True) -> QPushButton:
+    button = QPushButton(ui_text(key))
+    button.setProperty("variant", "primary" if primary else "neutral")
+    if compact:
+        button.setProperty("density", "compact")
+    return button
+
+
+def _panel() -> tuple[QFrame, QVBoxLayout]:
+    panel = QFrame()
+    panel.setProperty("role", "section")
+    layout = QVBoxLayout(panel)
+    layout.setContentsMargins(16, 16, 16, 16)
+    layout.setSpacing(8)
+    return panel, layout
+
+
+def _dialog_layout(dialog: QDialog) -> QVBoxLayout:
+    dialog.setProperty("role", "formDialog")
+    apply_theme(dialog)
+    layout = QVBoxLayout(dialog)
+    layout.setContentsMargins(24, 24, 24, 24)
+    layout.setSpacing(16)
+    return layout
 
 
 # ============================================================================
@@ -57,7 +90,7 @@ class ReorderLogic:
         if ext in ('xlsx', 'xls'):
             df = pd.read_excel(file_path, header=None)
         else:
-            for enc in ('utf-8', 'gbk', 'gb2312'):
+            for enc in ('utf-8-sig', 'gbk', 'gb2312'):
                 try:
                     df = pd.read_csv(file_path, low_memory=False, header=None, encoding=enc)
                     break
@@ -118,23 +151,21 @@ class ReorderLogic:
 
         col_start = self.columns_per_group * original_idx
         lines = [
-            f"=== 数据组 {original_idx} 详细信息 ===\n",
-            f"当前位置: {current_pos}",
-            f"原始位置: {original_idx}",
-            f"列范围: {col_start} - {col_start + self.columns_per_group - 1}\n",
+            ui_text("reorder.detail_position", position=current_pos + 1, original=original_idx + 1),
+            ui_text("reorder.detail_range", start=col_start + 1, end=col_start + self.columns_per_group),
+            "",
         ]
 
         for offset in range(self.columns_per_group):
             col_idx = col_start + offset
             if col_idx < len(self.names):
-                lines.append(f"列 {col_idx}:")
-                lines.append(f"  名称: {self.names[col_idx]}")
+                lines.append(ui_text("reorder.detail_column", index=col_idx + 1, name=self.names[col_idx]))
                 if self.units:
-                    lines.append(f"  单位: {self.units[col_idx]}")
+                    lines.append(ui_text("reorder.detail_unit", unit=self.units[col_idx]))
                 col_data = self.data.iloc[:5, col_idx]
-                lines.append(f"  样本数据 (前5行):")
-                for j, val in enumerate(col_data):
-                    lines.append(f"    [{j}] {val}")
+                values = "  ·  ".join("—" if pd.isna(value) else str(value) for value in col_data)
+                if values:
+                    lines.append(ui_text("reorder.detail_values", values=values))
                 lines.append("")
 
         return "\n".join(lines)
@@ -148,7 +179,7 @@ class ReorderLogic:
         if ext in ('xlsx', 'xls'):
             df_original = pd.read_excel(self.file_path, header=None)
         else:
-            for enc in ('utf-8', 'gbk', 'gb2312'):
+            for enc in ('utf-8-sig', 'gbk', 'gb2312'):
                 try:
                     df_original = pd.read_csv(self.file_path, low_memory=False, header=None, encoding=enc)
                     break
@@ -221,41 +252,43 @@ class ReorderLogic:
             df_reordered.to_csv(save_path, index=False, header=False, encoding='utf-8-sig')
 
     @staticmethod
-    def generate_groups_code(user_groups: list[list[int]]) -> str:
-        """根据用户分组生成 groups 字典代码。
+    def group_builder(samples: Mapping[int, str]) -> GroupBuilder:
+        """仅用样品编号和名称构造供排序与编组使用的零行数据集。"""
+        dataset = DataSet()
+        count = len(samples)
+        dataset.data = np.empty((0, count))
+        dataset.names = list(samples.values())
+        dataset.units = [''] * count
+        dataset.sample_idx = list(samples)
+        dataset.father_idx = list(range(count))
+        dataset.initial_idx = list(range(count))
+        dataset.update_attributes()
+        return GroupBuilder(dataset)
 
-        线型用标准写法（见 src/plotlib/style.py）：前 4 组依次为
-        'solid' / 'dash' / 'dashdot' / 'dot'，之后是自定义虚线 (实线段, 空白段)。
-        """
-        basic_styles = ["solid", "dash", "dashdot", "dot"]
-        ordinals = lambda i: f"{i+1}{'th' if 10 <= (i+1) % 100 <= 20 else {1:'st',2:'nd',3:'rd'}.get((i+1)%10,'th')}"
+    @classmethod
+    def group_config(cls, user_groups: Sequence[Sequence[int]], *, linestyles: bool = True) -> dict[str, dict]:
+        """按库的默认组名与线型组装已经划定的有序成员。"""
+        # 每个草稿组一条占位样品，让库生成组名和线型。手动追加可让一个样品属于多组。
+        placeholders = {index: str(index) for index in range(len(user_groups))}
+        config = cls.group_builder(placeholders).split(list(placeholders), size=1, linestyles=linestyles)
+        for options, members in zip(config.values(), user_groups, strict=True):
+            options['num'] = list(members)
+        return config
 
-        lines = ["groups = {"]
-        for i, group_indices in enumerate(user_groups):
-            name = ordinals(i)
-            if i < 4:
-                ls = repr(basic_styles[i])
-            else:
-                p = i - 4
-                on = 3 + (p % 3) * 2
-                off = 5 + (p % 4) * 2
-                ls = f'({on}, {off})'
-            line = f"    '{name}': {{'num': {group_indices}, 'linestyle': {ls}}}"
-            if i < len(user_groups) - 1:
-                line += ","
-            lines.append(line)
-        lines.append("}")
-        return "\n".join(lines)
+    @classmethod
+    def generate_groups_code(cls, user_groups: list[list[int]]) -> str:
+        """生成采用默认组名和线型的脚本配置。"""
+        return GroupBuilder.to_code(cls.group_config(user_groups))
 
 
 # ============================================================================
 # View 层 — 带边框和序号的可拖拽列表
 # ============================================================================
 
-class BorderDelegate(QStyledItemDelegate):
-    """为每个列表项绘制边框和序号。"""
+class PositionDelegate(QStyledItemDelegate):
+    """在勾选框左侧显示可编辑的位置序号。"""
 
-    NUMBER_WIDTH = 64
+    NUMBER_WIDTH = 48
 
     def paint(self, painter: QPainter, option: QStyleOptionViewItem, index):
         # 先画默认内容（勾选框 + 文本）
@@ -265,18 +298,17 @@ class BorderDelegate(QStyledItemDelegate):
         content.rect = option.rect.adjusted(self.NUMBER_WIDTH, 0, 0, 0)
         super().paint(painter, content, index)
         painter.save()
-        painter.setPen(option.palette.text().color())
-        number_rect = option.rect.adjusted(4, 0, 0, 0)
-        number_rect.setWidth(self.NUMBER_WIDTH - 8)
-        painter.drawText(number_rect, Qt.AlignmentFlag.AlignCenter, f"{index.row() + 1}.")
-        painter.restore()
-
-        # 画边框
-        painter.save()
-        pen = QPen(Qt.GlobalColor.gray, 2)
-        painter.setPen(pen)
-        rect = option.rect.adjusted(1, 1, -1, -1)
-        painter.drawRect(rect)
+        number_rect = option.rect.adjusted(0, 0, 0, 0)
+        number_rect.setWidth(self.NUMBER_WIDTH)
+        if option.state & QStyle.StateFlag.State_Selected:
+            painter.fillRect(number_rect, option.palette.highlight())
+            painter.setPen(option.palette.highlightedText().color())
+        else:
+            painter.setPen(QColor("#64748b"))
+        painter.drawText(number_rect, Qt.AlignmentFlag.AlignCenter, str(index.row() + 1))
+        if not (option.state & QStyle.StateFlag.State_Selected):
+            painter.setPen(QColor("#e5e7eb"))
+            painter.drawLine(number_rect.bottomLeft(), number_rect.bottomRight())
         painter.restore()
 
     def createEditor(self, parent, option, index):
@@ -292,7 +324,7 @@ class BorderDelegate(QStyledItemDelegate):
 
     def setModelData(self, editor, model, index):
         editor.interpretText()
-        # 这个委托由 CheckableListWidget 创建（BorderDelegate(self)），parent() 就是那个列表；Qt 的类型标注只写 QObject
+        # 委托由列表创建，Qt 的类型标注只写到 QObject。
         cast(CheckableListWidget, self.parent()).move_item(index.row(), editor.value() - 1)
 
     def updateEditorGeometry(self, editor, option, index):
@@ -302,12 +334,12 @@ class BorderDelegate(QStyledItemDelegate):
 
     def sizeHint(self, option: QStyleOptionViewItem, index) -> QSize:
         size = super().sizeHint(option, index)
-        return QSize(size.width() + self.NUMBER_WIDTH, max(size.height(), 36))
+        return QSize(size.width() + self.NUMBER_WIDTH, max(size.height(), 32))
 
 
 class CheckableListWidget(QListWidget):
     """
-    支持拖拽排序 + 勾选 + 序号 + 边框的列表。
+    支持拖拽排序、勾选和编辑位置的列表。
 
     每个 item 存储:
       - Qt.UserRole: original_idx (int)
@@ -329,9 +361,8 @@ class CheckableListWidget(QListWidget):
         self._scroll_timer.timeout.connect(self._drag_tick)
         self.setDefaultDropAction(Qt.DropAction.MoveAction)
         self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.setFont(QFont("Arial", 11, QFont.Weight.Bold))
-        self.setSpacing(2)
-        self.setItemDelegate(BorderDelegate(self))
+        self.setProperty("role", "reorderChecklist")
+        self.setItemDelegate(PositionDelegate(self))
         self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.setAutoScroll(True)
         self.setAutoScrollMargin(40)
@@ -344,14 +375,14 @@ class CheckableListWidget(QListWidget):
             pos = event.position().toPoint()
             item = self.itemAt(pos)
             # 只从名称区域拖动，序号和勾选框保留各自的操作。
-            if item and pos.x() > self.visualItemRect(item).left() + BorderDelegate.NUMBER_WIDTH + 24:
+            if item and pos.x() > self.visualItemRect(item).left() + PositionDelegate.NUMBER_WIDTH + 24:
                 self._pressed_item = item
                 self._press_pos = pos
 
     def mouseDoubleClickEvent(self, event):
         pos = event.position().toPoint()
         index = self.indexAt(pos)
-        if index.isValid() and pos.x() < self.visualRect(index).left() + BorderDelegate.NUMBER_WIDTH:
+        if index.isValid() and pos.x() < self.visualRect(index).left() + PositionDelegate.NUMBER_WIDTH:
             self._finish_drag()
             self.edit(index)
             event.accept()
@@ -422,6 +453,7 @@ class CheckableListWidget(QListWidget):
     def add_item(self, text: str, original_idx: int, checked: bool = True):
         display_text = text
         item = QListWidgetItem(display_text)
+        item.setToolTip(plain_tooltip(text))
         item.setData(Qt.ItemDataRole.UserRole, original_idx)
         item.setData(Qt.ItemDataRole.UserRole + 1, text)  # 保存原始名称
         item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEditable)
@@ -438,7 +470,7 @@ class CheckableListWidget(QListWidget):
         return result
 
     def get_checked_positions(self) -> list[int]:
-        """返回勾选项的当前行号列表。用于 Groups 导出（重排后的位置索引）。"""
+        """返回勾选项的当前列表行号，均从零开始。"""
         result = []
         for i in range(self.count()):
             item = self.item(i)
@@ -449,6 +481,26 @@ class CheckableListWidget(QListWidget):
     def get_all_indices(self) -> list[int]:
         """返回所有项的 original_idx 列表。"""
         return [self.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.count()) if self.item(i)]
+
+    def sample_names(self) -> dict[int, str]:
+        """按当前显示顺序返回编号与样品名。"""
+        return {item.data(Qt.ItemDataRole.UserRole): item.data(Qt.ItemDataRole.UserRole + 1)
+                for row in range(self.count()) if (item := self.item(row)) is not None}
+
+    def set_order(self, order: Sequence[int]):
+        """按样品编号重排列，保留各样品的勾选和当前选中项。"""
+        names = self.sample_names()
+        checked = set(self.get_checked_indices())
+        current = self.currentItem()
+        current_id = current.data(Qt.ItemDataRole.UserRole) if current is not None else None
+        self._finish_drag()
+        with QSignalBlocker(self):
+            self.clear()
+            for row, sample in enumerate(order):
+                self.add_item(names[sample], sample, checked=sample in checked)
+                if sample == current_id:
+                    self.setCurrentRow(row)
+        self._on_row_changed(self.currentRow())
 
     def set_all_checked(self, checked: bool):
         state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
@@ -483,47 +535,71 @@ class GroupStructureDialog(QDialog):
 
     def __init__(self, logic: ReorderLogic, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("编辑组内列结构")
-        self.resize(550, 650)
+        title = ui_text("reorder.structure_title")
+        self.setWindowTitle(title)
+        self.resize(860, 560)
+        self.setMinimumSize(690, 460)
         self.logic = logic
 
-        layout = QVBoxLayout(self)
+        layout = _dialog_layout(self)
+        layout.addWidget(make_label(title, "heading"))
 
-        # 顶部：列数设置 + 刷新
         top_layout = QHBoxLayout()
-        top_layout.addWidget(QLabel("每组列数:"))
+        top_layout.setSpacing(8)
+        cols_label = make_label(ui_text("reorder.columns"), "label")
+        top_layout.addWidget(cols_label)
         self.cols_spin = QSpinBox()
+        cols_label.setBuddy(self.cols_spin)
         self.cols_spin.setRange(1, 100)
         self.cols_spin.setValue(logic.columns_per_group)
         top_layout.addWidget(self.cols_spin)
-        self.refresh_btn = QPushButton("刷新列表")
+        self.refresh_btn = _button("reorder.refresh")
         top_layout.addWidget(self.refresh_btn)
         top_layout.addStretch()
         layout.addLayout(top_layout)
 
-        # 说明
-        self.info_label = QLabel()
+        self.info_label = make_label("", "status")
         self.info_label.setWordWrap(True)
         layout.addWidget(self.info_label)
 
-        # 表头编辑区
-        self.header_group = QGroupBox("修改表头（应用到所有组）")
-        self.header_layout = QVBoxLayout(self.header_group)
-        layout.addWidget(self.header_group)
-
-        # 列结构列表（勾选保留/删除，可拖拽排序）
+        split = QSplitter(Qt.Orientation.Horizontal)
+        split.setHandleWidth(24)
+        split.setChildrenCollapsible(False)
+        columns_panel, columns_layout = _panel()
+        columns_layout.addWidget(make_label(ui_text("reorder.structure_columns"), "formHeading"))
         self.struct_list = CheckableListWidget()
-        layout.addWidget(self.struct_list, stretch=1)
+        self.struct_list.setAccessibleName(ui_text("reorder.structure_columns"))
+        self.struct_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        columns_layout.addWidget(self.struct_list, 1)
+        split.addWidget(columns_panel)
 
-        # 底部按钮
-        btn_layout = QHBoxLayout()
-        self.save_btn = QPushButton("保存")
-        self.reset_btn = QPushButton("重置")
-        self.cancel_btn = QPushButton("取消")
-        btn_layout.addWidget(self.save_btn)
-        btn_layout.addWidget(self.reset_btn)
-        btn_layout.addWidget(self.cancel_btn)
-        layout.addLayout(btn_layout)
+        headers_panel, headers_layout = _panel()
+        headers_layout.addWidget(make_label(ui_text("reorder.headers"), "formHeading"))
+        scroll = QScrollArea()
+        scroll.setObjectName("reorderHeaders")
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidgetResizable(True)
+        content = QWidget()
+        content.setProperty("role", "catalogPage")
+        self.header_layout = QVBoxLayout(content)
+        self.header_layout.setContentsMargins(0, 0, 8, 0)
+        self.header_layout.setSpacing(8)
+        self.header_layout.addStretch()
+        scroll.setWidget(content)
+        headers_layout.addWidget(scroll, 1)
+        split.addWidget(headers_panel)
+        split.setSizes([280, 480])
+        layout.addWidget(split, 1)
+
+        footer, buttons = make_dialog_footer()
+        self.save_btn = _button("reorder.apply", primary=True, compact=False)
+        self.reset_btn = _button("reorder.restore_columns", compact=False)
+        self.cancel_btn = _button("common.cancel", compact=False)
+        buttons.addWidget(self.reset_btn)
+        buttons.addStretch()
+        buttons.addWidget(self.cancel_btn)
+        buttons.addWidget(self.save_btn)
+        layout.addWidget(footer)
 
         # 存储表头输入控件
         self._header_widgets: list[dict] = []
@@ -543,7 +619,7 @@ class GroupStructureDialog(QDialog):
     def _update_structure_list(self):
         """根据当前列数更新结构列表。"""
         cols = self.cols_spin.value()
-        self.info_label.setText(f"定义每组的 {cols} 列结构：\n勾选保留，取消勾选删除，可拖动调整顺序")
+        self.info_label.setText(ui_text("reorder.structure_hint", count=cols))
 
         # 保存当前勾选状态
         current_state = {}
@@ -571,12 +647,15 @@ class GroupStructureDialog(QDialog):
                 if old_col:
                     structure.append(old_col.copy())
                 else:
-                    structure.append({'index': i, 'name': f'列{i}', 'enabled': True})
+                    structure.append({'index': i, 'name': ui_text("reorder.column_default", index=i), 'enabled': True})
 
         for col_info in structure:
-            text = f"列 {col_info['index']}: {col_info['name']}"
-            checked = current_state.get(col_info['index'], col_info['enabled'])
-            self.struct_list.add_item(text, col_info['index'], checked=checked)
+            index = col_info['index']
+            label = ui_text("reorder.column", index=index)
+            name = col_info['name']
+            text = label if name == ui_text("reorder.column_default", index=index) else f"{label}: {name}"
+            checked = current_state.get(index, col_info['enabled'])
+            self.struct_list.add_item(text, index, checked=checked)
 
     def _update_header_inputs(self):
         """根据勾选保留的列更新表头输入框。"""
@@ -598,24 +677,27 @@ class GroupStructureDialog(QDialog):
             original_col_idx = item.data(Qt.ItemDataRole.UserRole)
             row_widget = QWidget()
             row_layout = QHBoxLayout(row_widget)
-            row_layout.setContentsMargins(0, 2, 0, 2)
+            row_layout.setContentsMargins(0, 0, 0, 0)
+            row_layout.setSpacing(8)
 
-            label = QLabel(f"列{original_col_idx}:")
-            label.setFixedWidth(60)
+            label = make_label(ui_text("reorder.column", index=original_col_idx), "label")
+            label.setMinimumWidth(64)
             row_layout.addWidget(label)
 
             current_value = (self.logic.names[original_col_idx]
                              if original_col_idx < len(self.logic.names)
                              else f"列{original_col_idx}")
             entry = QLineEdit(str(current_value))
+            entry.setCursorPosition(0)
+            label.setBuddy(entry)
             row_layout.addWidget(entry)
 
             saved_skip = self.logic.header_skip_states.get(original_col_idx, False)
-            skip_cb = QCheckBox("不修改")
+            skip_cb = QCheckBox(ui_text("reorder.keep_header"))
             skip_cb.setChecked(saved_skip)
             row_layout.addWidget(skip_cb)
 
-            self.header_layout.addWidget(row_widget)
+            self.header_layout.insertWidget(self.header_layout.count() - 1, row_widget)
             self._header_frames.append(row_widget)
             self._header_widgets.append({
                 'entry': entry,
@@ -642,7 +724,7 @@ class GroupStructureDialog(QDialog):
             idx = item.data(Qt.ItemDataRole.UserRole)
             raw_name = item.data(Qt.ItemDataRole.UserRole + 1)
             # 从显示文本中提取 name 部分
-            name_part = raw_name.split(': ', 1)[1] if ': ' in raw_name else f'列{idx}'
+            name_part = raw_name.split(': ', 1)[1] if ': ' in raw_name else ui_text("reorder.column_default", index=idx)
             new_structure.append({
                 'index': idx,
                 'name': name_part,
@@ -678,9 +760,8 @@ class GroupStructureDialog(QDialog):
         self.logic.original_columns_per_group = total_cols
         self.logic.columns_per_group = total_cols
 
-        QMessageBox.information(self, "成功",
-            f"已保存组结构和表头！\n总列数 {total_cols}，保留 {enabled_count} 列，"
-            f"删除 {total_cols - enabled_count} 列")
+        QMessageBox.information(self, ui_text("reorder.structure_updated"),
+                                ui_text("reorder.structure_saved", kept=enabled_count, removed=total_cols - enabled_count))
         self.accept()
 
 
@@ -689,113 +770,240 @@ class GroupStructureDialog(QDialog):
 # ============================================================================
 
 class GroupSelectionDialog(QDialog):
-    """分组选择对话框，允许连续添加多个分组。"""
+    """为本次准备导出的样品生成分组草稿和脚本代码。"""
 
-    def __init__(self, list_widget: CheckableListWidget, parent=None):
+    def __init__(self, sample_names: Sequence[str], parent=None):
         super().__init__(parent)
-        self.setWindowTitle("分组选择")
-        self.resize(700, 500)
-        self.list_widget = list_widget
+        title = ui_text("reorder.group_title")
+        self.setWindowTitle(title)
+        self.resize(1040, 620)
+        self.setMinimumSize(820, 500)
+        self._sample_names = list(sample_names)
+        self._builder = ReorderLogic.group_builder(dict(enumerate(self._sample_names)))
         self.user_groups: list[list[int]] = []
 
-        layout = QVBoxLayout(self)
+        layout = _dialog_layout(self)
+        layout.addWidget(make_label(title, "heading"))
+        hint = make_label(ui_text("reorder.group_hint"), "status")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
 
-        layout.addWidget(QLabel('勾选一组数据 → "添加为新组"，重复操作，最后 "完成并导出"'))
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setHandleWidth(24)
+        splitter.setChildrenCollapsible(False)
+        samples_box, samples_layout = _panel()
+        samples_layout.addWidget(make_label(ui_text("reorder.samples"), "formHeading"))
+        self.list_widget = QListWidget()
+        self.list_widget.setProperty("role", "reorderChecklist")
+        self.list_widget.setAccessibleName(ui_text("reorder.samples"))
+        for sample, name in enumerate(self._sample_names):
+            label = f"{sample} · {name}"
+            item = QListWidgetItem(label, self.list_widget)
+            item.setCheckState(Qt.CheckState.Checked)
+            item.setToolTip(plain_tooltip(label))
+        samples_layout.addWidget(self.list_widget)
+        selection_actions = QHBoxLayout()
+        selection_actions.setSpacing(8)
+        for key, checked in (("reorder.select_all", True), ("reorder.clear", False)):
+            button = _button(key)
+            button.clicked.connect(lambda _pressed=False, value=checked: self._set_checked(value))
+            selection_actions.addWidget(button)
+        selection_actions.addStretch()
+        samples_layout.addLayout(selection_actions)
+        splitter.addWidget(samples_box)
 
-        self.groups_label = QLabel("已创建 0 个组")
-        self.groups_label.setStyleSheet("font-weight: bold; color: blue;")
-        layout.addWidget(self.groups_label)
+        preview_box, preview_layout = _panel()
+        preview_header = QHBoxLayout()
+        preview_header.setSpacing(8)
+        preview_header.addWidget(make_label(ui_text("reorder.group_preview"), "formHeading"))
+        preview_header.addStretch()
+        self.linestyles_check = QCheckBox(ui_text("reorder.auto_linestyles"))
+        self.linestyles_check.setChecked(True)
+        preview_header.addWidget(self.linestyles_check)
+        preview_layout.addLayout(preview_header)
+        self.preview = QTableWidget(0, 4)
+        self.preview.setProperty("role", "reorderTable")
+        self.preview.setAccessibleName(ui_text("reorder.group_preview"))
+        self.preview.setHorizontalHeaderLabels([ui_text(key) for key in (
+            "reorder.group_name", "reorder.samples_count", "reorder.members", "reorder.linestyle",
+        )])
+        for column in range(self.preview.columnCount()):
+            header_item = self.preview.horizontalHeaderItem(column)
+            if header_item is not None:
+                header_item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self.preview.verticalHeader().hide()
+        self.preview.verticalHeader().setDefaultSectionSize(32)
+        self.preview.setWordWrap(False)
+        header = self.preview.horizontalHeader()
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.preview.setColumnWidth(0, 110)
+        self.preview.setColumnWidth(1, 62)
+        self.preview.setColumnWidth(3, 86)
+        preview_layout.addWidget(self.preview)
+        self.groups_label = make_label("", "status")
+        self.groups_label.setWordWrap(True)
+        preview_layout.addWidget(self.groups_label)
+        splitter.addWidget(preview_box)
+        splitter.setSizes([310, 660])
+        layout.addWidget(splitter, stretch=1)
 
-        # 实时预览
-        group_box = QGroupBox("实时预览 Groups 字典")
-        gbl = QVBoxLayout(group_box)
-        self.preview_text = QPlainTextEdit()
-        self.preview_text.setReadOnly(True)
-        self.preview_text.setFont(QFont("Consolas", 10))
-        gbl.addWidget(self.preview_text)
-        layout.addWidget(group_box, stretch=1)
+        group_actions = QHBoxLayout()
+        group_actions.setSpacing(8)
+        self.group_mode = QComboBox()
+        self.group_mode.setAccessibleName(ui_text("reorder.group_method"))
+        self.group_mode.addItem(ui_text("reorder.fixed_size"), 'size')
+        self.group_mode.addItem(ui_text("reorder.fixed_count"), 'groups')
+        group_actions.addWidget(self.group_mode)
+        self.group_count = QSpinBox()
+        group_actions.addWidget(self.group_count)
+        self.split_btn = _button("reorder.split")
+        group_actions.addWidget(self.split_btn)
+        self.add_btn = _button("reorder.add_group")
+        group_actions.addWidget(self.add_btn)
+        group_actions.addStretch()
+        layout.insertLayout(2, group_actions)
 
-        # 连续划分
-        consec_layout = QHBoxLayout()
-        consec_layout.addWidget(QLabel("每组数量:"))
-        self.consec_spin = QSpinBox()
-        self.consec_spin.setRange(1, 9999)
-        self.consec_spin.setValue(1)
-        consec_layout.addWidget(self.consec_spin)
-        self.consec_btn = QPushButton("连续划分")
-        consec_layout.addWidget(self.consec_btn)
-        consec_layout.addStretch()
-        layout.addLayout(consec_layout)
+        footer, buttons = make_dialog_footer()
+        buttons.addStretch()
+        self.finish_btn = _button("reorder.finish", primary=True, compact=False)
+        self.cancel_btn = _button("common.cancel", compact=False)
+        buttons.addWidget(self.cancel_btn)
+        buttons.addWidget(self.finish_btn)
+        layout.addWidget(footer)
 
-        # 按钮
-        btn_layout = QHBoxLayout()
-        self.add_btn = QPushButton("添加为新组")
-        self.finish_btn = QPushButton("完成并导出")
-        self.cancel_btn = QPushButton("取消")
-        btn_layout.addWidget(self.add_btn)
-        btn_layout.addWidget(self.finish_btn)
-        btn_layout.addWidget(self.cancel_btn)
-        layout.addLayout(btn_layout)
-
-        # 信号
         self.add_btn.clicked.connect(self._on_add_group)
-        self.consec_btn.clicked.connect(self._on_consecutive_group)
+        self.split_btn.clicked.connect(self._on_split)
         self.finish_btn.clicked.connect(self._on_finish)
         self.cancel_btn.clicked.connect(self.reject)
-
+        self.group_mode.currentIndexChanged.connect(self._update_controls)
+        self.list_widget.itemChanged.connect(self._update_controls)
+        self.preview.itemChanged.connect(self._update_controls)
+        self.linestyles_check.toggled.connect(self._update_preview)
         self._update_preview()
 
-    def _on_consecutive_group(self):
-        n = self.consec_spin.value()
-        selected = self.list_widget.get_checked_positions()
-        if not selected:
-            QMessageBox.warning(self, "警告", "请至少勾选一项数据")
-            return
-        groups = [selected[i:i + n] for i in range(0, len(selected), n)]
+    def _selected_samples(self) -> list[int]:
+        return [row for row in range(self.list_widget.count())
+                if self.list_widget.item(row).checkState() == Qt.CheckState.Checked]
+
+    def _set_checked(self, checked: bool):
+        state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
+        with QSignalBlocker(self.list_widget):
+            for row in range(self.list_widget.count()):
+                self.list_widget.item(row).setCheckState(state)
+        self._update_controls()
+
+    def _append_groups(self, groups: list[list[int]]):
         self.user_groups.extend(groups)
-        self.list_widget.set_all_checked(False)
-        self.groups_label.setText(f"已创建 {len(self.user_groups)} 个组")
+        self._set_checked(False)
         self._update_preview()
+
+    def _on_split(self):
+        selected = self._selected_samples()
+        count = self.group_count.value()
+        if self.group_mode.currentData() == 'groups':
+            config = self._builder.split(selected, groups=count, linestyles=False)
+        else:
+            config = self._builder.split(selected, size=count, linestyles=False)
+        if config:
+            self._append_groups([options['num'] for options in config.values()])
 
     def _on_add_group(self):
-        selected = self.list_widget.get_checked_positions()
+        selected = self._selected_samples()
         if not selected:
-            QMessageBox.warning(self, "警告", "请至少勾选一项数据")
             return
         if selected in self.user_groups:
-            QMessageBox.warning(self, "警告", "该组合已存在")
+            QMessageBox.warning(self, ui_text("reorder.group_title"), ui_text("reorder.members_exist"))
             return
-        self.user_groups.append(selected)
-        self.list_widget.set_all_checked(False)
-        self.groups_label.setText(f"已创建 {len(self.user_groups)} 个组")
-        self._update_preview()
+        self._append_groups([selected])
 
     def _on_finish(self):
-        selected = self.list_widget.get_checked_positions()
+        if not self.finish_btn.isEnabled():
+            return
+        selected = self._selected_samples()
         if selected:
             reply = QMessageBox.question(
-                self, "提示",
-                f"当前还有 {len(selected)} 个勾选项，是否添加为最后一组？",
+                self, ui_text("reorder.group_title"), ui_text("reorder.add_remaining", count=len(selected)),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No | QMessageBox.StandardButton.Cancel
             )
             if reply == QMessageBox.StandardButton.Cancel:
                 return
             if reply == QMessageBox.StandardButton.Yes:
-                self.user_groups.append(selected)
+                self._append_groups([selected])
 
         if not self.user_groups:
-            QMessageBox.warning(self, "警告", "至少需要创建一个组")
+            QMessageBox.warning(self, ui_text("reorder.group_title"), ui_text("reorder.no_groups"))
             return
-        self.accept()
+        if self.finish_btn.isEnabled():
+            self.accept()
 
     def _update_preview(self):
-        if not self.user_groups:
-            self.preview_text.setPlainText("# 尚未创建任何组\ngroups = {}")
+        linestyles = self.linestyles_check.isChecked()
+        config = ReorderLogic.group_config(self.user_groups, linestyles=linestyles)
+        with QSignalBlocker(self.preview):
+            self.preview.setRowCount(len(config))
+            for row, (name, options) in enumerate(config.items()):
+                if self.preview.item(row, 0) is None:
+                    self.preview.setItem(row, 0, QTableWidgetItem(name))
+                members = [f"{sample} · {self._sample_names[sample]}" for sample in options['num']]
+                for column, text in ((1, str(len(members))), (2, ", ".join(members)),
+                                     (3, str(options.get('linestyle', '—')))):
+                    item = QTableWidgetItem(text)
+                    flags = Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled
+                    if column == 3 and not linestyles:
+                        flags &= ~Qt.ItemFlag.ItemIsEnabled
+                    item.setFlags(flags)
+                    if column == 2:
+                        item.setToolTip(plain_tooltip("\n".join(members)))
+                    self.preview.setItem(row, column, item)
+        self._update_controls()
+
+    def _draft_names(self) -> list[str]:
+        return [item.text().strip() for row in range(self.preview.rowCount())
+                if (item := self.preview.item(row, 0)) is not None]
+
+    def _update_controls(self):
+        names = self._draft_names()
+        counts = Counter(names)
+        conflicts = [name for name, count in counts.items() if name and count > 1]
+        selected = len(self._selected_samples())
+        limit = selected if self.group_mode.currentData() == 'groups' else len(self._sample_names)
+        count_key = "reorder.fixed_count" if self.group_mode.currentData() == 'groups' else "reorder.fixed_size"
+        self.group_count.setAccessibleName(ui_text(count_key))
+        if selected:
+            self.group_count.setRange(1, limit)
+        self.group_count.setEnabled(bool(selected))
+        self.split_btn.setEnabled(bool(selected))
+        self.add_btn.setEnabled(bool(selected))
+        self.finish_btn.setEnabled(bool(names or selected) and '' not in counts and not conflicts)
+
+        with QSignalBlocker(self.preview):
+            for row, name in enumerate(names):
+                item = self.preview.item(row, 0)
+                if item is not None:
+                    problem = not name or counts[name] > 1
+                    item.setForeground(QBrush(QColor("#9f2d20")) if problem else QBrush())
+                    item.setToolTip(ui_text("reorder.invalid_name") if problem else "")
+        if conflicts:
+            message = ui_text("reorder.duplicate_names", names=", ".join(conflicts))
+        elif '' in counts:
+            message = ui_text("reorder.empty_name")
         else:
-            self.preview_text.setPlainText(ReorderLogic.generate_groups_code(self.user_groups))
+            message = ui_text("reorder.group_summary", selected=selected, groups=len(names))
+        level = "error" if conflicts or '' in counts else "info"
+        if self.groups_label.property("level") != level:
+            self.groups_label.setProperty("level", level)
+            style = self.groups_label.style()
+            style.unpolish(self.groups_label)
+            style.polish(self.groups_label)
+        self.groups_label.setText(message)
 
     def get_code(self) -> str:
-        return ReorderLogic.generate_groups_code(self.user_groups)
+        """按预览顺序导出已校验的组名、成员和线型。"""
+        names = self._draft_names()
+        if '' in names or len(set(names)) != len(names):
+            raise ValueError(ui_text("reorder.invalid_name"))
+        defaults = ReorderLogic.group_config(self.user_groups, linestyles=self.linestyles_check.isChecked())
+        return GroupBuilder.to_code(dict(zip(names, defaults.values(), strict=True)))
 
 
 # ============================================================================
@@ -807,28 +1015,37 @@ class CodeDialog(QDialog):
 
     def __init__(self, code: str, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("导出的 Groups 代码")
-        self.resize(600, 400)
+        title = ui_text("reorder.code_title")
+        self.setWindowTitle(title)
+        self.resize(660, 430)
+        self.setMinimumSize(470, 320)
 
-        layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("已生成 groups 字典代码，可直接复制到脚本中使用:"))
+        layout = _dialog_layout(self)
+        layout.addWidget(make_label(title, "heading"))
 
         self.text_edit = QPlainTextEdit(code)
-        self.text_edit.setFont(QFont("Consolas", 10))
-        self.text_edit.setReadOnly(False)  # 允许选中复制
+        self.text_edit.setProperty("role", "reorderText")
+        self.text_edit.setAccessibleName(title)
+        self.text_edit.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
+        self.text_edit.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         layout.addWidget(self.text_edit, stretch=1)
 
-        btn_layout = QHBoxLayout()
-        copy_btn = QPushButton("复制到剪贴板")
-        close_btn = QPushButton("关闭")
-        btn_layout.addWidget(copy_btn)
-        btn_layout.addWidget(close_btn)
-        layout.addLayout(btn_layout)
+        footer, buttons = make_dialog_footer()
+        copy_btn = _button("reorder.copy", primary=True, compact=False)
+        close_btn = _button("common.close", compact=False)
+        copy_status = make_label("", "status")
+        copy_status.setProperty("level", "success")
+        buttons.addWidget(copy_status)
+        buttons.addStretch()
+        buttons.addWidget(close_btn)
+        buttons.addWidget(copy_btn)
+        layout.addWidget(footer)
 
         copy_btn.clicked.connect(lambda: (
             QApplication.clipboard().setText(self.text_edit.toPlainText()),
-            QMessageBox.information(self, "成功", "已复制到剪贴板！")
+            copy_status.setText(ui_text("reorder.copied")),
         ))
+        self.text_edit.textChanged.connect(copy_status.clear)
         close_btn.clicked.connect(self.accept)
 
 
@@ -841,93 +1058,147 @@ class ReorderMainWindow(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Data Reorder")
-        self.resize(900, 650)
+        self.setWindowTitle(ui_text("reorder.title"))
+        self.resize(1120, 700)
+        self.setMinimumSize(850, 520)
 
         self.logic = ReorderLogic()
+        self._order_before_sort: list[int] | None = None
         self._setup_ui()
         self._connect_signals()
+        apply_theme(self)
 
     def _setup_ui(self):
-        # ---- 工具栏 ----
-        toolbar = QToolBar("工具栏")
-        toolbar.setMovable(False)
-        self.addToolBar(toolbar)
+        workspace = QWidget()
+        workspace.setObjectName("workspace")
+        self.setCentralWidget(workspace)
+        layout = QVBoxLayout(workspace)
+        layout.setContentsMargins(24, 16, 24, 16)
+        layout.setSpacing(16)
 
-        toolbar.addWidget(QLabel(" 每组列数: "))
+        toolbar = make_panel("reorderToolbar")
+        toolbar.setProperty("role", "section")
+        controls = QHBoxLayout(toolbar)
+        controls.setContentsMargins(8, 4, 8, 4)
+        controls.setSpacing(8)
+        self.load_btn = _button("reorder.load")
+        controls.addWidget(self.load_btn)
+        separator = QFrame()
+        separator.setFrameShape(QFrame.Shape.VLine)
+        separator.setObjectName("reorderDivider")
+        controls.addWidget(separator)
+        columns = make_label(ui_text("reorder.columns"), "label")
+        controls.addWidget(columns)
         self.cols_spin = QSpinBox()
+        columns.setBuddy(self.cols_spin)
         self.cols_spin.setRange(1, 100)
         self.cols_spin.setValue(4)
-        toolbar.addWidget(self.cols_spin)
+        controls.addWidget(self.cols_spin)
+        self.edit_struct_btn = _button("reorder.structure")
+        controls.addWidget(self.edit_struct_btn)
+        controls.addStretch()
+        self.export_groups_btn = _button("reorder.group_action")
+        self.save_btn = _button("reorder.save", primary=True)
+        controls.addWidget(self.export_groups_btn)
+        controls.addWidget(self.save_btn)
+        layout.addWidget(toolbar)
 
-        toolbar.addSeparator()
-        self.edit_struct_btn = QPushButton("编辑组结构")
-        toolbar.addWidget(self.edit_struct_btn)
-
-        toolbar.addSeparator()
-        self.load_btn = QPushButton("加载文件")
-        self.save_btn = QPushButton("保存选中数据")
-        self.reset_btn = QPushButton("重置顺序")
-        toolbar.addWidget(self.load_btn)
-        toolbar.addWidget(self.save_btn)
-        toolbar.addWidget(self.reset_btn)
-
-        toolbar.addSeparator()
-        self.select_all_btn = QPushButton("全选")
-        self.deselect_all_btn = QPushButton("取消全选")
-        self.invert_btn = QPushButton("反选")
-        toolbar.addWidget(self.select_all_btn)
-        toolbar.addWidget(self.deselect_all_btn)
-        toolbar.addWidget(self.invert_btn)
-
-        toolbar.addSeparator()
-        self.export_groups_btn = QPushButton("导出 Groups 代码")
-        toolbar.addWidget(self.export_groups_btn)
-
-        # ---- 中心区域：左右分割 ----
         splitter = QSplitter(Qt.Orientation.Horizontal)
-        self.setCentralWidget(splitter)
-
-        # 左侧：列表
-        left_group = QGroupBox("数据列名称 (拖动吸附排序 / 双击序号改位置)")
-        left_layout = QVBoxLayout(left_group)
+        splitter.setHandleWidth(24)
+        splitter.setChildrenCollapsible(False)
+        left_group, left_layout = _panel()
+        left_layout.addWidget(make_label(ui_text("reorder.samples"), "heading"))
+        hint = make_label(ui_text("reorder.reorder_hint"), "status")
+        hint.setWordWrap(True)
+        left_layout.addWidget(hint)
+        order_actions = QHBoxLayout()
+        order_actions.setSpacing(8)
+        self.sort_btn = _button("reorder.sort")
+        self.sort_btn.setEnabled(False)
+        self.reset_btn = _button("reorder.reset")
+        order_actions.addWidget(self.sort_btn)
+        order_actions.addWidget(self.reset_btn)
+        order_actions.addStretch()
+        left_layout.addLayout(order_actions)
         self.list_widget = CheckableListWidget()
-        left_layout.addWidget(self.list_widget)
+        self.list_widget.setAccessibleName(ui_text("reorder.samples"))
+        self.list_widget.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        left_layout.addWidget(self.list_widget, 1)
+        selection_actions = QHBoxLayout()
+        selection_actions.setSpacing(8)
+        self.select_all_btn = _button("reorder.select_all")
+        self.deselect_all_btn = _button("reorder.clear")
+        self.invert_btn = _button("reorder.invert")
+        for button in (self.select_all_btn, self.deselect_all_btn, self.invert_btn):
+            selection_actions.addWidget(button)
+        selection_actions.addStretch()
+        left_layout.addLayout(selection_actions)
         splitter.addWidget(left_group)
 
-        # 右侧：详情
-        right_group = QGroupBox("列详细信息")
-        right_layout = QVBoxLayout(right_group)
-        self.detail_text = QTextEdit()
+        right_group, right_layout = _panel()
+        detail_title = ui_text("reorder.sample_detail")
+        right_layout.addWidget(make_label(detail_title, "heading"))
+        self.detail_text = QPlainTextEdit()
+        self.detail_text.setProperty("role", "reorderText")
+        self.detail_text.setAccessibleName(detail_title)
         self.detail_text.setReadOnly(True)
-        self.detail_text.setFont(QFont("Consolas", 10))
-        right_layout.addWidget(self.detail_text)
+        self.detail_text.setPlaceholderText(ui_text("reorder.select_sample"))
+        right_layout.addWidget(self.detail_text, 1)
         splitter.addWidget(right_group)
+        splitter.setSizes([400, 672])
+        layout.addWidget(splitter, 1)
+        layout.setAlignment(toolbar, Qt.AlignmentFlag.AlignTop)
 
-        splitter.setSizes([400, 500])
-
-        # ---- 状态栏 ----
-        self.status_bar = QStatusBar()
+        self.status_bar = StatusStrip()
+        self.status_bar.error_details_requested.connect(self._show_error_details)
         self.setStatusBar(self.status_bar)
-        self.status_bar.showMessage("就绪")
+        self._update_actions()
 
     def _connect_signals(self):
         self.load_btn.clicked.connect(self._on_load)
         self.save_btn.clicked.connect(self._on_save)
         self.reset_btn.clicked.connect(self._on_reset)
+        self.sort_btn.clicked.connect(self._on_sort_by_name)
         self.edit_struct_btn.clicked.connect(self._on_edit_structure)
-        self.select_all_btn.clicked.connect(lambda: self.list_widget.set_all_checked(True))
-        self.deselect_all_btn.clicked.connect(lambda: self.list_widget.set_all_checked(False))
-        self.invert_btn.clicked.connect(self.list_widget.invert_checks)
+        self.select_all_btn.clicked.connect(lambda: self._set_selection(True))
+        self.deselect_all_btn.clicked.connect(lambda: self._set_selection(False))
+        self.invert_btn.clicked.connect(lambda: self._set_selection(None))
         self.export_groups_btn.clicked.connect(self._on_export_groups)
         self.list_widget.item_clicked.connect(self._on_item_clicked)
+        self.list_widget.itemChanged.connect(self._update_actions)
+
+    def _set_selection(self, checked: bool | None):
+        with QSignalBlocker(self.list_widget):
+            if checked is None:
+                self.list_widget.invert_checks()
+            else:
+                self.list_widget.set_all_checked(checked)
+        self._update_actions()
+
+    def _update_actions(self):
+        total = self.list_widget.count()
+        selected = len(self.list_widget.get_checked_indices())
+        self.edit_struct_btn.setEnabled(self.logic.data is not None)
+        self.reset_btn.setEnabled(total > 1)
+        self.select_all_btn.setEnabled(selected < total)
+        self.deselect_all_btn.setEnabled(selected > 0)
+        self.invert_btn.setEnabled(total > 0)
+        self.export_groups_btn.setEnabled(selected > 0)
+        self.save_btn.setEnabled(selected > 0)
+        summary = (ui_text("reorder.selection_summary", selected=selected, total=total)
+                   if self.logic.data is not None else ui_text("status.no_dataset"))
+        self.status_bar.set_summary(summary)
+
+    def _show_error_details(self, details: str):
+        dialog = ErrorDialog(self)
+        dialog.set_text(details)
+        dialog.open()
 
     # ---- Slots ----
 
     def _on_load(self):
         path, _ = QFileDialog.getOpenFileName(
-            self, "请选择数据文件",
-            "", "所有支持的文件 (*.csv *.xlsx *.xls);;CSV (*.csv);;Excel (*.xlsx *.xls);;所有文件 (*.*)"
+            self, ui_text("reorder.open_title"), "", ui_text("reorder.open_filter"),
         )
         if not path:
             return
@@ -939,34 +1210,59 @@ class ReorderMainWindow(QMainWindow):
             total_cols = len(self.logic.data.columns) if self.logic.data is not None else 0  # type: ignore
             remainder = total_cols % self.cols_spin.value()
             if remainder > 0:
-                QMessageBox.warning(self, "警告",
-                    f"总列数 {total_cols} 不能被每组列数 {self.cols_spin.value()} 整除，"
-                    f"尾部 {remainder} 列将被忽略。")
+                QMessageBox.warning(self, ui_text("reorder.title"), ui_text("reorder.trailing_columns",
+                                    total=total_cols, columns=self.cols_spin.value(), remainder=remainder))
 
             self._populate_list(group_names)
 
             file_name = Path(path).name
-            self.status_bar.showMessage(f"已加载: {file_name} ({num_groups} 组数据)")
+            self.status_bar.show_message(ui_text("reorder.loaded", name=file_name, count=num_groups), "success")
 
         except Exception as e:
-            QMessageBox.critical(self, "错误", f"加载文件失败:\n{e}")
-            self.status_bar.showMessage("加载失败")
+            self.status_bar.show_message(ui_text("reorder.load_failed"), "error", str(e))
 
     def _populate_list(self, group_names: list[str]):
         """填充列表（加载或结构编辑后刷新）。"""
-        self.list_widget.clear()
-        for i, name in enumerate(group_names):
-            self.list_widget.add_item(name, i)
+        with QSignalBlocker(self.list_widget):
+            self.list_widget.clear()
+            for i, name in enumerate(group_names):
+                self.list_widget.add_item(name, i)
+            if group_names:
+                self.list_widget.setCurrentRow(0)
+        if group_names:
+            self._on_item_clicked(0, 0)
+        else:
+            self.detail_text.clear()
+        self._order_before_sort = None
+        self.sort_btn.setText(ui_text("reorder.sort"))
+        self.sort_btn.setEnabled(len(group_names) > 1)
+        self._update_actions()
+
+    def _on_sort_by_name(self):
+        """按样品名排序，也可恢复点击排序前的顺序。"""
+        if self._order_before_sort is not None:
+            self.list_widget.set_order(self._order_before_sort)
+            self._order_before_sort = None
+            self.sort_btn.setText(ui_text("reorder.sort"))
+            self.status_bar.show_message(ui_text("reorder.order_restored"))
+            return
+
+        names = self.list_widget.sample_names()
+        previous = list(names)
+        order = ReorderLogic.group_builder(names).natural_order(previous)
+        self.list_widget.set_order(order)
+        self._order_before_sort = previous
+        self.sort_btn.setText(ui_text("reorder.undo_sort"))
+        self.status_bar.show_message(ui_text("reorder.sorted"))
 
     def _on_save(self):
         selected = self.list_widget.get_checked_indices()
         if not selected:
-            QMessageBox.warning(self, "警告", "请至少勾选一项数据")
+            self.status_bar.show_message(ui_text("reorder.select_for_output"), "error")
             return
 
         save_path, _ = QFileDialog.getSaveFileName(
-            self, "保存选中的数据", "",
-            "CSV 文件 (*.csv);;Excel 文件 (*.xlsx);;所有文件 (*.*)"
+            self, ui_text("reorder.save_title"), "", ui_text("reorder.save_filter"),
         )
         if not save_path:
             return
@@ -974,20 +1270,13 @@ class ReorderMainWindow(QMainWindow):
         try:
             self.logic.save_reordered(save_path, selected)
 
-            if self.logic.group_column_structure is not None:
-                cols_per = sum(1 for c in self.logic.group_column_structure if c['enabled'])
-                msg = f"已保存 {len(selected)} 组数据\n每组 {cols_per} 列\n到:\n{save_path}"
-            else:
-                msg = f"已保存 {len(selected)} 组数据到:\n{save_path}"
-
-            QMessageBox.information(self, "成功", msg)
-            self.status_bar.showMessage(f"已保存 {len(selected)} 组数据")
+            self.status_bar.show_message(ui_text("reorder.saved", count=len(selected), path=save_path), "success")
         except Exception as e:
-            QMessageBox.critical(self, "错误", f"保存失败:\n{e}")
+            self.status_bar.show_message(ui_text("reorder.save_failed"), "error", str(e))
 
     def _on_reset(self):
         if self.logic.data is None or self.logic.names is None:
-            QMessageBox.warning(self, "警告", "请先加载数据文件")
+            self.status_bar.show_message(ui_text("reorder.load_first"), "error")
             return
 
         cols = self.logic.columns_per_group
@@ -998,12 +1287,12 @@ class ReorderMainWindow(QMainWindow):
             name = str(self.logic.names[col_idx]) if col_idx < len(self.logic.names) else f"列组 {i}"
             group_names.append(name)
         self._populate_list(group_names)
-        self.status_bar.showMessage("已重置为原始顺序")
+        self.status_bar.show_message(ui_text("reorder.order_reset"))
 
     def _on_edit_structure(self):
         """打开编辑组结构对话框。"""
         if self.logic.data is None:
-            QMessageBox.warning(self, "警告", "请先加载数据文件")
+            self.status_bar.show_message(ui_text("reorder.load_first"), "error")
             return
 
         dlg = GroupStructureDialog(self.logic, self)
@@ -1020,18 +1309,23 @@ class ReorderMainWindow(QMainWindow):
                 self._populate_list(group_names)
 
             self.cols_spin.setValue(self.logic.columns_per_group)
-            self.status_bar.showMessage("组结构已更新")
+            self.status_bar.show_message(ui_text("reorder.structure_updated"), "success")
 
     def _on_item_clicked(self, original_idx: int, current_row: int):
         detail = self.logic.get_group_detail(original_idx, current_row)
-        self.detail_text.setText(detail)
+        self.detail_text.setPlainText(detail)
 
     def _on_export_groups(self):
         if self.logic.data is None:
-            QMessageBox.warning(self, "警告", "请先加载数据文件")
+            self.status_bar.show_message(ui_text("reorder.load_first"), "error")
             return
 
-        dlg = GroupSelectionDialog(self.list_widget, self)
+        selected = self.list_widget.get_checked_indices()
+        if not selected:
+            self.status_bar.show_message(ui_text("reorder.select_for_output"), "error")
+            return
+        names = self.list_widget.sample_names()
+        dlg = GroupSelectionDialog([names[sample] for sample in selected], self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             code = dlg.get_code()
             CodeDialog(code, self).exec()
@@ -1042,7 +1336,13 @@ class ReorderMainWindow(QMainWindow):
 # ============================================================================
 
 def main():
-    app = QApplication(sys.argv)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--language", choices=LANGUAGES, default=DEFAULT_LANGUAGE)
+    args, qt_args = parser.parse_known_args()
+    set_language(args.language)
+    app = QApplication(qt_application_args([sys.argv[0], *qt_args]))
+    app.setStyle("Fusion")
+    configure_fonts(app)
     window = ReorderMainWindow()
     window.show()
     sys.exit(app.exec())

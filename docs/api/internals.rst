@@ -2,7 +2,7 @@
 ====================
 
 本页介绍内核和桌面程序的分层。公开签名与调用约定见 :doc:`reference`。
-下方源码参考保留内部实现说明，公开对象的搜索索引来自 API 参考。
+下方源码参考介绍内部实现，公开对象的参数与示例集中在 API 参考。
 
 内核数据流
 ----------
@@ -14,6 +14,13 @@
 读取同一组规格，返回 ``DrawnFigure``。``layouts`` 提供版式默认值，``style`` 与
 ``backends/*_styles.py`` 将公共样式应用到原生对象，``formatters`` 提供回调工厂。
 ``html_export`` 把 Plotly Figure 放入固定尺寸的网页外壳。
+
+原始文件预处理
+--------------
+
+``plotlib_prep`` 读取单个原始文件、按所选通道将多文件整理为标准 CSV，并读写收集配置。
+该包依赖 pandas，能在无 Qt 的脚本中使用。产物按 :doc:`data` 的表格约定交给
+``plotlib.Dataloader``，桌面程序也用这条路径导入收集结果。
 
 桌面程序的数据流
 ----------------
@@ -31,7 +38,9 @@
    * - ``main_window``、``panels``
      - 组织布局、保持表单草稿并发出 Qt 信号。
    * - ``wiring``、``figure_windows``
-     - 连接界面动作，更新目录、反馈和桌面图窗。
+     - 把界面动作交给会话，更新目录、反馈和桌面图窗。
+   * - ``web_pages``
+     - 通过 ``plotlib://`` 向内嵌浏览器提供内存中的 Plotly 页面。页面在图窗关闭时释放，Plotly.js 由进程共用。
    * - ``session``、``requests``、``records``
      - 管理数据、绘图请求和批次。会话不依赖 Qt。
    * - ``forms``、``views``、``translate``、``view_types``
@@ -39,8 +48,12 @@
    * - ``i18n``、``theme``
      - 加载语言、Qt 样式、字体和图标资源。
 
+重排与批量编组按预览行序构造分组字典，通过 Qt 的 ``object`` 信号参数传给接线层，再交给会话。
+原始文件收集向导只收集参数，由接线层负责生成 CSV 和导入数据集。
+
 组件画廊与整窗预览在 ``gui_preview/``，实验脚本在 ``scripts/``，Qt 预处理工具在
-``tools/``。测试按 ``tests/kernel/``、``tests/gui/`` 和 ``tests/tools/`` 组织。
+``tools/``。内核、预处理、桌面和独立工具的测试放在 ``tests/kernel/``、``tests/prep/``、
+``tests/gui/`` 和 ``tests/tools/``。
 
 plan：绘图规则
 --------------
@@ -48,50 +61,52 @@ plan：绘图规则
 .. automodule:: plotlib.plan
    :members:
    :private-members:
-   :no-index:
+   :no-index-entry:
 
 ``plot_spec``：绘图约定
 -----------------------
 
 .. automodule:: plotlib.plot_spec
    :members:
-   :no-index:
+   :exclude-members: AxesFormatter, AxisStyle, BarStyle, ColorbarStyle, DrawnFigure, FrameStyle, Layer,
+                     LegendStyle, LineStyle, ScatterMap, ScatterStyle, TickStyle
+   :no-index-entry:
 
 layouts：版式预设
 -----------------
 
 .. automodule:: plotlib.layouts
    :members:
-   :no-index:
+   :no-index-entry:
 
 style：翻译层
 -------------
 
 .. automodule:: plotlib.style
    :members:
-   :no-index:
+   :no-index-entry:
 
 backends：后端
 --------------
 
 .. automodule:: plotlib.backends
    :members:
-   :no-index:
+   :no-index-entry:
 
 .. automodule:: plotlib.backends.matplotlib_backend
    :members:
    :private-members:
-   :no-index:
+   :no-index-entry:
 
 .. automodule:: plotlib.backends.matplotlib_styles
    :members:
-   :no-index:
+   :no-index-entry:
 
 .. automodule:: plotlib.backends.plotly_backend
    :members:
    :private-members:
-   :no-index:
+   :no-index-entry:
 
 .. automodule:: plotlib.backends.plotly_styles
    :members:
-   :no-index:
+   :no-index-entry:

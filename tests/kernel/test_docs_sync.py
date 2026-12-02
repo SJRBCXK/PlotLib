@@ -3,8 +3,8 @@
 通过内存文本和临时配置核对新增接口的归类、重复同步以及构建时读取的版本。
 
 - 版本号从 pyproject.toml 读，conf.py 用它设 release 和网页标题；
-- plotlib.__all__ 里没写进 reference.rst 的名字自动登记：放进同一模块的对象所在的分节（导出的对象优先），
-  没有同模块分节的放进末尾的「其他」节；已登记的不动。
+- plotlib 和 plotlib_prep 的 __all__ 中缺失的名字自动登记，优先放进同一模块的公开对象所在分节。
+  没有同模块分节时使用对应包的其他接口分节。
 """
 import runpy
 
@@ -14,7 +14,7 @@ REFERENCE_TEXT = sync_api.REFERENCE.read_text(encoding='utf-8')
 
 
 def test_reference_is_in_sync():
-    """当前的 reference.rst 已登记 plotlib.__all__ 的全部名字：同步不改任何东西（漏登记时这条先失败）。"""
+    """已登记两个包的全部公开入口时，重复同步返回原文本。"""
     text, added = sync_api.sync_reference(REFERENCE_TEXT)
     assert added == []
     assert text == REFERENCE_TEXT
@@ -30,6 +30,14 @@ def test_reference_check_reports_missing_duplicate_and_unresolvable_entries():
         '重复登记：plotlib.Dataloader',
         '无法导入：plotlib.MissingObject',
     ]
+
+
+def test_preprocessing_exports_are_checked_and_restored_in_their_section():
+    """漏登记预处理接口时，检查会报出完整路径，同步仍把接口放回预处理分节。"""
+    missing = REFERENCE_TEXT.replace('   CollectConfig\n', '')
+    assert sync_api.reference_problems(missing) == ['缺少公开接口：plotlib_prep.CollectConfig']
+    synced, added = sync_api.sync_reference(missing)
+    assert (synced, added) == (REFERENCE_TEXT, ['CollectConfig'])
 
 
 def test_new_name_placement():

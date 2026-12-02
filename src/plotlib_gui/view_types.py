@@ -3,7 +3,7 @@
 类型描述数据集、分组、结果目录与表单设置。信号仍传递普通 Python 数据，字段省略的语义由相应字典约定。
 """
 
-from typing import Literal, NotRequired, TypedDict
+from typing import Literal, NotRequired, Protocol, TypedDict
 
 type ColorValue = str | list[int] | tuple[int, int, int]
 type LineStyleValue = str | list[float] | tuple[float, ...]
@@ -52,6 +52,24 @@ class GroupItem(GroupOptions):
 
 
 type GroupConfigValues = dict[str, GroupOptions]
+
+
+class GroupPlanner(Protocol):
+    """按父数据集样品号生成一份有序的编组预览。"""
+
+    def __call__(
+        self, samples: list[int], /, *, groups: int | None = None, size: int | None = None,
+        linestyles: bool = True,
+    ) -> GroupConfigValues: ...
+
+
+class CollectValues(TypedDict):
+    """收集源文件、按顺序选列并输出 CSV 所需的设置。"""
+    folder: str
+    file_type: str
+    skip_lines: int
+    channels: list[tuple[str, int]]  # 通道标签和从 1 开始的源列号。
+    output: str
 
 
 class GroupChanges(TypedDict, total=False):

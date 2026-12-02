@@ -1474,7 +1474,7 @@ backends/matplotlib_backend.py      backends/plotly_backend.py
   - 复现了：K2、K3、K5、K6、K7、K8、K9（0 列的表）；
   - 读代码确认的：K1（只有用户自己设置的次刻度格式器返回空字符串时才会触发）、K4（GPT 补了能触发的复现）；
   - 与审阅描述不符的：只有表头的表格能正常读入；K10 的 `%` 不会触发插值，降为低优先级。
-- **回复**：后端 [`third_party_ii_claude_reply.md`](../../reviews/third_party_ii_claude_reply.md)，前端 [`third_party_ii_gpt_reply.md`](../../reviews/third_party_ii_gpt_reply.md)。审阅方在 [审阅 II 第六节](../../reviews/third_party_ii.md) 综合两份回复给出最终提议，用户同意。和后端回复不同的裁决有：
+- **回复**：后端 [`third_party_ii_claude_reply.md`](../../reviews/2026-12-01/third_party_ii_claude_reply.md)，前端 [`third_party_ii_gpt_reply.md`](../../reviews/2026-12-01/third_party_ii_gpt_reply.md)。审阅方在 [审阅 II 第六节](../../reviews/2026-12-01/third_party_ii.md) 综合两份回复给出最终提议，用户同意。和后端回复不同的裁决有：
   - K3 改为「全部校验通过后再一次写回原字典」，保留 3.1「成功时原地整理 `num`」的约定（GPT 指出后端回复漏看了这条决定）；
   - K7 分两种情况：组装列时补 NaN，逐行计算遇到行数不同就报错；
   - M1 只做两处小修；M2 的异常基类按需渐进。
@@ -1661,7 +1661,7 @@ backends/matplotlib_backend.py      backends/plotly_backend.py
 
 ##### 计划原文（原内核计划 5.3，2026-12-01 归档）
 
-来源：[审阅 II](../../reviews/third_party_ii.md) 第二节和第六节「审阅方最终提议」，以及 [后端回复](../../reviews/third_party_ii_claude_reply.md)、[前端回复](../../reviews/third_party_ii_gpt_reply.md)。
+来源：[审阅 II](../../reviews/2026-12-01/third_party_ii.md) 第二节和第六节「审阅方最终提议」，以及 [后端回复](../../reviews/2026-12-01/third_party_ii_claude_reply.md)、[前端回复](../../reviews/2026-12-01/third_party_ii_gpt_reply.md)。
 每条先写测试，确认它在当前代码上失败再修；一类行为一条测试。按下面的顺序做，前三条是「失败不改状态」：
 
 | # | 条目 | 改法 | 验收要点 |

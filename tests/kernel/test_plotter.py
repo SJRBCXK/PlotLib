@@ -19,6 +19,7 @@ DataPlotter 把画出的东西都存在 self.figures 里（{计划的 key: Drawn
 S1 = S0 × 2，S2 = S0 × 3。
 """
 import re
+from typing import Any
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -28,9 +29,10 @@ from matplotlib.colors import to_rgba
 from matplotlib.container import BarContainer
 from matplotlib.lines import Line2D
 from numpy.typing import NDArray
-from conftest import xy_curves
+from conftest import raises_key, xy_curves
 
 from plotlib.dataset import DataSet
+from plotlib.errors import PlotlibValueError
 from plotlib.group import Group
 from plotlib.plot_spec import AxesFormatter, AxisStyle, Layer, LegendStyle, LineStyle
 from plotlib.plotter import DataPlotter
@@ -249,7 +251,7 @@ def test_global_lines_and_standard_words(eis_dataset):
 
     with pytest.raises(ValueError):
         DataPlotter(eis_dataset, lines=LineStyle(linestyle='-'))
-    with pytest.raises(ValueError, match='颜色'):
+    with raises_key(PlotlibValueError, 'plotter.lines_color'):
         DataPlotter(eis_dataset, lines=LineStyle(color='red'))
 
 
@@ -268,7 +270,7 @@ def test_by_group_without_groups_raises(eis_dataset):
     """
     按组绘图要求至少一个分组。
     """
-    with pytest.raises(ValueError, match='分组'):
+    with raises_key(PlotlibValueError, 'plan.by_group_without_groups'):
         DataPlotter(eis_dataset).plot(by='group')
 
 
@@ -501,6 +503,33 @@ def test_backend_choice(eis_dataset):
     assert DataPlotter(eis_dataset, backend='plotly').backend.name == 'plotly'
     with pytest.raises(ValueError, match='matplotlib'):
         DataPlotter(eis_dataset, backend='pie')
+
+
+def test_font_family_lists(eis_dataset, monkeypatch):
+    """
+    字体写一个名字或一串名字，按顺序逐字回退：matplotlib 收列表，Plotly 收逗号分隔的字体串。
+    不写时是 Arial 加本机的中文字体；写了就原样用，不补中文回退；空的、不是字符串的报错。
+    """
+    from plotlib import fonts
+
+    monkeypatch.setattr(fonts, '_family_names', lambda: {'Arial', 'Microsoft YaHei', 'SimHei'})
+    cases = [
+        ({}, ['Arial', 'Microsoft YaHei'], 'Arial, Microsoft YaHei'),
+        ({'font_family': 'Times New Roman'}, ['Times New Roman'], 'Times New Roman'),
+        ({'font_family': ('Times New Roman', 'SimSun')}, ['Times New Roman', 'SimSun'], 'Times New Roman, SimSun'),
+        ({'font_family': ['Arial']}, ['Arial'], 'Arial'),
+    ]
+    for kwargs, rc, css in cases:
+        matplotlib: Any = DataPlotter(eis_dataset, **kwargs).backend
+        assert matplotlib.rc_params['font.family'] == rc, kwargs
+        plotly: Any = DataPlotter(eis_dataset, backend='plotly', **kwargs).backend
+        assert plotly.template.layout.font.family == css, kwargs
+
+    bad_values = [('', ValueError), ([], ValueError), (['Arial', ' '], ValueError),
+                  (5, TypeError), (['Arial', 3], TypeError), (b'Arial', TypeError)]
+    for bad, error in bad_values:
+        with pytest.raises(error, match='font_family'):
+            DataPlotter(eis_dataset, font_family=bad)
 
 
 def test_appearance_translated_to_rc_params():

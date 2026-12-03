@@ -10,10 +10,8 @@ from typing import Literal, cast
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (
     QDialog,
-    QFormLayout,
     QFrame,
     QHBoxLayout,
-    QLabel,
     QLineEdit,
     QListWidget,
     QPushButton,
@@ -24,10 +22,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from plotlib import available_fonts
+from plotlib.fonts import LATIN_DEFAULT
 from plotlib.style import COLORMAPS, LEGEND_POSITIONS, LINESTYLES, MARKERS
 from plotlib_gui.i18n import ui_choices, ui_text
 from plotlib_gui.panels.form_fields import STYLE_LABELS, ChoiceField, ColorField, IntegerField, NumberField, blocked_signals
-from plotlib_gui.theme.qt_theme import make_dialog_footer, make_label
+from plotlib_gui.theme.qt_theme import FormGrid, make_dialog_footer, make_input_row, make_label, plain_tooltip
 from plotlib_gui.view_types import AppearanceValues, AxisValues, CurvePlotStyleValues, PlotStyleValues
 
 
@@ -54,6 +54,32 @@ def _text(placeholder: str | None = None) -> QLineEdit:
     return field
 
 
+class _FontChoice(ChoiceField):
+    """选字体族，并在回填时保留当前系统未列出的原字体族名。"""
+
+    def __init__(self, families: list[str], hint: str):
+        self._options = [(ui_text("common.default"), None), *((name, name) for name in families)]
+        self._hint = hint
+        super().__init__(self._options)
+        self.currentTextChanged.connect(self._update_tooltip)
+        self._update_tooltip()
+
+    def set_font(self, family: str | None):
+        self.set_choices(self._options, family, family)
+        self._update_tooltip()
+
+    def _update_tooltip(self):
+        self.setToolTip(plain_tooltip(self.currentData() or self._hint))
+
+
+def _font_pair(value: str | list[str] | None) -> tuple[str | None, str | None]:
+    if value is None or isinstance(value, str):
+        return value, None
+    first = value[0] if value else None
+    second = value[1] if len(value) > 1 else None
+    return first, second
+
+
 class AppearanceForm(QWidget):
     """编辑图形尺寸、字体、图例、边框和刻度外观。"""
     changed = Signal(dict)
@@ -70,13 +96,19 @@ class AppearanceForm(QWidget):
         self._sections.currentRowChanged.connect(self._pages.setCurrentIndex)
         self._fig_width = NumberField(ui_text("common.auto"))
         self._fig_height = NumberField(ui_text("common.auto"))
+        self._saved_fonts: str | list[str] | None = None
+        latin_font = _FontChoice(available_fonts(), ui_text("appearance.font_latin_hint", font=LATIN_DEFAULT))
+        latin_font.setObjectName("appearanceLatinFont")
+        chinese_font = _FontChoice(available_fonts(chinese=True), ui_text("appearance.font_chinese_hint"))
+        chinese_font.setObjectName("appearanceChineseFont")
         switches = ui_choices(_SWITCHES)
         directions = ui_choices((("appearance.outward", "out"), ("appearance.inward", "in")))
         minor_labels = ui_choices((("appearance.hide", "none"), ("appearance.short", "short"), ("appearance.full", "full")))
 
         self._add_page(ui_text("appearance.general"), "overall",
             (ui_text("appearance.text_and_color"), [
-                ("font_family", ui_text("appearance.font"), _text()),
+                ("font_latin", ui_text("appearance.font_latin"), latin_font),
+                ("font_chinese", ui_text("appearance.font_chinese"), chinese_font),
                 ("font_size", ui_text("appearance.font_size"), IntegerField(ui_text("common.default"))),
                 ("font_weight", ui_text("appearance.font_weight"), _text(ui_text("appearance.font_weight_hint"))),
                 ("cmap", ui_text("appearance.sample_color"), self._choice((name, name) for name in COLORMAPS)),
@@ -147,16 +179,23 @@ class AppearanceForm(QWidget):
             for section, fields in self._fields.items()
         }
         overall = values.pop("overall")
+        latin, chinese = overall.pop("font_latin"), overall.pop("font_chinese")
+        if (latin, chinese) == _font_pair(self._saved_fonts):
+            family = deepcopy(self._saved_fonts)
+        else:
+            family = [latin or LATIN_DEFAULT, chinese] if chinese else latin
         width, height = overall.pop("fig_width"), overall.pop("fig_height")
         size = [width, height] if width is not None or height is not None else None
         # The field names and widget types are declared together in the form.
-        return cast(AppearanceValues, {**overall, "figsize": size, **values})
+        return cast(AppearanceValues, {**overall, "font_family": family, "figsize": size, **values})
 
     def set_values(self, values: AppearanceValues):
         """静默回填外观配置并刷新依赖控件。"""
         width, height = values.get("figsize") or (None, None)
+        self._saved_fonts = deepcopy(values.get("font_family")) or None
+        latin, chinese = _font_pair(self._saved_fonts)
         sections = {
-            "overall": {**values, "fig_width": width, "fig_height": height},
+            "overall": {**values, "fig_width": width, "fig_height": height, "font_latin": latin, "font_chinese": chinese},
             "lines": values.get("lines") or {},
             "frame": values.get("frame") or {},
             "legend": values.get("legend") or {},
@@ -194,23 +233,29 @@ class AppearanceForm(QWidget):
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(24)
         for heading, rows in columns:
-            form = QFormLayout()
-            form.setHorizontalSpacing(12)
-            form.setVerticalSpacing(8)
+            form = FormGrid()
             if heading:
-                form.addRow(make_label(heading, "formHeading"))
+                form.add_span(make_label(heading, "formHeading"))
             for key, label, field in rows:
                 controls[key] = field
-                form.addRow(label, field)
+                form.add_row(label, field)
                 if isinstance(field, ChoiceField):
                     field.currentIndexChanged.connect(self._emit_changed)
                 else:
                     field.textChanged.connect(self._emit_changed)
-            layout.addLayout(form, 1)
+            column = QVBoxLayout()
+            column.addLayout(form)
+            column.addStretch()
+            layout.addLayout(column, 1)
+        if section == "overall":
+            layout.setStretch(0, 4)
+            layout.setStretch(1, 3)
         self._pages.addWidget(page)
 
     def _set_field_value(self, field: _Field, value):
-        if isinstance(field, ChoiceField):
+        if isinstance(field, _FontChoice):
+            field.set_font(value)
+        elif isinstance(field, ChoiceField):
             field.set_choices(self._choices[field], deepcopy(value), ui_text("common.custom_keep") if value is not None else None)
         elif isinstance(field, (NumberField, IntegerField)):
             field.set_number(value)
@@ -246,11 +291,7 @@ class AxisForm(QWidget):
         self._upper = NumberField(ui_text("common.auto"))
         self._lower.setAccessibleName(ui_text("axis.lower"))
         self._upper.setAccessibleName(ui_text("axis.upper"))
-        limits = QHBoxLayout()
-        limits.setSpacing(8)
-        limits.addWidget(self._lower, 1)
-        limits.addWidget(QLabel(ui_text("common.to")))
-        limits.addWidget(self._upper, 1)
+        limits = make_input_row((self._lower, 1), (make_label(ui_text("common.to"), "label"), 0), (self._upper, 1))
 
         self._format = QLineEdit()
         self._format.setPlaceholderText(ui_text("axis.format_example", direction=direction))
@@ -262,14 +303,12 @@ class AxisForm(QWidget):
         format_hint.setWordWrap(True)
         self._plotly_hint = format_hint
 
-        form = QFormLayout()
-        form.setHorizontalSpacing(16)
-        form.setVerticalSpacing(8)
-        form.addRow(ui_text("axis.scale"), self._scale)
-        form.addRow(ui_text("common.range"), limits)
-        form.addRow(ui_text("axis.label_format"), self._format)
-        form.addRow(ui_text("axis.scale_factor"), self._scaler)
-        form.addRow(ui_text("axis.color"), self._color)
+        form = FormGrid(horizontal_spacing=16)
+        form.add_row(ui_text("axis.scale"), self._scale)
+        form.add_row(ui_text("common.range"), limits)
+        form.add_row(ui_text("axis.label_format"), self._format)
+        form.add_row(ui_text("axis.scale_factor"), self._scaler)
+        form.add_row(ui_text("axis.color"), self._color)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(12)
@@ -355,7 +394,7 @@ class PlotStyleDialog(QDialog):
         self.setWindowTitle(ui_text("plot_style.title"))
         self.setObjectName("plotStyleDialog")
         self.setProperty("role", "formDialog")
-        self.setMinimumWidth(760)
+        self.setMinimumSize(760, 496)
         self.resize(860, 584)
         self._tabs = QTabWidget()
         self._tabs.setObjectName("plotStyleTabs")

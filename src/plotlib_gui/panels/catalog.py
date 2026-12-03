@@ -6,20 +6,24 @@
 from collections.abc import Mapping, Sequence
 
 from PySide6.QtCore import (
+    QEvent,
     QModelIndex,
     QPersistentModelIndex,
     QPoint,
     QPointF,
     QRect,
+    QRectF,
     QSignalBlocker,
     QSize,
     Qt,
     Signal,
 )
-from PySide6.QtGui import QColor, QFont, QIcon, QKeyEvent, QPainter, QPalette, QPen, QPolygonF
+from PySide6.QtGui import QColor, QFont, QIcon, QKeyEvent, QMouseEvent, QPainter, QPalette, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QApplication,
+    QFrame,
     QHBoxLayout,
+    QLabel,
     QListWidget,
     QListWidgetItem,
     QMenu,
@@ -35,10 +39,37 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from plotlib_gui.i18n import ui_text
+from plotlib_gui.i18n import ui_count, ui_text
 from plotlib_gui.panels.form_fields import style_icon
-from plotlib_gui.theme.qt_theme import make_label, plain_tooltip, render_hidpi_icon
-from plotlib_gui.view_types import DatasetItem, FigureKey, GroupItem, ResultItem, WindowState
+from plotlib_gui.theme.qt_theme import ElidedLabel, make_label, plain_tooltip, render_hidpi_icon
+from plotlib_gui.view_types import DatasetItem, FigureKey, GroupItem, ResultItem, SampleItem, WindowState
+
+
+def _removal_dialog(parent: QWidget, title: str, prompt: str, note: str) -> QMessageBox:
+    dialog = QMessageBox(parent)
+    dialog.setWindowTitle(title)
+    dialog.setTextFormat(Qt.TextFormat.PlainText)
+    dialog.setText(prompt)
+    dialog.setInformativeText(note)
+    remove = dialog.addButton(ui_text("common.delete"), QMessageBox.ButtonRole.DestructiveRole)
+    remove.setProperty("variant", "danger")
+    # QMessageBox 在加入按钮时已经初始化了样式。
+    style = remove.style()
+    style.unpolish(remove)
+    style.polish(remove)
+    cancel = dialog.addButton(ui_text("common.cancel"), QMessageBox.ButtonRole.RejectRole)
+    cancel.setProperty("variant", "neutral")
+    dialog.setDefaultButton(cancel)
+    dialog.setEscapeButton(cancel)
+    return dialog
+
+
+def _confirmed_removal(dialog: QMessageBox) -> bool:
+    dialog.exec()
+    button = dialog.clickedButton()
+    confirmed = button is not None and dialog.buttonRole(button) == QMessageBox.ButtonRole.DestructiveRole
+    dialog.deleteLater()
+    return confirmed
 
 
 class _CatalogTree(QTreeWidget):
@@ -215,25 +246,13 @@ class DataSetList(QWidget):
                for other_id, other in self._items.items()):
             label = ui_text("catalog.dataset_with_id", name=label, id=dataset_id)
 
-        dialog = QMessageBox(self)
-        dialog.setWindowTitle(ui_text("catalog.delete_dataset_title"))
-        dialog.setTextFormat(Qt.TextFormat.PlainText)
-        dialog.setText(ui_text("catalog.delete_dataset_prompt", dataset=label))
-        dialog.addButton(ui_text("common.delete"), QMessageBox.ButtonRole.DestructiveRole)
-        cancel = dialog.addButton(ui_text("common.cancel"), QMessageBox.ButtonRole.RejectRole)
-        dialog.setDefaultButton(cancel)
-        dialog.setEscapeButton(cancel)
-        return dialog
+        return _removal_dialog(self, ui_text("catalog.delete_dataset_title"),
+                               ui_text("catalog.delete_dataset_prompt", dataset=label), ui_text("catalog.delete_dataset_note"))
 
     def _confirm_delete(self, dataset_id: int):
         if dataset_id not in self._items:
             return
-        dialog = self._delete_confirmation(dataset_id)
-        dialog.exec()
-        button = dialog.clickedButton()
-        confirmed = button is not None and dialog.buttonRole(button) == QMessageBox.ButtonRole.DestructiveRole
-        dialog.deleteLater()
-        if confirmed:
+        if _confirmed_removal(self._delete_confirmation(dataset_id)):
             self.delete_requested.emit(dataset_id)
 
 
@@ -241,12 +260,22 @@ class DataSetList(QWidget):
 
 _MEMBERS_ROLE = Qt.ItemDataRole.UserRole
 _ICONS_ROLE = Qt.ItemDataRole.UserRole + 1
+_SAMPLE_NUMBER_ROLE = Qt.ItemDataRole.UserRole
+_SAMPLE_NAME_ROLE = Qt.ItemDataRole.UserRole + 1
 _STYLE_LABELS = {
     "color": "common.color", "linestyle": "common.line_style", "marker": "common.marker", "hatch": "common.hatch",
 }
 
 
 class _GroupRow(QStyledItemDelegate):
+    _action_width = 36
+
+    @staticmethod
+    def delete_rect(row: QRect) -> QRect:
+        size = 24
+        left = row.right() + 1 - (_GroupRow._action_width + size) // 2
+        return QRect(left, row.top() + (row.height() - size) // 2, size, size)
+
     def sizeHint(self, option: QStyleOptionViewItem, index: QModelIndex | QPersistentModelIndex) -> QSize:
         return QSize(0, 54)
 
@@ -261,7 +290,7 @@ class _GroupRow(QStyledItemDelegate):
         try:
             painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
             painter.setClipRect(option.rect)
-            rect = option.rect.adjusted(8, 6, -8, -6)
+            rect = option.rect.adjusted(8, 6, -(self._action_width + 8), -6)
             selected = bool(option.state & QStyle.StateFlag.State_Selected)
             text_color = QPalette.ColorRole.HighlightedText if selected else QPalette.ColorRole.Text
             painter.setPen(option.palette.color(text_color))
@@ -269,13 +298,13 @@ class _GroupRow(QStyledItemDelegate):
             font.setWeight(QFont.Weight.DemiBold)
             painter.setFont(font)
             icons: list[QIcon] = index.data(_ICONS_ROLE)
-            name_width = rect.width() - 24 * len(icons)
+            name_width = max(0, rect.width() - 24 * len(icons))
             align = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
             name = painter.fontMetrics().elidedText(index.data(), Qt.TextElideMode.ElideRight, name_width)
             painter.drawText(QRect(rect.x(), rect.y(), name_width, 20), align, name)
             icon_mode = QIcon.Mode.Selected if selected else QIcon.Mode.Normal
             for offset, icon in enumerate(reversed(icons)):
-                icon.paint(painter, rect.right() - 19 - 24 * offset, rect.y(), 20, 20, mode=icon_mode)
+                icon.paint(painter, rect.right() - 20 - 24 * offset, rect.y(), 20, 20, mode=icon_mode)
 
             font.setWeight(QFont.Weight.Normal)
             font.setPixelSize(13)
@@ -284,58 +313,237 @@ class _GroupRow(QStyledItemDelegate):
                 painter.setPen(option.palette.color(QPalette.ColorRole.PlaceholderText))
             members = painter.fontMetrics().elidedText(index.data(_MEMBERS_ROLE), Qt.TextElideMode.ElideRight, rect.width())
             painter.drawText(QRect(rect.x(), rect.y() + 23, rect.width(), 18), align, members)
+            view = self.parent()
+            hovered = (isinstance(view, _GroupRows) and index == view.hovered_removal
+                       and bool(option.state & QStyle.StateFlag.State_MouseOver))
+            self._paint_delete(painter, option.rect, selected=selected, hovered=hovered)
         finally:
             painter.restore()
+
+    def _paint_delete(self, painter: QPainter, row: QRect, *, selected: bool, hovered: bool):
+        divider = QColor(255, 255, 255, 90) if selected else QColor("#e2e8f0")
+        painter.fillRect(row.right() - self._action_width, row.top() + 8, 1, row.height() - 16, divider)
+        button = self.delete_rect(row)
+        if selected:
+            background = QColor("#9f2d20") if hovered else QColor(Qt.GlobalColor.transparent)
+            outline = QColor(255, 255, 255, 255 if hovered else 140)
+            ink = QColor("#ffffff")
+        else:
+            background = QColor("#fef2f2" if hovered else "#f8fafc")
+            outline = QColor("#9f2d20" if hovered else "#cbd5e1")
+            ink = QColor("#9f2d20" if hovered else "#64748b")
+        painter.fillRect(button.adjusted(1, 1, -1, -1), background)
+        for edge in (
+            QRect(button.left(), button.top(), button.width(), 1),
+            QRect(button.left(), button.bottom(), button.width(), 1),
+            QRect(button.left(), button.top() + 1, 1, button.height() - 2),
+            QRect(button.right(), button.top() + 1, 1, button.height() - 2),
+        ):
+            painter.fillRect(edge, outline)
+        center = QRectF(button).center()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(ink, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.SquareCap))
+        painter.drawLine(center + QPointF(-4, -4), center + QPointF(4, 4))
+        painter.drawLine(center + QPointF(-4, 4), center + QPointF(4, -4))
+
+
+class _GroupSummaryMember(QStyledItemDelegate):
+    """将实际样品编号与名称分列，保留默认提示和可访问文本。"""
+
+    def sizeHint(self, option: QStyleOptionViewItem, index: QModelIndex | QPersistentModelIndex) -> QSize:
+        return QSize(0, 24)
+
+    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex | QPersistentModelIndex):
+        row = option.rect
+        painter.save()
+        painter.setClipRect(row)
+        painter.fillRect(row.left(), row.bottom(), row.width(), 1, QColor("#e5e7eb"))
+        badge = QRect(row.left() + 8, row.top() + 3, 28, row.height() - 6)
+        painter.fillRect(badge, QColor("#e9eff6"))
+        font = QFont(option.font)
+        font.setWeight(QFont.Weight.DemiBold)
+        painter.setFont(font)
+        painter.setPen(QColor("#1e40af"))
+        number = painter.fontMetrics().elidedText(str(index.data(_SAMPLE_NUMBER_ROLE)), Qt.TextElideMode.ElideLeft, 24)
+        painter.drawText(badge.adjusted(0, 0, -2, 0), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, number)
+        painter.setFont(option.font)
+        painter.setPen(QColor("#0f172a"))
+        text = QRect(badge.right() + 9, row.top(), max(0, row.right() - badge.right() - 16), row.height())
+        name = painter.fontMetrics().elidedText(index.data(_SAMPLE_NAME_ROLE), Qt.TextElideMode.ElideRight, text.width())
+        painter.drawText(text, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, name)
+        painter.restore()
+
+
+class _GroupRows(QListWidget):
+    edit_requested = Signal(str)
+    delete_requested = Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        self._pressed_remove = QPersistentModelIndex()
+        self.hovered_removal = QPersistentModelIndex()
+        self.setMouseTracking(True)
+
+    def _item_at_delete(self, point: QPoint) -> QListWidgetItem | None:
+        item = self.itemAt(point)
+        if item is not None and _GroupRow.delete_rect(self.visualItemRect(item)).contains(point):
+            return item
+        return None
+
+    def _delete_target(self, event: QMouseEvent) -> QListWidgetItem | None:
+        return self._item_at_delete(event.position().toPoint()) if event.button() == Qt.MouseButton.LeftButton else None
+
+    def _set_delete_hover(self, index: QPersistentModelIndex):
+        previous = self.hovered_removal
+        if previous == index:
+            return
+        self.hovered_removal = index
+        for changed in (previous, index):
+            if changed.isValid():
+                self.viewport().update(self.visualRect(changed))
+        if index.isValid():
+            self.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
+        else:
+            self.viewport().unsetCursor()
+
+    def mouseMoveEvent(self, event: QMouseEvent):
+        item = self._item_at_delete(event.position().toPoint())
+        self._set_delete_hover(QPersistentModelIndex(self.indexFromItem(item)) if item is not None else QPersistentModelIndex())
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event: QEvent):
+        self._set_delete_hover(QPersistentModelIndex())
+        super().leaveEvent(event)
+
+    def scrollContentsBy(self, dx: int, dy: int):
+        self._set_delete_hover(QPersistentModelIndex())
+        super().scrollContentsBy(dx, dy)
+
+    def mousePressEvent(self, event: QMouseEvent):
+        if (item := self._delete_target(event)) is not None:
+            self._pressed_remove = QPersistentModelIndex(self.indexFromItem(item))
+            event.accept()
+        else:
+            super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent):
+        index, self._pressed_remove = self._pressed_remove, QPersistentModelIndex()
+        if index.isValid():
+            event.accept()
+            if (item := self._delete_target(event)) is not None and self.indexFromItem(item) == index:
+                self.delete_requested.emit(item.text())
+        else:
+            super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event: QMouseEvent):
+        if self._delete_target(event) is not None:
+            event.accept()
+        elif (item := self.itemAt(event.position().toPoint())) is not None and event.button() == Qt.MouseButton.LeftButton:
+            event.accept()
+            self.edit_requested.emit(item.text())
+        else:
+            super().mouseDoubleClickEvent(event)
+
+    def keyPressEvent(self, event: QKeyEvent):
+        item = self.currentItem()
+        if item is not None and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Delete):
+            event.accept()
+            if not event.isAutoRepeat():
+                signal = self.delete_requested if event.key() == Qt.Key.Key_Delete else self.edit_requested
+                signal.emit(item.text())
+        else:
+            super().keyPressEvent(event)
 
 
 class GroupList(QWidget):
     """按当前数据集显示分组及其样式小样。"""
     edit_requested = Signal(int, str)
     delete_requested = Signal(int, str)
+    values_requested = Signal(int, str)
+    new_group_requested = Signal(int)
 
     def __init__(self):
         super().__init__()
         self._dataset_id: int | None = None
 
-        self._edit = QPushButton(ui_text("groups.edit"))
-        self._delete = QPushButton(ui_text("common.delete"))
-        self._edit.setProperty("variant", "neutral")
-        self._delete.setProperty("variant", "neutral")
-        toolbar = QHBoxLayout()
-        toolbar.setSpacing(8)
-        for button in (self._edit, self._delete):
-            button.setProperty("density", "compact")
-            toolbar.addWidget(button)
-        toolbar.addStretch()
+        self._groups: dict[str, GroupItem] = {}
+        self._sample_names: dict[int, str] = {}
 
-        self._list = QListWidget()
+        self._list = _GroupRows()
         self._list.setObjectName("groupList")
         self._list.setAccessibleName(ui_text("groups.list"))
         self._list.setUniformItemSizes(True)
         self._list.setItemDelegate(_GroupRow(self._list))
         self._list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self._list.customContextMenuRequested.connect(self._show_group_menu)
+        self._list.edit_requested.connect(self._edit_group)
+        self._list.delete_requested.connect(self._delete_group)
         self._empty = make_label("", "empty")
         self._empty.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         self._content = QStackedWidget()
         self._content.addWidget(self._empty)
         self._content.addWidget(self._list)
 
+        self._summary = QFrame()
+        self._summary.setObjectName("groupSummaryCard")
+        header = QFrame()
+        header.setObjectName("groupSummaryHeader")
+        self._summary_name = ElidedLabel()
+        self._summary_name.setObjectName("groupSummaryName")
+        self._summary_count = QLabel()
+        self._summary_count.setObjectName("groupSummaryCount")
+        self._summary_members = QListWidget()
+        self._summary_members.setObjectName("groupSummaryMembers")
+        self._summary_members.setAccessibleName(ui_text("group_workbench.members"))
+        self._summary_members.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._summary_members.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._summary_members.setSelectionMode(QListWidget.SelectionMode.NoSelection)
+        self._summary_members.setUniformItemSizes(True)
+        self._summary_members.setItemDelegate(_GroupSummaryMember(self._summary_members))
+        self._summary_styles = QHBoxLayout()
+        self._summary_styles.setSpacing(4)
+        self._style_swatches: list[QLabel] = []
+        for _ in _STYLE_LABELS:
+            icon = QLabel()
+            icon.setFixedSize(20, 20)
+            self._summary_styles.addWidget(icon)
+            self._style_swatches.append(icon)
+        summary_heading = QHBoxLayout(header)
+        summary_heading.setContentsMargins(10, 6, 10, 6)
+        summary_heading.setSpacing(8)
+        summary_heading.addWidget(self._summary_name, 1)
+        summary_heading.addWidget(self._summary_count)
+        summary_heading.addLayout(self._summary_styles)
+        summary_layout = QVBoxLayout(self._summary)
+        summary_layout.setContentsMargins(0, 0, 0, 0)
+        summary_layout.setSpacing(0)
+        summary_layout.addWidget(header)
+        summary_layout.addWidget(self._summary_members)
+
+        self._new = QPushButton(ui_text("group_workbench.new"))
+        self._new.setObjectName("groupNewCard")
+        self._new.setFixedHeight(48)
+        self._new.clicked.connect(self._new_group)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 12, 16, 16)
         layout.setSpacing(8)
-        layout.addLayout(toolbar)
         layout.addWidget(self._content, 1)
+        layout.addWidget(self._summary)
+        layout.addWidget(self._new)
 
-        self._edit.clicked.connect(self._edit_group)
-        self._delete.clicked.connect(self._delete_group)
-        self._list.itemSelectionChanged.connect(self._update_buttons)
+        self._list.itemSelectionChanged.connect(self._refresh_summary)
         self.set_groups(None, [])
 
     def set_groups(self, dataset_id: int | None, groups: Sequence[GroupItem]):
         """以指定数据集为上下文更新分组列表。"""
         current = self._selected_name() if dataset_id == self._dataset_id else None
+        if dataset_id != self._dataset_id:
+            self._sample_names.clear()
         self._dataset_id = dataset_id
+        self._groups = {group["name"]: group for group in groups}
         with QSignalBlocker(self._list):
+            self._list._set_delete_hover(QPersistentModelIndex())
             self._list.clear()
             if dataset_id is not None:
                 for group in groups:
@@ -356,26 +564,78 @@ class GroupList(QWidget):
 
         self._empty.setText(ui_text("common.select_dataset_first") if dataset_id is None else ui_text("groups.empty"))
         self._content.setCurrentWidget(self._list if self._list.count() else self._empty)
-        self._update_buttons()
+        self._new.setVisible(dataset_id is not None)
+        self._refresh_summary()
+
+    def set_samples(self, samples: Sequence[SampleItem]):
+        """更新当前数据集的样品名，按分组成员顺序显示摘要。"""
+        self._sample_names = {sample["id"]: sample["name"] for sample in samples}
+        self._refresh_summary()
 
     def _selected_name(self) -> str | None:
         items = self._list.selectedItems()
         return items[0].text() if items else None
 
-    def _update_buttons(self):
-        selected = self._selected_name() is not None
-        self._edit.setEnabled(selected)
-        self._delete.setEnabled(selected)
-
-    def _edit_group(self):
+    def _refresh_summary(self):
         name = self._selected_name()
-        if self._dataset_id is not None and name is not None:
+        group = self._groups.get(name) if name is not None else None
+        self._summary.setVisible(group is not None)
+        self._summary_members.clear()
+        if group is None:
+            return
+        self._summary_name.set_full_text(group["name"])
+        self._summary_count.setText(ui_count("group_workbench.sample_count", len(group["num"])))
+        self._summary_members.setFixedHeight(min(96, max(52, len(group["num"]) * 24 + 4)))
+        for sample in group["num"]:
+            sample_name = self._sample_names.get(sample)
+            label = f"{sample} · {sample_name}" if sample_name is not None else ui_text("common.sample_no", sample=sample)
+            item = QListWidgetItem(label, self._summary_members)
+            item.setData(_SAMPLE_NUMBER_ROLE, sample)
+            item.setData(_SAMPLE_NAME_ROLE, sample_name or "")
+            item.setToolTip(plain_tooltip(label))
+        for field, swatch in zip(_STYLE_LABELS, self._style_swatches, strict=True):
+            value = group.get(field)
+            swatch.setVisible(value is not None)
+            if value is not None:
+                swatch.setPixmap(style_icon(field, value).pixmap(swatch.size(), max(2.0, swatch.devicePixelRatioF())))
+                swatch.setToolTip(plain_tooltip(f"{ui_text(_STYLE_LABELS[field])} · {value}"))
+
+    def _edit_group(self, name: str):
+        if self._dataset_id is not None:
             self.edit_requested.emit(self._dataset_id, name)
 
-    def _delete_group(self):
-        name = self._selected_name()
-        if self._dataset_id is not None and name is not None:
-            self.delete_requested.emit(self._dataset_id, name)
+    def _new_group(self):
+        if self._dataset_id is not None:
+            self.new_group_requested.emit(self._dataset_id)
+
+    def _group_menu(self, dataset_id: int, name: str) -> QMenu:
+        menu = QMenu(self)
+        values = menu.addAction(ui_text("group_workbench.values"), lambda: self.values_requested.emit(dataset_id, name))
+        meta = self.metaObject()
+        values.setEnabled(self.isSignalConnected(meta.method(meta.indexOfSignal("values_requested(int,QString)"))))
+        menu.addAction(ui_text("groups.edit"), lambda: self.edit_requested.emit(dataset_id, name))
+        menu.addSeparator()
+        menu.addAction(ui_text("common.delete"), lambda: self._delete_group(name, dataset_id))
+        return menu
+
+    def _show_group_menu(self, pos: QPoint):
+        item = self._list.itemAt(pos)
+        if item is not None and self._dataset_id is not None:
+            self._list.setCurrentItem(item)
+            menu = self._group_menu(self._dataset_id, item.text())
+            menu.aboutToHide.connect(menu.deleteLater)
+            menu.popup(self._list.viewport().mapToGlobal(pos))
+
+    def _delete_confirmation(self, name: str) -> QMessageBox:
+        return _removal_dialog(self, ui_text("groups.delete_title"), ui_text("groups.delete_prompt", name=name),
+                               ui_text("groups.delete_note"))
+
+    def _delete_group(self, name: str, dataset_id: int | None = None):
+        target = self._dataset_id if dataset_id is None else dataset_id
+        if target is None or target != self._dataset_id:
+            return
+        if _confirmed_removal(self._delete_confirmation(name)) and target == self._dataset_id:
+            self.delete_requested.emit(target, name)
 
 
 # Figure results

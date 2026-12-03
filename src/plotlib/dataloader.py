@@ -14,14 +14,19 @@ import numpy as np
 import pandas as pd
 
 from .dataset import DataSet
+from .errors import PlotlibError, PlotlibValueError
+from .i18n import join, tr
 
 # 支持的扩展名（不区分大小写）；选择文件对话框的过滤条件也用它
 SUPPORTED_SUFFIXES = ('.csv', '.xlsx', '.xls', '.txt', '.dat')
 
 
-class NoFileSelected(Exception):
+class NoFileSelected(PlotlibError):
     """
-    文件选择对话框关闭且未选择文件。
+    关闭或取消文件选择对话框时抛出的库异常。
+
+    继承 `~plotlib.PlotlibError`，消息键为 ``'dataloader.no_file_selected'``。
+    调用方可以单独捕获此异常，结束本次导入。
 
     Examples
     --------
@@ -76,7 +81,7 @@ class Dataloader:
             *columns_per_sample* 不是不小于 2 的整数。
         """
         if isinstance(columns_per_sample, bool) or not isinstance(columns_per_sample, int) or columns_per_sample < 2:
-            raise ValueError(f"columns_per_sample 要写不小于 2 的整数（1 列标识 + 至少 1 列数据），实际是 {columns_per_sample!r}")
+            raise PlotlibValueError('dataloader.columns_per_sample', value=columns_per_sample)
         self.columns_per_sample = columns_per_sample
 
     @staticmethod
@@ -105,15 +110,15 @@ class Dataloader:
         root.withdraw()
         try:
             file_path = filedialog.askopenfilename(
-                title="请选择数据文件",
-                filetypes=[("数据文件", " ".join(f"*{suffix}" for suffix in SUPPORTED_SUFFIXES)),
-                           ("所有文件", "*.*")],
+                title=tr('dataloader.dialog_title'),
+                filetypes=[(tr('dataloader.dialog_data_files'), " ".join(f"*{suffix}" for suffix in SUPPORTED_SUFFIXES)),
+                           (tr('dataloader.dialog_all_files'), "*.*")],
             )
         finally:
             root.destroy()          # 释放为文件对话框创建的 Tk 根窗口。
 
         if not file_path:
-            raise NoFileSelected("未选择数据文件")
+            raise NoFileSelected('dataloader.no_file_selected')
         return file_path
 
     def load_data(self, path: str | os.PathLike | None = None) -> DataSet:
@@ -176,8 +181,8 @@ def _read_table(path: Path) -> pd.DataFrame:
         if suffix in ('.txt', '.dat'):
             return pd.read_csv(path, sep=r'\s+', header=None, dtype=str, keep_default_na=False)
     except pd.errors.EmptyDataError as error:      # 空的文本文件：pandas 报英文的 No columns to parse
-        raise ValueError(f"数据文件是空的（没有任何列）：{path}") from error
-    raise ValueError(f"不支持的文件格式：{path}；支持 {'、'.join(SUPPORTED_SUFFIXES)}（不区分大小写）")
+        raise PlotlibValueError('dataloader.empty_file', path=path) from error
+    raise PlotlibValueError('dataloader.unsupported_format', path=path, formats=join(SUPPORTED_SUFFIXES))
 
 
 def _to_dataset(table: pd.DataFrame, columns_per_sample: int) -> DataSet:
@@ -198,11 +203,11 @@ def _to_dataset(table: pd.DataFrame, columns_per_sample: int) -> DataSet:
     total_cols = table.shape[1]
     # 0 列时 0 % n == 0，会一路走到 np.hstack([]) 才崩；0 行时取表头会越界，都先在这里说清楚
     if total_cols == 0:
-        raise ValueError("数据文件是空的（没有任何列）")
+        raise PlotlibValueError('dataloader.empty_table')
     if table.shape[0] == 0:
-        raise ValueError("数据文件没有表头行：第 0 行要写样品名（每个样品的第一列）和各列的单位")
+        raise PlotlibValueError('dataloader.no_header')
     if total_cols % columns_per_sample != 0:
-        raise ValueError(f"文件共 {total_cols} 列，不是每个样品列数（columns_per_sample={columns_per_sample}）的整数倍")
+        raise PlotlibValueError('dataloader.columns_not_multiple', total=total_cols, per_sample=columns_per_sample)
 
     num_samples = total_cols // columns_per_sample
     channels = columns_per_sample - 1                       # 每个样品的数据列数
@@ -212,7 +217,7 @@ def _to_dataset(table: pd.DataFrame, columns_per_sample: int) -> DataSet:
     sample_names = [table.iloc[0, start] for start in starts]
     for start, name in zip(starts, sample_names):
         if not isinstance(name, str) or not name.strip():
-            raise ValueError(f"第 {start + 1} 列的样品名为空（每个样品的第一列第 0 行要写样品名）")
+            raise PlotlibValueError('dataloader.sample_name_empty', column=start + 1)
 
     dataset = DataSet()
     dataset.names = [name for name in sample_names for _ in range(channels)]

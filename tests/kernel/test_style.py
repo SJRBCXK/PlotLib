@@ -16,10 +16,13 @@
 
 check_* 只校验：合法时什么都不返回，不合法时类型错报 TypeError、值错报 ValueError。
 """
+import re
 from typing import Any
 
 import pytest
+from conftest import raises_key
 
+from plotlib.errors import PlotlibTypeError, PlotlibValueError
 from plotlib.style import (check_color, check_linestyle, check_marker,
                            translate_color, translate_linestyle, translate_marker)
 
@@ -73,8 +76,9 @@ def test_check_linestyle_rejects(value, error):
 
 def test_check_linestyle_message_lists_words():
     """报错信息列出可用的标准词，用户不用去翻文档。"""
-    with pytest.raises(ValueError, match="solid.*dash.*dot.*dashdot"):
+    with raises_key(PlotlibValueError, 'style.linestyle_unknown', value='--') as caught:
         check_linestyle('--')
+    assert re.search("'solid'.*'dash'.*'dot'.*'dashdot'", str(caught.value.values['choices']))
 
 
 def test_non_finite_style_values_raise():
@@ -88,13 +92,13 @@ def test_non_finite_style_values_raise():
 
     for bad in (float('inf'), float('-inf'), float('nan')):
         calls = [
-            lambda: check_linestyle((3, bad)),
-            lambda: make_axes_formatter(x=AxisStyle(limits=(bad, 1.0))),
-            lambda: make_axes_formatter(y=AxisStyle(limits=(None, bad)), backend='plotly'),
-            lambda: make_axes_formatter(y=AxisStyle(scaler=bad)),
+            (lambda: check_linestyle((3, bad)), 'style.dash_not_finite'),
+            (lambda: make_axes_formatter(x=AxisStyle(limits=(bad, 1.0))), 'style.limits_not_finite'),
+            (lambda: make_axes_formatter(y=AxisStyle(limits=(None, bad)), backend='plotly'), 'style.limits_not_finite'),
+            (lambda: make_axes_formatter(y=AxisStyle(scaler=bad)), 'style.scaler_not_finite'),
         ]
-        for call in calls:
-            with pytest.raises(ValueError, match='有限'):
+        for call, key in calls:
+            with raises_key(PlotlibValueError, key):
                 call()
     make_axes_formatter(x=AxisStyle(limits=(None, 1.0), scaler=1000.0))     # None 端和有限的数照收
 
@@ -113,8 +117,9 @@ def test_check_marker_rejects(value, error):
 
 def test_check_marker_message_lists_words():
     """非法标记的提示包含可用的标准词。"""
-    with pytest.raises(ValueError, match="circle"):
+    with raises_key(PlotlibValueError, 'style.marker_unknown', value='o') as caught:
         check_marker('o')
+    assert "'circle'" in str(caught.value.values['choices'])
 
 
 @pytest.mark.parametrize("value, error", [
@@ -216,7 +221,7 @@ def test_translate_rejects_non_standard(translate, value):
 ], ids=['linestyle', 'marker', 'color'])
 def test_translate_unknown_backend_raises(translate, value):
     """未知绘图后端在样式转换入口报错。"""
-    with pytest.raises(ValueError, match="backend"):
+    with raises_key(PlotlibValueError, 'style.backend_unsupported', value='svg'):
         translate(value, 'svg')
 
 
@@ -231,10 +236,12 @@ def test_translate_tick_format():
     assert translate_tick_format('{y:.4f}', 'matplotlib')(1.234, 0) == '1.2340'
     assert translate_tick_format('{y:.4f}', 'plotly') == '.4f'
     assert translate_tick_format('{x:.1e}', 'plotly') == '.1e'
-    with pytest.raises(ValueError, match='Plotly 暂不支持此刻度格式'):
+    with raises_key(PlotlibValueError, 'style.tick_format_plotly', value='{x:,.2f}'):
         translate_tick_format('{x:,.2f}', 'plotly')
-    with pytest.raises(ValueError, match='刻度格式'):           # 回归：无效格式曾拖到 canvas.draw() 才报错
+    with raises_key(PlotlibValueError, 'style.tick_format_invalid', value='{x:.2q}'):   # 回归：无效格式曾拖到 canvas.draw() 才报错
         translate_tick_format('{x:.2q}', 'matplotlib')
+    with raises_key(PlotlibValueError, 'style.tick_format_placeholder', value='{z:.2f}'):
+        translate_tick_format('{z:.2f}', 'matplotlib')
 
 
 @pytest.mark.parametrize("position, matplotlib, plotly", [
@@ -421,9 +428,11 @@ def test_translate_colorbar_style():
     for word in ('viridis', 'plasma', 'inferno', 'magma', 'cividis'):
         assert translate_colormap(word, 'matplotlib') == word
         assert translate_colormap(word, 'plotly') == word.capitalize()
-    for bad, error in [('Viridis', ValueError), ('Greys', ValueError), ('jet', ValueError), (1, TypeError)]:
-        with pytest.raises(error, match='viridis'):                # 两种错误的信息都列出可选词
+    unknown, wrong_type = (PlotlibValueError, 'style.colormap_unknown'), (PlotlibTypeError, 'style.colormap_type')
+    for bad, (error, key) in [('Viridis', unknown), ('Greys', unknown), ('jet', unknown), (1, wrong_type)]:
+        with raises_key(error, key, value=bad) as caught:          # 两种错误的信息都列出可选词
             translate_colormap(bad, 'plotly')                       # pyright: ignore[reportArgumentType]
+        assert "'viridis'" in str(caught.value.values['choices'])
     with pytest.raises(ValueError):
         translate_colormap('viridis', 'bokeh')                      # pyright: ignore[reportArgumentType]
 
@@ -445,10 +454,10 @@ def test_translate_axis_style():
     ply = translate_axis_style(AxisStyle(scale='log', limits=(1, 1000), format='{y:.2f}', color='blue'), 'plotly', 'y')
     assert (ply['type'], ply['tickformat'], ply['range'], ply['autorange']) == ('log', '.2f', [0.0, 3.0], False)
     assert ply['linecolor'] == ply['tickcolor'] == 'blue'
-    for bad in (AxisStyle(scaler=10), AxisStyle(scale='symlog')):
-        with pytest.raises(ValueError, match='Plotly'):
+    for bad, key in ((AxisStyle(scaler=10), 'style.plotly_scaler'), (AxisStyle(scale='symlog'), 'style.plotly_scale')):
+        with raises_key(PlotlibValueError, key):
             translate_axis_style(bad, 'plotly', 'x')
-    with pytest.raises(ValueError, match='大于 0'):
+    with raises_key(PlotlibValueError, 'style.log_limits'):
         translate_axis_style(AxisStyle(scale='log', limits=(0, 10)), 'matplotlib', 'x')
 
 
@@ -468,7 +477,7 @@ def test_translate_frame_and_legend_style():
     assert ply['font']['size'] == pytest.approx(12 * PX) and 'draggable' not in ply
     # 排版预设、全局、图例工厂共用一张位置表：图内 9 个 + 'best' + 图外 2 个
     assert {'upper left', 'lower right', 'outside right', 'outside top right', 'best'} <= set(LEGEND_POSITIONS)
-    with pytest.raises(ValueError, match='图例位置'):
+    with raises_key(PlotlibValueError, 'style.legend_position', value='middle'):
         translate_legend_style(LegendStyle(position='middle'), 'matplotlib')
 
 
@@ -499,6 +508,8 @@ def test_translate_ticks_matplotlib():
         'minor_visible': False,
         'minor_labels': 'short',
     }
+    listed = translate_ticks(TickStyle(label_font=('Times New Roman', 'SimSun')), 'matplotlib', dpi=100)
+    assert listed['major']['labelfontfamily'] == listed['minor']['labelfontfamily'] == ['Times New Roman', 'SimSun']
     assert translate_ticks(TickStyle(minor_label_size=9), 'matplotlib', dpi=100) == {'minor': {'labelsize': 9}}
     assert translate_ticks(TickStyle(), 'matplotlib', dpi=100) == {}
 
@@ -523,6 +534,8 @@ def test_translate_ticks_plotly():
     assert native['minor']['ticks'] == 'outside'
     assert (native['minor']['ticklen'], native['minor']['tickwidth']) == pytest.approx((3 * PX, 2 * PX))
     assert native['tickfont']['family'] == 'Arial' and native['tickfont']['size'] == pytest.approx(14 * PX)
+    listed = translate_ticks(TickStyle(label_font=['Times New Roman', 'SimSun']), 'plotly', dpi=100)
+    assert listed['tickfont']['family'] == 'Times New Roman, SimSun'              # 字体列表拼成 CSS 字体串
     assert translate_ticks(TickStyle(minor=False), 'plotly', dpi=100) == {'minor': {'ticks': ''}}
     assert translate_ticks(TickStyle(direction='in'), 'plotly', dpi=100) == {'ticks': 'inside', 'minor': {'ticks': 'inside'}}
     assert translate_ticks(TickStyle(minor_labels='full'), 'plotly', dpi=100) == {'minorloglabels': 'complete'}
@@ -536,7 +549,7 @@ def test_translate_ticks_plotly_rejects_minor_label_style(field):
     from plotlib.style import translate_ticks
 
     ticks: Any = TickStyle(**{field: 'Arial' if field == 'minor_label_font' else 9})   # pyright: ignore[reportArgumentType]
-    with pytest.raises(ValueError, match='Plotly'):
+    with raises_key(PlotlibValueError, 'style.plotly_minor_ticks', fields=field):
         translate_ticks(ticks, 'plotly', dpi=100)
     translate_ticks(ticks, 'matplotlib', dpi=100)    # matplotlib 可以
 
@@ -547,6 +560,9 @@ def test_translate_ticks_plotly_rejects_minor_label_style(field):
     (dict(length=-1), ValueError),
     (dict(minor_width=0), ValueError),
     (dict(minor='yes'), TypeError),
+    (dict(label_font=''), ValueError),          # 字体名、字体列表不能是空的
+    (dict(label_font=[]), ValueError),
+    (dict(label_font=['Arial', 3]), TypeError),
 ])
 def test_translate_ticks_rejects_bad_values(kwargs, error):
     """非标准写法、非正数长度 → 翻译时报错（两个后端一样）。"""

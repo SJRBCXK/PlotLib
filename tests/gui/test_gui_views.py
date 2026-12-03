@@ -7,7 +7,7 @@
 
 import numpy as np
 
-from conftest import write_samples_file
+from conftest import add_groups, write_samples_file
 from plotlib.plan import sample_name
 from plotlib_gui.records import DatasetEntry, DerivedSource
 from plotlib_gui.requests import BarRequest, CurveRequest
@@ -87,7 +87,7 @@ def test_group_views_pass_members_and_known_styles(tmp_path):
     """分组：成员按配置顺序；只带编辑器认识的四个样式键，没设置的不出现，自定义字段不进界面。"""
     session = Session()
     dataset_id = load(session, tmp_path, "a.csv", 4)
-    session.add_group(dataset_id, {'A': {'num': [3, 0], 'color': (255, 0, 0), 'linestyle': (3, 5),
+    add_groups(session, dataset_id, {'A': {'num': [3, 0], 'color': (255, 0, 0), 'linestyle': (3, 5),
                                          'marker': 'circle', 'hatch': 'slash', 'note': '自定义'},
                                    'B': {'num': [1]}})
     groups = session.entry(dataset_id).groups
@@ -101,29 +101,28 @@ def test_group_views_pass_members_and_known_styles(tmp_path):
     assert group_items(groups) == [{'name': name, **expected} for name, expected in cases]
 
 
-def test_group_planner_continues_after_existing_groups(tmp_path):
-    """编组函数：新数据集从 1st、实线开始；向已有分组续编时，组名和线型都接在最大的标准序数组后面，
-    每次调用按当时的组名算（对话框开着时别处增删分组也跟着变）。"""
+def test_group_planner_continues_after_given_names(tmp_path):
+    """编组函数：不传组名时从 1st、实线开始；传入编组工作台草稿里的组名时，组名和线型都接在最大的标准序数组后面，
+    每次调用按当次传入的组名算。"""
     session = Session()
     dataset_id = load(session, tmp_path, "a.csv", 6)
-    entry = session.entry(dataset_id)
+    plan = group_planner(session.entry(dataset_id).dataset)
 
-    assert group_planner(entry.dataset)([5, 4], groups=2) == {
+    assert plan([5, 4], groups=2) == {
         "1st": {"num": [5], "linestyle": "solid"}, "2nd": {"num": [4], "linestyle": "dash"}}
-
-    plan = group_planner(entry.dataset, existing_groups=entry.groups)
-    assert list(plan([0, 1], groups=2)) == ["1st", "2nd"]                # 还没有分组
-    session.add_group(dataset_id, {"1st": {"num": [0]}, "3rd": {"num": [1]}, "对照": {"num": [2]}})
-    assert plan([5, 4], groups=2) == {                                    # 接在 3rd 后面，线型是第 4、5 种
+    assert list(plan([0, 1], groups=2, names=[])) == ["1st", "2nd"]      # 草稿里还没有分组
+    names = ["1st", "3rd", "对照"]
+    assert plan([5, 4], groups=2, names=names) == {                       # 接在 3rd 后面，线型是第 4、5 种
         "4th": {"num": [5], "linestyle": "dot"}, "5th": {"num": [4], "linestyle": (3, 5)}}
-    assert plan([5], groups=1, linestyles=False) == {"4th": {"num": [5]}}
+    assert plan([5], groups=1, linestyles=False, names=names) == {"4th": {"num": [5]}}
+    assert list(plan([5, 4], groups=2, names=["1st", "对照"])) == ["2nd", "3rd"]
 
 
 def test_result_items_titles_and_window_states(tmp_path):
     """结果目录：各种批次的标题和图条目；窗口状态默认关闭，只有可见窗口能标为激活。"""
     session = Session()
     dataset_id = load(session, tmp_path, "a.csv", 2)
-    session.add_group(dataset_id, {'A': {'num': [0, 1]}})
+    add_groups(session, dataset_id, {'A': {'num': [0, 1]}})
     session.plot(CurveRequest(dataset_id=dataset_id, by='sample'))                     # 批次 1：按样品，2 张
     session.plot(CurveRequest(dataset_id=dataset_id))                                  # 批次 2：全部样品一张
     session.plot(BarRequest(dataset_id=dataset_id, reduce='mean'))                     # 批次 3：柱状图

@@ -8,6 +8,9 @@ from typing import overload
 
 import numpy as np
 
+from .errors import PlotlibIndexError, PlotlibKeyError, PlotlibRuntimeError, PlotlibTypeError, PlotlibValueError
+from .i18n import join
+
 # 参与列元数据变更检测的字段。
 _META_FIELDS = ('names', 'units', 'sample_idx', 'channel_idx', 'local_idx', 'father_idx', 'initial_idx')
 
@@ -24,14 +27,14 @@ def _is_index(value) -> bool:
 def _require_str(field: str, value) -> str:
     """`Column` 的名字、单位只收字符串。"""
     if not isinstance(value, str):
-        raise TypeError(f"列的 {field} 只收字符串，实际是 {value!r}（{type(value).__name__}）")
+        raise PlotlibTypeError('dataset.field_not_str', field=field, value=value, type=type(value).__name__)
     return value
 
 
 def _require_sample_idx(value) -> int:
     """`Column` 的样品号只收整数（规则见 `_is_index`），NumPy 整数转成 ``int``。"""
     if not _is_index(value):
-        raise TypeError(f"列的 sample_idx 只收整数，实际是 {value!r}（{type(value).__name__}）")
+        raise PlotlibTypeError('dataset.sample_idx_type', value=value, type=type(value).__name__)
     return int(value)
 
 
@@ -183,7 +186,7 @@ class Column:
             不是列的字段名。
         """
         if key not in self._ALLOWED_KEYS and key not in ('local_idx', 'channel_idx', 'father_idx', 'initial_idx'):
-            raise KeyError(f"列没有字段 '{key}'")
+            raise PlotlibKeyError('dataset.no_field', key=key)
         return getattr(self, key)
 
     def __setitem__(self, key, value):
@@ -196,7 +199,7 @@ class Column:
             字段不存在或只读（索引类字段由数据集维护）。
         """
         if key not in self._ALLOWED_KEYS:
-            raise KeyError(f"不能修改列的 '{key}'：只能改 {sorted(self._ALLOWED_KEYS)}")
+            raise PlotlibKeyError('dataset.field_read_only', key=key, allowed=sorted(self._ALLOWED_KEYS))
         setattr(self, key, value)
 
 
@@ -236,7 +239,7 @@ class ColumnList:
         if idx < 0:
             idx = len(self) + idx
         if idx < 0 or idx >= len(self):
-            raise IndexError(f"列号 {idx} 超出范围（共 {len(self)} 列）")
+            raise PlotlibIndexError('dataset.column_out_of_range', index=idx, count=len(self))
         return Column(self._dataset, idx)
 
     def __len__(self) -> int:
@@ -451,8 +454,8 @@ class DataSet():
         lengths = {field: len(getattr(self, field))
                    for field in ('names', 'units', 'sample_idx', 'father_idx', 'initial_idx')}
         if any(length != self.data.shape[1] for length in lengths.values()):
-            detail = '，'.join(f"{field} {length}" for field, length in lengths.items())
-            raise RuntimeError(f"数据解析错误：数据维度与元数据不匹配（数据 {self.data.shape[1]} 列；{detail}）")
+            raise PlotlibRuntimeError('dataset.metadata_mismatch', columns=self.data.shape[1],
+                                      detail=join(f"{field} {length}" for field, length in lengths.items()))
         self.local_idx = list(range(self.data.shape[1]))
 
         # 先补全索引，再计算样品数和通道号。
@@ -530,10 +533,8 @@ class DataSet():
         for i, channel in enumerate(channels):
             unit = self.units[i]
             if channel in unit_by_channel and unit_by_channel[channel] != unit:
-                raise RuntimeError(
-                    f"同一通道的单位不一致：通道 {channel} 已经是 '{unit_by_channel[channel]}'，"
-                    f"第 {i} 列（样品 {self.sample_idx[i]}）却是 '{unit}'"
-                )
+                raise PlotlibRuntimeError('dataset.unit_mismatch', channel=channel, expected=unit_by_channel[channel],
+                                          column=i, sample=self.sample_idx[i], unit=unit)
             unit_by_channel[channel] = unit
     
     def sort_columns(self) -> DataSet:
@@ -655,7 +656,7 @@ class DataSet():
             'channels': self.channel_idx,
         }
         if method not in attr_map:
-            raise ValueError(f"不支持的遍历方式: '{method}'，可选: {list(attr_map.keys())}")
+            raise PlotlibValueError('dataset.iter_method', method=method, choices=list(attr_map))
 
         # 按属性值首次出现的顺序分组，组内保留原始列顺序。
         groups: dict = {}

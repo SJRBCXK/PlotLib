@@ -24,6 +24,9 @@ from pathlib import Path
 from string import Template
 from typing import TYPE_CHECKING, Any
 
+from .errors import PlotlibValueError
+from .i18n import tr
+
 if TYPE_CHECKING:
     import plotly.graph_objects as go
 
@@ -62,9 +65,7 @@ def figure_size(fig: go.Figure) -> tuple[int, int]:
     width = layout.get("width") or template_layout.get("width")
     height = layout.get("height") or template_layout.get("height")
     if not (width and height):
-        raise ValueError(
-            "图需要固定的 width 和 height（在 layout 或 Plotly 模板中设置），才能按固定尺寸缩放"
-        )
+        raise PlotlibValueError('html_export.size_required')
     return int(width), int(height)
 
 
@@ -74,19 +75,51 @@ def build_fit_html(
     side_html: str | None = None,
     side_width: int = 300,
     gap: int = 24,
-    title: str = "Plotly 图表",
+    title: str | None = None,
     include_plotlyjs: bool | str = True,
     config: dict | None = None,
 ) -> str:
     """
-    返回完整页面的 HTML 字符串。参数说明见 `write_fit_html`。
+    返回随窗口等比缩放的完整 HTML 页面。
 
     默认关闭 Plotly 的 ``responsive``，由页面容器统一缩放图表和侧栏。
+
+    Parameters
+    ----------
+    fig : `plotly.graph_objects.Figure`
+        在布局或模板中指定固定像素宽高的图形。
+    side_html : str or None, default: None
+        右侧面板的 HTML 片段。省略时只显示图表。
+    side_width : int, default: 300
+        侧栏宽度，单位为逻辑像素。
+    gap : int, default: 24
+        图与侧栏的间距，单位为逻辑像素。
+    title : str or None, default: None
+        网页标题。省略或传入 None 时，按照 `~plotlib.set_language` 设定的语言
+        使用「Plotly figure」或「Plotly 图表」。显式传入的标题按文本写入。
+    include_plotlyjs : bool or str, default: True
+        ``True`` 将 Plotly.js 内嵌到页面，``'cdn'`` 从 CDN 加载。
+    config : dict or None, default: None
+        传给 Plotly 的配置，可覆盖默认的 ``responsive=False``。
 
     Returns
     -------
     str
         包含图表、缩放脚本及可选侧栏的完整 HTML 页面。
+
+    Raises
+    ------
+    ValueError
+        图形缺少固定的像素宽度或高度。
+
+    Examples
+    --------
+    >>> import plotly.graph_objects as go
+    >>> from plotlib.html_export import build_fit_html
+    >>> fig = go.Figure(layout={"width": 640, "height": 480})
+    >>> page = build_fit_html(fig, title="样品曲线")
+    >>> "<title>样品曲线</title>" in page
+    True
     """
     plot_width, plot_height = figure_size(fig)
 
@@ -104,7 +137,7 @@ def build_fit_html(
 
     shell = Template(SHELL_TEMPLATE.read_text(encoding="utf-8"))
     return shell.substitute(
-        title=html.escape(title),
+        title=html.escape(tr('html_export.default_title') if title is None else title),
         canvas_width=canvas_width,
         canvas_height=plot_height,
         plot_width=plot_width,
@@ -123,7 +156,7 @@ def write_fit_html(
     side_html: str | None = None,
     side_width: int = 300,
     gap: int = 24,
-    title: str = "Plotly 图表",
+    title: str | None = None,
     include_plotlyjs: bool | str = True,
     config: dict | None = None,
 ) -> Path:
@@ -143,8 +176,9 @@ def write_fit_html(
         面板宽度（逻辑像素）。
     gap : int, default: 24
         图与面板之间的间距（逻辑像素）。
-    title : str, default: 'Plotly 图表'
-        网页标题。写入时转换为 HTML 文本。
+    title : str or None, default: None
+        网页标题，按文本写入。省略或传入 None 时，按照 `~plotlib.set_language` 设定的语言
+        使用「Plotly figure」或「Plotly 图表」。
     include_plotlyjs : bool or str, default: True
         ``True`` 将 Plotly.js 内嵌到文件中，支持离线打开。``'cdn'`` 从 CDN 加载。
     config : dict, optional

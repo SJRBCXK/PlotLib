@@ -12,7 +12,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 
-from conftest import write_samples_file
+from conftest import add_groups, write_samples_file
 from plotlib import AxesFormatter, AxisStyle, BarStyle, ColorbarStyle, DataPlotter, Group, Layer, LineStyle
 from plotlib.formatters import make_axes_formatter
 from plotlib.plan import sample_name
@@ -317,7 +317,7 @@ class DataPlotterLike:
 
 
 def test_session_dataset_group_batch_actions(tmp_path):
-    """改名 / 删除数据集、分组的增删改、删除批次：成功时改好再通知，失败时状态和通知都不变。"""
+    """改名 / 删除数据集、删除分组、删除批次：成功时改好再通知，失败时状态和通知都不变。"""
     session = Session()
     heard = []
     session.subscribe(lambda topic, item_id: heard.append((topic, item_id)))
@@ -331,19 +331,15 @@ def test_session_dataset_group_batch_actions(tmp_path):
             action()
         assert (session.entry(a).groups.to_config(), dict(session.datasets), dict(session.batches), list(heard)) == before
 
-    # 分组：新增（调用方的字典不被改动）、编辑（补丁：None 删键，没动过的和自定义字段保留）、删除
-    config = {'A': {'num': (0, 1), 'linestyle': 'dash', 'color': '#1e40af', 'note': '对照'}}
-    session.add_group(a, config)
-    assert config['A']['num'] == (0, 1)
-    session.edit_group(a, 'A', {'color': None, 'marker': 'circle'})
-    assert session.entry(a).groups.to_config() == {
-        'A': {'num': [0, 1], 'linestyle': 'dash', 'note': '对照', 'marker': 'circle'}}
-    unchanged(lambda: session.add_group(a, {'A': {'num': [2]}}), ValueError)           # 组名已存在
-    unchanged(lambda: session.edit_group(a, 'A', {'linestyle': 'wavy'}), ValueError)   # 不认识的线型
-    unchanged(lambda: session.edit_group(a, 'Z', {}), ValueError)                      # 没有这个分组
+    # 分组：删除（新建、修改由编组工作台整份保存，见 test_replace_groups_checks_base_then_swaps）
+    add_groups(session, a, {'A': {'num': [0, 1]}, 'B': {'num': [2]}})
+    heard.clear()
+    unchanged(lambda: session.delete_group(a, 'Z'), ValueError)                       # 没有这个分组
     session.delete_group(a, 'A')
-    assert session.entry(a).groups.names == []
-    assert heard == [('groups', a)] * 3
+    assert session.entry(a).groups.names == ['B']
+    assert heard == [('groups', a)]
+    session.delete_group(a, 'B')
+    heard.clear()
 
     # 数据集改名：换成新条目，数据和分组还是原来的对象
     old = session.entry(a)
@@ -364,6 +360,47 @@ def test_session_dataset_group_batch_actions(tmp_path):
     with pytest.raises(KeyError):
         session.entry(a)
     assert session.load(write_file(tmp_path, 'b.csv', 2), columns_per_sample=4) == a + 1
+
+
+def test_replace_groups_checks_base_then_swaps(tmp_path):
+    """整份替换分组：当前分组与底稿（含组序）一致才换，一次通知；底稿过期或配置无效时分组不变、不通知。"""
+    session = Session()
+    heard = []
+    session.subscribe(lambda topic, item_id: heard.append((topic, item_id)))
+    a = session.load(write_file(tmp_path, 'a.csv', 4), columns_per_sample=4)
+    add_groups(session, a, {'A': {'num': [0, 1], 'note': '对照'}, 'B': {'num': [2]}})
+    base = session.entry(a).groups.to_config()
+    heard.clear()
+
+    def saved():
+        return list(session.entry(a).groups.to_config().items())     # 带组序
+
+    # 失败：分组、通知都不变
+    reordered = dict(reversed(base.items()))                         # 内容相同、组序不同，也算已在别处修改
+    failures = [
+        ({'A': {'num': [0]}}, {'A': base['A']}),                     # 底稿里有 B，当前没有：别处删了 B
+        ({'A': {'num': [0]}}, reordered),
+        ({'A': {'num': [9]}}, base),                                 # 样品不存在，库报错
+        ({'A': {'num': [0], 'linestyle': 'wavy'}}, base),            # 不认识的线型
+    ]
+    for config, stale in failures:
+        before = saved()
+        with pytest.raises(ValueError):
+            session.replace_groups(a, config, base=stale)
+        assert saved() == before and heard == [], config
+
+    # 成功：改名（A → 对照组，自定义字段跟着走）、改样式、调组序、样品跨组重叠、删掉 B
+    config = {'新组': {'num': (3, 0), 'linestyle': 'dash'},
+              '对照组': {'num': [0, 1], 'note': '对照', 'color': '#1e40af'}}
+    session.replace_groups(a, config, base=base)
+    assert saved() == [('新组', {'num': [3, 0], 'linestyle': 'dash'}),
+                       ('对照组', {'num': [0, 1], 'note': '对照', 'color': '#1e40af'})]
+    assert config['新组']['num'] == (3, 0)                            # 调用方的字典不被改动
+    assert heard == [('groups', a)]
+
+    # 换过一次后，旧底稿就过期了
+    with pytest.raises(ValueError):
+        session.replace_groups(a, base, base=base)
 
 
 def test_backend_modules_do_not_load_qt():

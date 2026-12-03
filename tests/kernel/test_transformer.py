@@ -14,6 +14,9 @@ from typing import Any
 import numpy as np
 import pytest
 
+from conftest import raises_key
+
+from plotlib.errors import PlotlibRuntimeError, PlotlibTypeError, PlotlibValueError
 from plotlib.processor import DataTransformer, Reduction
 
 ZS_RE = "Zs'(ohm)"
@@ -107,9 +110,10 @@ def test_apply_naming_func_sample_idx_must_be_one_int(eis_dataset, sample_idx):
 
     列表、小数和布尔值触发带字段名的 TypeError，便于定位命名函数的返回值。
     """
-    with pytest.raises(TypeError, match='sample_idx 只收一个整数'):
+    with pytest.raises(PlotlibTypeError) as caught:
         DataTransformer(eis_dataset).apply(lambda d: d, indicies=[1, 2],
                                            naming_func=lambda: {'sample_idx': sample_idx})
+    assert (caught.value.key, caught.value.values) == ('processor.naming_sample_idx', {'value': sample_idx})
 
 
 def test_apply_with_column_objects(eis_dataset):
@@ -190,11 +194,13 @@ def test_norm_order_must_be_nonzero_integer(eis_dataset):
     零触发 ValueError，小数、布尔值和字符串触发 TypeError。参数校验失败时不新增结果。
     """
     t = DataTransformer(eis_dataset)
-    wrong: list[tuple[Any, type[Exception]]] = [      # 故意传错类型，标成 Any
-        (0, ValueError), (np.int64(0), ValueError), (2.5, TypeError), (True, TypeError), ('2', TypeError)]
-    for order, error in wrong:
-        with pytest.raises(error, match='order'):
+    zero, not_int = (PlotlibValueError, 'processor.norm_order_zero'), (PlotlibTypeError, 'processor.norm_order_type')
+    wrong: list[tuple[Any, tuple]] = [      # 故意传错类型，标成 Any
+        (0, zero), (np.int64(0), zero), (2.5, not_int), (True, not_int), ('2', not_int)]
+    for order, (error, key) in wrong:
+        with pytest.raises(error) as caught:
             t.Norm(order=order, indicies=[1, 2])
+        assert caught.value.key == key, order
         assert t.result_dataset.names == [], order
     np.testing.assert_allclose(t.Norm(order=np.int64(2), indicies=[1, 2], extended=False).data.ravel(),
                                np.sqrt([101, 404, 909]))
@@ -276,11 +282,11 @@ def test_failed_transform_keeps_sample_counter():
     def boom():
         raise ValueError("命名失败")
 
-    failures = [   # 失败的计算、报的错
-        (lambda t: t.apply(new_sample=True, input_unit='A'), RuntimeError, '单位不一致'),   # 新样品落在通道 0，和 V 冲突
-        (lambda t: t.Norm(new_sample=True, norm_unit='A'), RuntimeError, '单位不一致'),
+    failures = [   # 失败的计算、报的错（库的报错写键，回调自己的报错写原话）
+        (lambda t: t.apply(new_sample=True, input_unit='A'), RuntimeError, 'dataset.unit_mismatch'),   # 新样品落在通道 0，和 V 冲突
+        (lambda t: t.Norm(new_sample=True, norm_unit='A'), RuntimeError, 'dataset.unit_mismatch'),
         (lambda t: t.apply(new_sample=True, naming_func=boom), ValueError, '命名失败'),
-        (lambda t: t.apply(new_sample=True, input_name=['a', 'b']), RuntimeError, '元数据不匹配'),  # 一列给了两个名字
+        (lambda t: t.apply(new_sample=True, input_name=['a', 'b']), RuntimeError, 'dataset.metadata_mismatch'),  # 一列给了两个名字
     ]
 
     def fresh():
@@ -293,8 +299,9 @@ def test_failed_transform_keeps_sample_counter():
     assert expected == [1, 2]
     for i, (fail, error, message) in enumerate(failures):
         t = fresh()
-        with pytest.raises(error, match=message):
+        with pytest.raises(error) as caught:
             fail(t)
+        assert getattr(caught.value, 'key', str(caught.value)) == message, i
         assert t.apply(new_sample=True, input_unit='V').sample_idx == expected, i
         assert (t._next_new_sample, t.num_samples) == (reference._next_new_sample, reference.num_samples), i
 
@@ -312,7 +319,7 @@ def test_transformer_reads_current_dataset():
     col = ds.column[0]
     ds.units[0] = 'ms'
     for call in (lambda: t.apply(indicies=0), lambda: t.apply(column=[col])):
-        with pytest.raises(RuntimeError, match='单位不一致'):
+        with raises_key(PlotlibRuntimeError, 'dataset.unit_mismatch'):
             call()
 
 
@@ -374,8 +381,11 @@ def test_reduce_statistics():
 
     # None：每列至多一个有效值，原样取出；多于一个时报错，信息带样品、单位和个数
     np.testing.assert_array_equal(DataTransformer(data).Reduce(None, indicies=[1, 3]).data, [[7, nan]])
-    with pytest.raises(ValueError, match=r"S3.*F\(N\).*3 个"):
+    with pytest.raises(PlotlibValueError) as caught:
         DataTransformer(data).Reduce(None)
+    assert (caught.value.key, caught.value.values['count']) == ('processor.reduce_ambiguous', 3)
+    where = str(caught.value.values['where'])
+    assert 'S3' in where and 'F(N)' in where
 
     # 写法不对、函数返回的不是一个实数（数组、字符串、None、复数），都在汇总时报错
     for how, error in (('avg', ValueError), (3, TypeError), (lambda v: v, TypeError),
@@ -384,8 +394,9 @@ def test_reduce_statistics():
             DataTransformer(data).Reduce(how)       # type: ignore[arg-type]
 
     complex_data = DataSet().form_array(np.array([[1 + 1j]]), ['A'], ['u'], 0)
-    with pytest.raises(TypeError, match='复数'):
+    with pytest.raises(PlotlibTypeError) as caught:
         DataTransformer(complex_data).Reduce('mean')
+    assert caught.value.key == 'processor.reduce_complex'
 
     # 来自两个数据集、长度不同的列：逐列先算成一个值再组装，不在拼原始列时出错
     a = DataSet().form_array(np.array([2, 4]), ['A'], ['u'], 0)

@@ -13,6 +13,8 @@ from typing import overload
 
 import numpy as np
 from .dataset import DataSet, _is_index
+from .errors import PlotlibTypeError, PlotlibValueError, error_like
+from .i18n import tr
 from .processor import DataProcessLayer, Reduction, check_reduction, reduce_values
 from .style import check_color, check_hatch, check_linestyle, check_marker
 
@@ -43,6 +45,15 @@ def _ordinal(n: int) -> str:
     """
     suffix = 'th' if n % 100 in (11, 12, 13) else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')
     return f'{n}{suffix}'
+
+
+def _positive_int(name: str, value) -> int:
+    """`GroupBuilder.split` 的整数参数：要是整数（``bool`` 不算）且至少为 1，返回 Python ``int``。"""
+    if value is None or not _is_index(value):
+        raise PlotlibTypeError('group.split_not_integer', name=name, value=value)
+    if value < 1:
+        raise PlotlibValueError('group.split_below_one', name=name, value=value)
+    return int(value)
 
 
 def _linestyle(index: int):
@@ -119,41 +130,31 @@ def _check_group(group_name, group_config, available: set[int]) -> list[int]:
         信息里都带分组名。
     """
     if not isinstance(group_config, dict):
-        raise TypeError(
-            f"数据分组配置错误：'{group_name}' 的配置必须是字典，正确写法示例：{{'num': [...]}}"
-        )
+        raise PlotlibTypeError('group.config_not_dict', group=group_name)
 
     if 'num' not in group_config:
-        raise ValueError(f"数据分组配置错误：'{group_name}' 缺少 'num' 键。")
+        raise PlotlibValueError('group.num_missing', group=group_name)
 
     raw = group_config['num']
     if not (_is_index(raw) or isinstance(raw, _NUM_CONTAINERS)):
-        raise TypeError(
-            f"数据分组配置错误：'{group_name}' 的 'num' 类型不支持：{type(raw).__name__}"
-        )
+        raise PlotlibTypeError('group.num_type', group=group_name, type=type(raw).__name__)
     if not _is_index(raw):
         # 转换为 int 前校验元素类型，避免截断或隐式转换；bool 不算整数（True 会被当成样品 1）。
         bad = [i for i in raw if not _is_index(i)]
         if bad:
-            raise TypeError(
-                f"数据分组配置错误：'{group_name}' 的 'num' 含非整数元素：{bad[0]!r}"
-            )
+            raise PlotlibTypeError('group.num_not_integer', group=group_name, value=bad[0])
 
     num = _resolve_num(raw)
     if not num:
-        raise ValueError(f"数据分组配置错误：'{group_name}' 的 'num' 为空。")
+        raise PlotlibValueError('group.num_empty', group=group_name)
 
     duplicates = [item for item, count in Counter(num).items() if count > 1]
     if duplicates:
-        raise ValueError(
-            f"数据分组配置错误：'{group_name}' 的 'num' 含重复样品号：{duplicates[0]!r}"
-        )
+        raise PlotlibValueError('group.num_duplicate', group=group_name, sample=duplicates[0])
 
     if not set(num).issubset(available):
         missing = sorted(set(num) - available)
-        raise ValueError(
-            f"数据分组配置错误：'{group_name}' 的 'num' 包含不存在的样品号：{missing}，已有样品号：{sorted(available)}"
-        )
+        raise PlotlibValueError('group.num_unknown', group=group_name, missing=missing, available=sorted(available))
 
     # 样式值由绘图后端转换，此处仅校验。
     for field, check in _STYLE_CHECKS.items():
@@ -161,8 +162,8 @@ def _check_group(group_name, group_config, available: set[int]) -> list[int]:
             try:
                 check(group_config[field])
             except (TypeError, ValueError) as error:
-                # 保留异常类型，并补充分组名和字段名。
-                raise type(error)(f"数据分组配置错误：'{group_name}' 的 '{field}'：{error}") from error
+                # 保留异常类型，并补充分组名和字段名；样式检查的原话作为 detail。
+                raise error_like(error, 'group.style_invalid', group=group_name, field=field, detail=error) from error
 
     return num
     
@@ -234,10 +235,7 @@ class Group():
         ``__init__``、`add`、`set` 共用，保证三处规则完全一致。样品号每次现查数据集，不存快照。
         """
         if not isinstance(group_config, dict):
-            raise TypeError(
-                "数据分组配置错误：分组配置必须是字典 {分组名: {'num': [...]}}，"
-                f"实际是 {type(group_config).__name__}"
-            )
+            raise PlotlibTypeError('group.configs_not_dict', type=type(group_config).__name__)
         # 使用数据集当前的样品号，支持创建分组后继续扩展数据集。
         available = set(self.dataset.ensure_updated().sample_idx)
         return {name: _check_group(name, config, available) for name, config in group_config.items()}
@@ -255,13 +253,8 @@ class Group():
     def _require(self, group_name: str) -> dict:
         """取出已有分组的内部配置（不是副本），供读接口和 `delete` 共用；分组不存在时报 `ValueError`。"""
         if group_name not in self._config:
-            raise ValueError(f"数据分组配置错误：缺少 '{group_name}' 组。")
+            raise PlotlibValueError('group.not_found', group=group_name)
         return self._config[group_name]
-
-    @staticmethod
-    def _quoted(names) -> str:
-        """报错信息里的分组名列表：``'A', 'B'``。"""
-        return ', '.join(f"'{name}'" for name in names)
 
     # ── 读：都返回副本，改返回值不影响 Group ─────────────────────
 
@@ -339,9 +332,7 @@ class Group():
         nums = self._validated(group_config)
         existing = [name for name in nums if name in self._config]
         if existing:
-            raise ValueError(
-                f"数据分组配置错误：分组 {self._quoted(existing)} 已存在；替换已有分组请用 set。"
-            )
+            raise PlotlibValueError('group.add_existing', groups=existing)
         self._config.update(self._write_back(group_config, nums))
         return self
 
@@ -367,9 +358,7 @@ class Group():
         nums = self._validated(group_config)
         missing = [name for name in nums if name not in self._config]
         if missing:
-            raise ValueError(
-                f"数据分组配置错误：分组 {self._quoted(missing)} 不存在；新增分组请用 add。"
-            )
+            raise PlotlibValueError('group.set_missing', groups=missing)
         self._config.update(self._write_back(group_config, nums))
         return self
 
@@ -476,9 +465,7 @@ class Group():
                     if selected.sample_idx[i] == sample
                 ]
                 if not col_positions:
-                    raise ValueError(
-                        f"组 '{group_name}' 中 sample_idx={sample} 无匹配列。"
-                    )
+                    raise PlotlibValueError('group.no_columns', group=group_name, sample=sample)
                 slice_ds = DataProcessLayer(dataset=selected).getdata(
                     varlist_idx=col_positions,
                     father_dataset=selected
@@ -488,9 +475,7 @@ class Group():
             # 验证各切片列数一致
             col_counts = [s.data.shape[1] for s in slices]
             if len(set(col_counts)) != 1:
-                raise ValueError(
-                    f"组 '{group_name}' 各切片列数不一致：{col_counts}"
-                )
+                raise PlotlibValueError('group.column_count_mismatch', group=group_name, counts=col_counts)
 
             result_data = np.asarray(callback(*slices))
             if result_data.ndim == 0:
@@ -586,19 +571,20 @@ class Group():
                 for sample in self.sample_ids(group_name):
                     position = positions.get((sample, channel))
                     if position is None:
-                        raise ValueError(f"分组 '{group_name}' 的样品号 {sample} 没有通道 {channel}")
+                        raise PlotlibValueError('group.channel_missing', group=group_name, sample=sample, channel=channel)
                     sample_values.append(reduce_values(
                         dataset.data[:rows, position], within,
-                        where=f"分组 '{group_name}' 里样品 {dataset.names[position]}（样品号 {sample}）的 {dataset.units[position]} "))
+                        where=tr('group.where_sample', group=group_name, name=dataset.names[position], sample=sample,
+                                 unit=dataset.units[position])))
                 unit = dataset.units[positions[(self.sample_ids(group_name)[0], channel)]]
                 # 在组内汇总前拦截无穷大，避免相反符号的无穷大求均值时产生 NaN。
                 for sample, value in zip(self.sample_ids(group_name), sample_values):
                     if np.isinf(value):
                         name = dataset.names[positions[(sample, channel)]]
-                        raise ValueError(f"分组 '{group_name}' 里样品 {name}（样品号 {sample}）的 {unit} 汇总出 {value}："
-                                         "样品汇总值是无穷大时，组内跨样品统计没有意义")
+                        raise PlotlibValueError('group.infinite_value', group=group_name, name=name, sample=sample,
+                                                unit=unit, value=value)
                 for row, one in zip(result_rows, hows):
-                    row.append(reduce_values(sample_values, one, where=f"分组 '{group_name}' 的 {unit} 跨样品"))
+                    row.append(reduce_values(sample_values, one, where=tr('group.where_across', group=group_name, unit=unit)))
                 units.append(unit)
 
             for result, row in zip(results, result_rows):
@@ -621,8 +607,7 @@ class Group():
         cb_name = getattr(callback, '__name__', 'calc')
         available = len(slices[0].units)
         if n_cols > available:
-            raise ValueError(f"分组 '{group_name}' 的计算结果有 {n_cols} 列，比输入的 {available} 列多，"
-                             "默认命名取不到多出那几列的单位；请提供 naming(slices, result_data) -> (names, units)")
+            raise PlotlibValueError('group.naming_required', group=group_name, columns=n_cols, available=available)
 
         names = [f"{group_name}_{cb_name}"] * n_cols
 
@@ -746,24 +731,16 @@ class GroupBuilder:
         {'3rd': {'num': [5], 'linestyle': 'dashdot'}, '4th': {'num': [6], 'linestyle': 'dot'}}
         """
         if (groups is None) == (size is None):
-            raise ValueError("groups 和 size 要给一个且只给一个：groups 是组数，size 是每组的样品数")
+            raise PlotlibValueError('group.split_groups_or_size')
         # 即使样品为空，也要校验分组参数的类型与范围。
-        name, meaning, count = ('groups', '组数', groups) if groups is not None else ('size', '每组的样品数', size)
-        if count is None or not _is_index(count):
-            raise TypeError(f"{name} 是{meaning}，应为整数，收到 {count!r}")
-        if count < 1:
-            raise ValueError(f"{name} 是{meaning}，至少为 1，收到 {count}")
-        count = int(count)
-        if not _is_index(start):
-            raise TypeError(f"start 是第一组的序号，应为整数，收到 {start!r}")
-        if start < 1:
-            raise ValueError(f"start 是第一组的序号，至少为 1，收到 {start}")
+        count = _positive_int('groups', groups) if groups is not None else _positive_int('size', size)
+        _positive_int('start', start)
         samples = self._checked(samples)
         if not samples:
             return {}
         if groups is not None:
             if count > len(samples):
-                raise ValueError(f"groups 是组数，应在 1 到样品数 {len(samples)} 之间，收到 {groups}")
+                raise PlotlibValueError('group.split_too_many_groups', count=len(samples), value=groups)
             base, extra = divmod(len(samples), count)
             sizes = [base + (i < extra) for i in range(count)]        # 余数从前往后每组多一个
         else:
@@ -841,12 +818,12 @@ class GroupBuilder:
             return sorted(available)
         wrong_type = [sample for sample in samples if not _is_index(sample)]
         if wrong_type:
-            raise TypeError(f"样品号要是整数，收到 {wrong_type}")
+            raise PlotlibTypeError('group.samples_not_integer', samples=wrong_type)
         samples = [int(sample) for sample in samples]
         unknown = [sample for sample in samples if sample not in available]
         if unknown:
-            raise ValueError(f"数据集里没有样品 {unknown}")
+            raise PlotlibValueError('group.samples_unknown', samples=unknown)
         repeated = sorted(sample for sample, count in Counter(samples).items() if count > 1)
         if repeated:
-            raise ValueError(f"样品 {repeated} 重复出现")
+            raise PlotlibValueError('group.samples_repeated', samples=repeated)
         return samples

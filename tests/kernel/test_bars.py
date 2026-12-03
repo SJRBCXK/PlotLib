@@ -12,10 +12,11 @@ import matplotlib.pyplot as plt
 import numpy as np
 import plotly.colors as plyc
 import pytest
-from conftest import bar_data
+from conftest import bar_data, raises_key
 from matplotlib.colors import to_rgba
 
 from plotlib.dataset import DataSet
+from plotlib.errors import PlotlibRuntimeError, PlotlibValueError
 from plotlib.formatters import combine_formatters, make_bar_formatter
 from plotlib.group import Group
 from plotlib.plot_spec import AxesFormatter, BarMode, BarStyle
@@ -89,31 +90,31 @@ def test_bar_entry_checks():
         return values[0]
 
     cases = [
-        (lambda: plotter.plot_bars(0, x='channel', series='channel'), "x 和 series"),
-        (lambda: plotter.plot_bars(0, x='samples'), "'sample'、'group'、'channel'"),        # pyright: ignore[reportArgumentType]
-        (lambda: no_groups.plot_bars(0, x='group', reduce='mean'), '要有分组'),
-        (lambda: plotter.plot_bars([0, 0], reduce='mean'), '重复'),
-        (lambda: plotter.plot_bars(0, reduce='mean', width=float('nan')), 'width'),
-        (lambda: plotter.plot_bars(0, reduce='mean', width=1.5), 'width'),
-        (lambda: plotter.plot_bars(0, mode='overlay', reduce='mean'), 'mode'),              # pyright: ignore[reportArgumentType]
-        (lambda: plotter.plot_bars(0), '3 个有效值'),                                        # 样品 3 的 F 有 3 行，没写 reduce
-        (lambda: plotter.plot_bars(1, reduce='max', errors='std'), "reduce='mean'"),
-        (lambda: plotter.plot_bars(0, x='group', reduce='mean', errors={0: 3}), '误差字典'),
-        (lambda: DataPlotter(negative).plot_bars(0, reduce='first', errors={0: 3}), '负数'),
-        (lambda: plotter.plot_bars(0, reduce='first', errors={1: 3}), '不在 channels'),
-        (lambda: DataPlotter(infinite).plot_bars(0, reduce='first'), r'S3.*F\(N\).*无穷'),   # NaN 才表示缺数据
-        (lambda: DataPlotter(opposite).plot_bars(0, reduce='mean'), r'S3.*F\(N\).*无穷'),
-        (lambda: plotter.plot_bars(0, reduce='mean', errors='std', ), '没有一根柱'),  # 改 plotrange 见下
-        (lambda: plotter.plot_bars(0, reduce=counting, formatters={'right': AxesFormatter()}), '左轴'),
-        (lambda: plotter.plot_bars(0, reduce=counting, formatters=AxesFormatter(lines=print)), 'lines'),
-        (lambda: plotter.plot_bars(0, reduce=counting, formatters=AxesFormatter(scatter=print)), 'scatter'),
-        (lambda: plotter.plot_bars(0, reduce=counting, styles={9: BarStyle()}), 'styles'),
-        (lambda: plotter.plot(formatters=AxesFormatter(bars=print)), 'bars'),
+        (lambda: plotter.plot_bars(0, x='channel', series='channel'), 'plan.bar_x_series'),
+        (lambda: plotter.plot_bars(0, x='samples'), 'plan.bar_dimension'),        # pyright: ignore[reportArgumentType]
+        (lambda: no_groups.plot_bars(0, x='group', reduce='mean'), 'plan.bar_group_without_groups'),
+        (lambda: plotter.plot_bars([0, 0], reduce='mean'), 'plan.channels_duplicate'),
+        (lambda: plotter.plot_bars(0, reduce='mean', width=float('nan')), 'plan.bar_width_range'),
+        (lambda: plotter.plot_bars(0, reduce='mean', width=1.5), 'plan.bar_width_range'),
+        (lambda: plotter.plot_bars(0, mode='overlay', reduce='mean'), 'plan.bar_mode'),              # pyright: ignore[reportArgumentType]
+        (lambda: plotter.plot_bars(0), 'processor.reduce_ambiguous'),                       # 样品 3 的 F 有 3 行，没写 reduce
+        (lambda: plotter.plot_bars(1, reduce='max', errors='std'), 'plan.errors_need_mean'),
+        (lambda: plotter.plot_bars(0, x='group', reduce='mean', errors={0: 3}), 'plan.error_dict_with_groups'),
+        (lambda: DataPlotter(negative).plot_bars(0, reduce='first', errors={0: 3}), 'processor.errors_negative'),
+        (lambda: plotter.plot_bars(0, reduce='first', errors={1: 3}), 'plan.error_keys'),
+        (lambda: DataPlotter(infinite).plot_bars(0, reduce='first'), 'plan.bar_value_infinite'),   # NaN 才表示缺数据
+        (lambda: DataPlotter(opposite).plot_bars(0, reduce='mean'), 'plan.bar_value_infinite'),
+        (lambda: plotter.plot_bars(0, reduce='mean', errors='std', ), 'plan.errors_none'),  # 改 plotrange 见下
+        (lambda: plotter.plot_bars(0, reduce=counting, formatters={'right': AxesFormatter()}), 'plotter.bars_left_only'),
+        (lambda: plotter.plot_bars(0, reduce=counting, formatters=AxesFormatter(lines=print)), 'plotter.bars_wrong_callbacks'),
+        (lambda: plotter.plot_bars(0, reduce=counting, formatters=AxesFormatter(scatter=print)), 'plotter.bars_wrong_callbacks'),
+        (lambda: plotter.plot_bars(0, reduce=counting, styles={9: BarStyle()}), 'plan.styles_keys'),
+        (lambda: plotter.plot(formatters=AxesFormatter(bars=print)), 'plotter.lines_with_bars_callback'),
     ]
     one_row = DataPlotter(data, plotrange=1)       # 每格只取 1 行：算不出标准差，没有一根柱有误差棒
-    cases[14] = (lambda: one_row.plot_bars(0, reduce='mean', errors='std'), '没有一根柱')
-    for call, message in cases:
-        with pytest.raises(ValueError, match=message):
+    cases[14] = (lambda: one_row.plot_bars(0, reduce='mean', errors='std'), 'plan.errors_none')
+    for call, key in cases:
+        with raises_key(PlotlibValueError, key):
             call()
     assert calls == []                              # 回调、样式写错时，汇总函数一次都没执行
     assert plt.get_fignums() == []
@@ -121,7 +122,7 @@ def test_bar_entry_checks():
     # 柱状图不支持滑块：两个入口都明确报错（滑块按样品切换曲线，柱状图的系列不是样品）
     plotly = DataPlotter(data, backend='plotly').plot_bars(0, reduce='mean')
     for add in (plotly.add_slider, plotly.add_page_slider):
-        with pytest.raises(RuntimeError, match='柱状图'):
+        with raises_key(PlotlibRuntimeError, 'plotter.slider_bars'):
             add()
 
 

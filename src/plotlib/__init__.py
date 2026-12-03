@@ -16,7 +16,10 @@ PlotLib 按样品和通道组织数据，并通过共同的绘图接口生成 Ma
 - `LineStyle`、`ScatterStyle`、`BarStyle`、`ColorbarStyle`、`AxisStyle`、`FrameStyle`、`LegendStyle`、`TickStyle`：
   折线、散点、柱状图、颜色条、坐标轴、边框、图例、刻度的样式；
 - `make_axes_formatter`、`make_lines_formatter`、`make_scatter_formatter`、`make_bar_formatter`、`make_legend_formatter`：
-  单根轴、折线、散点、柱状图、图例的格式化回调。
+  单根轴、折线、散点、柱状图、图例的格式化回调；
+- `available_fonts`：列出 Matplotlib 能用的字体（可只列含中文字形的），供 ``font_family`` 选用。
+- `set_language`：库的报错和提示用英文（默认）还是简体中文；
+- `PlotlibError`：库报错的基类，带键 ``key`` 和参数 ``values``，程序按键区分情形，不依赖文字。
 
 Examples
 --------
@@ -37,7 +40,10 @@ from .formatters import (
     make_lines_formatter,
     make_scatter_formatter,
 )
+from .errors import PlotlibError
+from .fonts import available_fonts
 from .group import Group, GroupBuilder
+from .i18n import set_language
 from .plan import color_positions
 from .plot_spec import (AxesFormatter, AxisStyle, BarStyle, ColorbarStyle, FrameStyle, Layer, LegendStyle, LineStyle,
                         ScatterMap, ScatterStyle, TickStyle)
@@ -70,5 +76,10 @@ __all__ = [
     'BarStyle',
     'ColorbarStyle',
     'TickStyle',
+    # 字体清单
+    'available_fonts',
+    # 报错的语言与异常基类
+    'set_language',
+    'PlotlibError',
 ]
 

@@ -34,11 +34,6 @@ class LayoutPreset:
     margins: dict[str, float] = field(default_factory=dict)
 
 
-# 两个后端均通过左轴回调配置整图图例。
-NO_LEGEND_MESSAGE = ("这根轴没有单独的图例：一张图只有一个图例，归左轴；"
-                     "图例回调请放在左侧（AxesFormatter(legend=...) 给 'left'，不要给 'right'）")
-
-
 # Matplotlib 的 multiline 和 xy 版式按默认图尺寸、字号和 Y 轴标签格式预留固定左边距。
 # 自定义图尺寸或使用较长的刻度标签时，可缩短标签格式或扩大左边距。
 LAYOUTS: dict[Layout, LayoutPreset] = {

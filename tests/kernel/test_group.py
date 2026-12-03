@@ -9,7 +9,7 @@
 ─────────────────────────────────────────────────────────────────
 本文件用到的写法（对应 learning/testing/LEARNING_PLAN.md 的 Step 1~3）：
   - assert                        断言结果（Step 1）
-  - pytest.raises(..., match=...) 断言必须报错，并检查报错文字（Step 2）
+  - pytest.raises(...) as caught  断言必须报错，并检查报错的键和参数（Step 2；报错文字随语言变，不比对原文）
   - @pytest.mark.parametrize      一个测试函数跑多组输入（Step 3）
 
 运行方式（在项目根目录 PlotLib/ 下）：
@@ -20,6 +20,7 @@ import numpy as np
 import pytest
 
 from plotlib.dataset import DataSet
+from plotlib.errors import PlotlibError, PlotlibTypeError, PlotlibValueError
 from plotlib.group import Group, GroupBuilder
 
 
@@ -99,27 +100,29 @@ def test_num_elements_must_be_integers(six_samples, num):
     容器本身合法、但元素不是整数时，也要报 TypeError 并指出组名。
     回归：曾经直接 int() 转换，[1.9] 被截成 [1]，写错的样品号静默变成另一个样品。
     """
-    with pytest.raises(TypeError, match="'A' 的 'num' 含非整数元素"):
+    with pytest.raises(PlotlibTypeError) as caught:
         Group(six_samples, {'A': {'num': num}})
+    assert (caught.value.key, caught.value.values['group']) == ('group.num_not_integer', 'A')
 
 
-@pytest.mark.parametrize("config", [
-    {'linestyle': 'dash'},              # 缺 num
-    {'num': []},                        # num 为空
-    {'num': 'abc'},                     # num 类型不对
-    [0, 1],                             # 简写：配置不是字典
-    {'num': [0, 0]},                    # 样品号重复
-    {'num': [9]},                       # 样品号不存在
-    {'num': [0], 'linestyle': '--'},    # 线型不是标准写法
-    {'num': [0], 'marker': 1},          # 标记类型不对
-    {'num': [0], 'color': 'tab:red'},   # 颜色不是标准写法
+@pytest.mark.parametrize("config, key", [
+    ({'linestyle': 'dash'},             'group.num_missing'),
+    ({'num': []},                       'group.num_empty'),
+    ({'num': 'abc'},                    'group.num_type'),
+    ([0, 1],                            'group.config_not_dict'),     # 简写：配置不是字典
+    ({'num': [0, 0]},                   'group.num_duplicate'),
+    ({'num': [9]},                      'group.num_unknown'),
+    ({'num': [0], 'linestyle': '--'},   'group.style_invalid'),       # 线型不是标准写法
+    ({'num': [0], 'marker': 1},         'group.style_invalid'),       # 标记类型不对
+    ({'num': [0], 'color': 'tab:red'},  'group.style_invalid'),       # 颜色不是标准写法
 ], ids=['missing', 'empty', 'bad_type', 'not_dict', 'duplicate', 'unknown_sample',
         'bad_linestyle', 'bad_marker', 'bad_color'])
-def test_error_message_names_the_group(six_samples, config):
-    """报错信息要指出是哪个组写错了——配置里有十几组时，这是定位问题的唯一线索。"""
-    # match 用正则在报错文字里搜索；组名带引号，避免误匹配到别的字符
-    with pytest.raises((ValueError, TypeError), match="'第3组'"):
+def test_error_message_names_the_group(six_samples, config, key):
+    """报错要指出是哪个组写错了——配置里有十几组时，这是定位问题的唯一线索。组名作为参数带在报错里。"""
+    with pytest.raises(PlotlibError) as caught:
         Group(six_samples, {'第3组': config})
+    assert (caught.value.key, caught.value.values['group']) == (key, '第3组')
+    assert "'第3组'" in str(caught.value)
 
 
 # ══════════════════════════════════════════════
@@ -176,9 +179,9 @@ def test_group_style_must_be_standard(eis_dataset, field, value, error):
     """样式字段只收标准写法：创建时就报错（不等到画图），信息里有分组名和写错的值。"""
     with pytest.raises(error) as excinfo:
         Group(eis_dataset, {'A': {'num': [0], field: value}})
-    message = str(excinfo.value)
-    assert "'A'" in message
-    assert repr(value) in message
+    assert isinstance(excinfo.value, PlotlibError) and excinfo.value.key == 'group.style_invalid'
+    assert (excinfo.value.values['group'], excinfo.value.values['field']) == ('A', field)
+    assert repr(value) in str(excinfo.value)        # 写错的值来自样式检查的原话
 
 
 def test_group_num_is_normalized(eis_dataset):
@@ -212,53 +215,35 @@ def test_group_source_config_is_normalized_but_not_regrouped(eis_dataset):
 # ══════════════════════════════════════════════
 # Group：创建时校验
 # ══════════════════════════════════════════════
-def test_group_shorthand_raises_type_error(eis_dataset):
-    """只接受完整写法；简写 {'A': [0, 1]} 要提示正确写法，而不是报「缺少 num」。"""
-    with pytest.raises(TypeError, match="'A'.*字典"):
-        Group(eis_dataset, {'A': [0, 1]})
-
-
-def test_group_missing_num_raises(eis_dataset):
-    """缺少必需成员字段时，分组创建报告配置错误。"""
-    with pytest.raises(ValueError, match="'A'.*'num'"):
-        Group(eis_dataset, {'A': {'linestyle': 'dash'}})
-
-
-def test_group_empty_num_raises(eis_dataset):
+def test_group_config_errors(eis_dataset):
     """
-    num 为空不能静默变成空分组。
-    回归：_check_group 曾复制当时 resolve_num 的检查，漏掉了「为空」这一条。
+    创建时的配置错误：报错类型、键和参数都对。简写 {'A': [0, 1]} 要提示正确写法，而不是报「缺少 num」；
+    num 为空不能静默变成空分组（回归：_check_group 曾漏掉「为空」）；同一分组里样品号重复没有实验意义；
+    样品号不存在时带上不存在的和已有的样品号。
     """
-    with pytest.raises(ValueError, match="'A'.*为空"):
-        Group(eis_dataset, {'A': {'num': []}})
-
-
-def test_group_unknown_sample_raises(eis_dataset):
-    """样品号不存在：创建时就报错，信息里有分组名、不存在的样品号、已有的样品号。"""
-    with pytest.raises(ValueError) as excinfo:
-        Group(eis_dataset, {'bad': {'num': [0, 5]}})
-    message = str(excinfo.value)
-    assert "'bad'" in message
-    assert '[5]' in message
-    assert '[0, 1, 2]' in message
-
-
-def test_group_duplicate_sample_raises(eis_dataset):
-    """同一分组里样品号重复没有实验意义（样品是最小单位）。"""
-    with pytest.raises(ValueError, match="'A'.*重复.*0"):
-        Group(eis_dataset, {'A': {'num': [0, 1, 0]}})
+    cases = [
+        ({'A': [0, 1]},                    PlotlibTypeError,  'group.config_not_dict', {'group': 'A'}),
+        ({'A': {'linestyle': 'dash'}},     PlotlibValueError, 'group.num_missing',     {'group': 'A'}),
+        ({'A': {'num': []}},               PlotlibValueError, 'group.num_empty',       {'group': 'A'}),
+        ({'A': {'num': [0, 1, 0]}},        PlotlibValueError, 'group.num_duplicate',   {'group': 'A', 'sample': 0}),
+        ({'bad': {'num': [0, 5]}},         PlotlibValueError, 'group.num_unknown',
+         {'group': 'bad', 'missing': [5], 'available': [0, 1, 2]}),
+        ({'A': {'num': 'abc'}},            PlotlibTypeError,  'group.num_type',        {'group': 'A', 'type': 'str'}),
+        ([('A', {'num': [0]})],            PlotlibTypeError,  'group.configs_not_dict', {'type': 'list'}),
+    ]
+    for config, error, key, values in cases:
+        with pytest.raises(error) as caught:
+            Group(eis_dataset, config)  # type: ignore[arg-type]
+        assert (type(caught.value), caught.value.key, caught.value.values) == (error, key, values), key
 
 
 def test_group_unknown_name_raises(eis_dataset):
     """查询未知组名时清楚提示该分组不存在。"""
     group = Group(eis_dataset, make_config())
-    with pytest.raises(ValueError, match="'C'"):
-        group.sample_ids('C')
-    with pytest.raises(ValueError, match="'C'"):
-        group.options('C')
-    for read in (group.linestyle, group.marker, group.color):
-        with pytest.raises(ValueError, match="'C'"):
+    for read in (group.sample_ids, group.options, group.linestyle, group.marker, group.color, group.hatch):
+        with pytest.raises(PlotlibValueError) as caught:
             read('C')
+        assert (caught.value.key, caught.value.values) == ('group.not_found', {'group': 'C'}), read.__name__
 
 
 # ══════════════════════════════════════════════
@@ -287,16 +272,17 @@ def test_group_delete(eis_dataset):
     assert group.names == ['B']
 
 
-@pytest.mark.parametrize("operation, name", [
-    (lambda g: g.add({'A': {'num': [0]}}), 'A'),     # add：分组已存在
-    (lambda g: g.set({'C': {'num': [0]}}), 'C'),     # set：分组不存在
-    (lambda g: g.delete('C'), 'C'),                  # delete：分组不存在
+@pytest.mark.parametrize("operation, key, values", [
+    (lambda g: g.add({'A': {'num': [0]}, 'D': {'num': [1]}}), 'group.add_existing', {'groups': ['A']}),
+    (lambda g: g.set({'C': {'num': [0]}, 'B': {'num': [1]}}), 'group.set_missing', {'groups': ['C']}),
+    (lambda g: g.delete('C'), 'group.not_found', {'group': 'C'}),
 ], ids=['add_existing', 'set_missing', 'delete_missing'])
-def test_group_modify_wrong_name_raises(eis_dataset, operation, name):
-    """批量替换中的未知组名报告错误。"""
+def test_group_modify_wrong_name_raises(eis_dataset, operation, key, values):
+    """新增已有的组、替换或删除没有的组都报错，指出是哪几个组；分组一个都不改。"""
     group = Group(eis_dataset, make_config())
-    with pytest.raises(ValueError, match=f"'{name}'"):
+    with pytest.raises(PlotlibValueError) as caught:
         operation(group)
+    assert (caught.value.key, caught.value.values) == (key, values)
     assert group.to_config() == Group(eis_dataset, make_config()).to_config()
 
 
@@ -394,8 +380,9 @@ def test_builder_natural_order():
 
     builder = GroupBuilder(named_samples(['b10', 'b2', 'b1', 'b3']))
     assert builder.natural_order([0, 3, 1]) == [1, 3, 0]            # 只排给定的样品
-    with pytest.raises(ValueError, match='9'):
+    with pytest.raises(PlotlibValueError) as caught:
         builder.natural_order([0, 9])                                # 数据集里没有的样品号
+    assert (caught.value.key, caught.value.values) == ('group.samples_unknown', {'samples': [9]})
 
 
 def test_builder_split():
@@ -432,23 +419,31 @@ def test_builder_split():
     names = list(GroupBuilder(named_samples([f'S{i}' for i in many])).split(many, size=1))
     assert {i: names[i] for i in EXPECTED_ORDINALS} == EXPECTED_ORDINALS
 
-    # 样品为空时仍校验分组参数的类型与下界，布尔值不算整数。
-    errors = [({'groups': 0}, ValueError, 'groups'), ({'size': 0}, ValueError, 'size'), ({'size': -1}, ValueError, 'size'),
-              ({}, ValueError, 'groups'), ({'groups': 2, 'size': 2}, ValueError, 'groups'),
-              ({'groups': True}, TypeError, 'groups'), ({'size': True}, TypeError, 'size'),
-              ({'groups': 2.5}, TypeError, 'groups'), ({'size': 1.5}, TypeError, 'size')]
+    # 样品为空时仍校验分组参数的类型与下界，布尔值不算整数。报错带参数名和收到的值。
+    below, not_int, one_of = 'group.split_below_one', 'group.split_not_integer', 'group.split_groups_or_size'
+    errors = [({'groups': 0}, PlotlibValueError, below, {'name': 'groups', 'value': 0}),
+              ({'size': 0}, PlotlibValueError, below, {'name': 'size', 'value': 0}),
+              ({'size': -1}, PlotlibValueError, below, {'name': 'size', 'value': -1}),
+              ({}, PlotlibValueError, one_of, {}), ({'groups': 2, 'size': 2}, PlotlibValueError, one_of, {}),
+              ({'groups': True}, PlotlibTypeError, not_int, {'name': 'groups', 'value': True}),
+              ({'size': True}, PlotlibTypeError, not_int, {'name': 'size', 'value': True}),
+              ({'groups': 2.5}, PlotlibTypeError, not_int, {'name': 'groups', 'value': 2.5}),
+              ({'size': 1.5}, PlotlibTypeError, not_int, {'name': 'size', 'value': 1.5})]
+    later = [   # 样品非空时才查的：组数超过样品数、数据集里没有的样品号、重复的样品号；start 的类型与下界
+        (dict(samples=order, groups=11), PlotlibValueError, 'group.split_too_many_groups', {'count': 10, 'value': 11}),
+        (dict(samples=[0, 99], groups=1), PlotlibValueError, 'group.samples_unknown', {'samples': [99]}),
+        (dict(samples=[0, 0], groups=1), PlotlibValueError, 'group.samples_repeated', {'samples': [0]}),
+        (dict(samples=[0, 1.5], groups=1), PlotlibTypeError, 'group.samples_not_integer', {'samples': [1.5]}),
+        *[(dict(samples=order, groups=2, start=start), error, key, {'name': 'start', 'value': start})
+          for start, error, key in [(0, PlotlibValueError, below), (-1, PlotlibValueError, below),
+                                    (True, PlotlibTypeError, not_int), (1.5, PlotlibTypeError, not_int)]],
+    ]
     for samples in (order, []):
-        for how, error, message in errors:
-            with pytest.raises(error, match=message):
-                builder.split(samples, groups=how.get('groups'), size=how.get('size'))
-    with pytest.raises(ValueError, match='groups'):                 # 组数超过样品数：只有样品非空时才查
-        builder.split(order, groups=11)
-    for samples in ([0, 99], [0, 0]):                                # 数据集里没有的样品号、重复的样品号
-        with pytest.raises(ValueError):
-            builder.split(samples, groups=1)
-    for start, error in [(0, ValueError), (-1, ValueError), (True, TypeError), (1.5, TypeError)]:
-        with pytest.raises(error, match='start'):
-            builder.split(order, groups=2, start=start)  # type: ignore[arg-type]
+        later.extend((dict(samples=samples, **how), *expected) for how, *expected in errors)
+    for kwargs, error, key, values in later:
+        with pytest.raises(error) as caught:
+            builder.split(**kwargs)
+        assert (type(caught.value), caught.value.key, caught.value.values) == (error, key, values), kwargs
 
 
 def test_builder_next_start():

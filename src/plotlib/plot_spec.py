@@ -7,11 +7,13 @@
 `FigureSpec` 描述整张图的版式、曲线和轴信息。
 后端接收绘图计划、外观配置和格式化回调，返回 `DrawnFigure`。
 """
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, fields, replace
 from typing import Any, Literal, Self
 
 import numpy as np
+
+from .errors import PlotlibKeyError, PlotlibTypeError
 
 type CurveKind = Literal['line', 'scatter']      # 一个图层的画法
 type Axis = Literal['left', 'right']
@@ -359,8 +361,8 @@ class TickStyle(StyleLayer):
         是否显示次刻度。Matplotlib 的 ``'symlog'`` 和 ``'logit'`` 轴在关闭次刻度后，可重新设置轴类型以恢复原生定位器。
     minor_length, minor_width : float, optional
         次刻度的长度和宽度。
-    label_font : str, optional
-        刻度文字的字体；不写时沿用全局字体。
+    label_font : str or sequence of str, optional
+        主刻度文字的字体族名，或按回退优先级排列的多个族名。省略时沿用图形的全局字体。
     label_size : float, optional
         刻度文字的字号；不写时沿用全局字号。
     label_pad : float, optional
@@ -370,9 +372,11 @@ class TickStyle(StyleLayer):
         线性轴上，Matplotlib 可用 ``'full'`` 显示标签，``'short'`` 时隐藏标签。
         Plotly 仅对数轴支持次刻度标签，且显式 ``AxisStyle.format`` 与 ``'short'`` 同时使用会引发
         ``ValueError``。
-    minor_label_font, minor_label_size, minor_label_pad : optional
-        次刻度文字单独的字体、字号和间距；不写时与主刻度文字相同。
-        只有 matplotlib 支持，在 Plotly 后端设置会报错。
+    minor_label_font : str or sequence of str, optional
+        次刻度文字的字体族名，或按回退优先级排列的多个族名。省略时沿用主刻度文字字体。
+        仅 Matplotlib 支持，在 Plotly 后端设置会引发错误。
+    minor_label_size, minor_label_pad : float, optional
+        次刻度文字的字号和间距。省略时沿用主刻度文字的设置。仅 Matplotlib 支持。
 
     Examples
     --------
@@ -385,11 +389,11 @@ class TickStyle(StyleLayer):
     minor: bool | None = None                   # 是否显示次刻度
     minor_length: float | None = None
     minor_width: float | None = None
-    label_font: str | None = None               # 刻度文字的字体；不写时沿用外观的 font_family
+    label_font: str | Sequence[str] | None = None   # 刻度文字的字体（或回退列表）；不写时沿用外观的 font_family
     label_size: float | None = None             # 刻度文字的字号；不写时沿用外观的 font_size
     label_pad: float | None = None              # 刻度文字离刻度线的距离
     minor_labels: MinorLabels | None = None
-    minor_label_font: str | None = None
+    minor_label_font: str | Sequence[str] | None = None
     minor_label_size: float | None = None
     minor_label_pad: float | None = None
 
@@ -716,13 +720,13 @@ class DrawnFigure:
         >>> plotter.plot_bars([1, 2]).figures['main'].artist(2)      # 通道 2 那个系列
         """
         if (key is None) == (sample_idx is None):
-            raise TypeError("artist() 要写一个键：artist(key) 或 artist(sample_idx=...)，不能都写或都不写")
+            raise PlotlibTypeError('plot_spec.artist_key')
         key = sample_idx if key is None else key
         for curve, artist in zip(self.spec.curves, self.artists):
             own_key = curve.key if isinstance(curve, BarSpec) else curve.sample_idx
             if own_key == key and curve.axis == axis:
                 return artist
-        raise KeyError(f"图 {self.spec.key!r} 里没有 {key!r} 挂在 {axis} 轴上的对象")
+        raise PlotlibKeyError('plot_spec.artist_missing', figure=self.spec.key, key=key, axis=axis)
 
 
 # ══════════════════════════════════════════════
@@ -738,8 +742,9 @@ class Appearance:
 
     Parameters
     ----------
-    font_family : str, default: 'Arial'
-        字体。
+    font_family : str or sequence of str, default: 'Arial'
+        字体族名，或按回退优先级排列的多个族名（如 ``('Arial', 'Microsoft YaHei')``）。
+        ``DataPlotter`` 在构造本对象之前确定默认字体序列，后端按序使用收到的字体。
     font_size : int, default: 22
         字号（磅，1/72 英寸）。
     font_weight : str, default: 'bold'
@@ -754,7 +759,7 @@ class Appearance:
     渲染时，后端合并库默认值、版式预设和显式设置。
     显式设置的优先级最高。
     """
-    font_family: str = 'Arial'
+    font_family: str | Sequence[str] = 'Arial'
     font_size: int = 22
     font_weight: str = 'bold'
     lines: LineStyle = LineStyle()

@@ -11,9 +11,11 @@ from typing import Any
 
 import matplotlib.pyplot as plt
 import pytest
+from conftest import raises_key
 from matplotlib.colors import to_rgba
 from matplotlib.ticker import FuncFormatter, ScalarFormatter
 
+from plotlib.errors import PlotlibValueError
 from plotlib.formatters import (
     combine_formatters,
     make_axes_formatter,
@@ -397,7 +399,7 @@ def test_plotly_log_limits_must_be_positive(steps):
     go = pytest.importorskip("plotly.graph_objects")
     fig = go.Figure(go.Scatter(x=[1, 2], y=[3, 4]))
     formatter = combine_formatters(*(make_axes_formatter(x=step, backend="plotly") for step in steps))
-    with pytest.raises(ValueError, match='大于 0'):
+    with raises_key(PlotlibValueError, 'style.log_limits'):
         formatter('yaxis', fig)
 
 

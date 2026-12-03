@@ -104,6 +104,7 @@
 
 使用 :func:`~plotlib.html_export.write_fit_html` 将 Figure 保存为可离线打开的网页。
 默认内嵌 Plotly.js，页面会按图形的固定宽高同比缩放，可附加 HTML 侧栏。
+省略 ``title`` 时，网页标题随 :ref:`库语言 <library-language>` 选择。也可以像示例一样指定标题。
 
 .. code-block:: python
 

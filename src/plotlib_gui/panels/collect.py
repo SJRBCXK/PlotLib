@@ -5,12 +5,14 @@ from pathlib import Path
 
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
+    QAbstractItemView, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout,
     QHeaderView, QLineEdit, QMessageBox, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from plotlib_gui.i18n import ui_text
-from plotlib_gui.theme.qt_theme import make_action_button, make_dialog_footer, make_label
+from plotlib_gui.theme.qt_theme import (
+    FormGrid, make_action_button, make_dialog_footer, make_input_row, make_label, plain_tooltip,
+)
 from plotlib_gui.view_types import CollectValues
 
 _FILE_TYPES = ("*.csv", "*.txt", "*.xlsx", "*.xls")
@@ -45,8 +47,8 @@ class CollectWizard(QDialog):
         paths.addStretch()
         body = QHBoxLayout()
         body.setSpacing(24)
-        body.addLayout(paths, 5)
-        body.addWidget(self._channels_panel(), 6)
+        body.addLayout(paths, 1)
+        body.addWidget(self._channels_panel(), 1)
         layout.addLayout(body, 1)
 
         self._message = make_label("", "status")
@@ -71,6 +73,8 @@ class CollectWizard(QDialog):
 
         self._folder.textChanged.connect(self._update_default_output)
         self._output.textChanged.connect(self._refresh)
+        for path in (self._folder, self._output):
+            path.textChanged.connect(lambda text, field=path: field.setToolTip(plain_tooltip(text)))
         self._file_type.currentIndexChanged.connect(self._refresh)
         self._channels.itemChanged.connect(self._refresh)
         self._channels.itemSelectionChanged.connect(self._refresh)
@@ -82,27 +86,20 @@ class CollectWizard(QDialog):
         self._folder.setAccessibleName(ui_text("collect.folder"))
         folder_label = make_label(ui_text("collect.folder"), "label")
         folder_label.setBuddy(self._folder)
-        layout.addWidget(folder_label)
-        browse = make_action_button(ui_text("common.browse"), compact=True)
+        browse = make_action_button(ui_text("common.browse"))
+        browse.setProperty("role", "browseButton")
         browse.clicked.connect(self._browse_folder)
-        folder = QHBoxLayout()
-        folder.setSpacing(8)
-        folder.addWidget(self._folder, 1)
-        folder.addWidget(browse)
-        layout.addLayout(folder)
 
         self._file_type = QComboBox()
         for pattern in _FILE_TYPES:
             self._file_type.addItem(pattern.upper().removeprefix("*."), pattern)
         self._skip = QSpinBox()
         self._skip.setRange(0, _MAX_SPIN)
-        options = QFormLayout()
-        options.setSpacing(8)
-        options.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.FieldsStayAtSizeHint)
+        options = FormGrid(vertical_spacing=12)
+        options.add_row(folder_label, make_input_row((self._folder, 1), (browse, 0)))
         for key, field in (("collect.file_type", self._file_type), ("collect.skip_lines", self._skip)):
-            label = make_label(ui_text(key), "label")
-            label.setBuddy(field)
-            options.addRow(label, field)
+            field.setFixedWidth(160)
+            options.add_row(ui_text(key), field, stretch_field=False)
         layout.addLayout(options)
         return panel
 
@@ -143,13 +140,10 @@ class CollectWizard(QDialog):
         panel, layout = self._panel("collect.output_title")
         self._output = QLineEdit()
         self._output.setAccessibleName(ui_text("collect.output"))
-        browse = make_action_button(ui_text("common.browse"), compact=True)
+        browse = make_action_button(ui_text("common.browse"))
+        browse.setProperty("role", "browseButton")
         browse.clicked.connect(self._browse_output)
-        location = QHBoxLayout()
-        location.setSpacing(8)
-        location.addWidget(self._output, 1)
-        location.addWidget(browse)
-        layout.addLayout(location)
+        layout.addLayout(make_input_row((self._output, 1), (browse, 0)))
         return panel
 
     @staticmethod

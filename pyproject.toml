@@ -48,7 +48,7 @@ where = ["src"]
 # 随包安装的非 .py 文件：html_export 的页面外壳模板、GUI 样式、图标和语言文件。
 # 字体（theme/fonts/）是本机自备的，不随包安装。
 [tool.setuptools.package-data]
-plotlib = ["templates/*.html"]
+plotlib = ["templates/*.html", "messages/*.json"]
 plotlib_gui = ["theme/*.qss", "theme/*.png"]
 "plotlib_gui.i18n" = ["messages/*.json"]
 

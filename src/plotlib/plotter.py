@@ -11,8 +11,9 @@ from typing import Any
 
 from .backends import get_backend
 from .dataset import DataSet
+from .fonts import _default_family
 from .group import Group
-from .layouts import NO_LEGEND_MESSAGE
+from .errors import PlotlibNotImplementedError, PlotlibRuntimeError, PlotlibValueError
 from .plan import BarErrors, plan_bars, plan_figures, resolve_groups
 from .plot_spec import (_FORMATTER_BACKEND_ATTR, Appearance, AxesFormatter, BarDimension, BarMode, BarStyle,
                         ColorbarStyle, DrawnFigure, FigureSpec,
@@ -90,7 +91,7 @@ class DataPlotter:
         dataset: DataSet,
         groups: Group | None = None,
         cmap: str | None = None,
-        font_family: str = 'Arial',
+        font_family: str | Sequence[str] | None = None,
         font_size: int = 22,
         font_weight: str = 'bold',
         lines: LineStyle | None = None,
@@ -116,8 +117,11 @@ class DataPlotter:
             None 表示不分组。
         cmap : str, optional
             色带名，按样品配色用，由后端解析；不给时用 ``'plasma'``。
-        font_family : str, default: 'Arial'
-            字体。
+        font_family : str or sequence of str, optional
+            单个字体族名，或按回退优先级排列的多个族名，如 ``('Times New Roman', 'SimSun')``。
+            渲染器逐个字形按顺序查找，显式设置时使用指定的顺序和字体。
+            为 ``None`` 时采用 Arial，并在候选中找到已安装的常见中文字体时将其放在后面。
+            可用的字体族见 `~plotlib.available_fonts`。
         font_size : int, default: 22
             字号（磅）。
         font_weight : str, default: 'bold'
@@ -147,9 +151,9 @@ class DataPlotter:
         Raises
         ------
         TypeError
-            *groups* 不是 `Group`。
+            *groups* 不是 `Group`；*font_family* 不是字体名或字体名列表。
         ValueError
-            *groups* 引用了不同的数据集，*lines* 指定了全局颜色，或样式设置无效或超出后端的支持范围
+            *groups* 引用了不同的数据集，*lines* 指定了全局颜色，*font_family* 为空，或样式设置无效或超出后端的支持范围
             （如 Plotly 设置次刻度文字的字号）；*backend* 不认识。
         ImportError
             选了 Plotly 后端但没有安装 Plotly。
@@ -157,12 +161,17 @@ class DataPlotter:
         Notes
         -----
         全局样式覆盖库默认值和版式预设中与其对应的字段。
+
+        Matplotlib 的字体在画图时生效：画完以后再往图上加的文字（如自己调用 ``fig.suptitle``）用的是
+        Matplotlib 的全局字体，要显示中文时，请在那段文字上自己指定字体列表。
         """
         groups = resolve_groups(groups, dataset)
 
         if lines is not None and lines.color is not None:
-            raise ValueError("lines 不收颜色：颜色按样品配色（cmap）；统一颜色请用分组配置的 color 或 make_lines_formatter")
-        # 保存显式外观设置，后端负责校验并合并各层样式。
+            raise PlotlibValueError('plotter.lines_color')
+        # 保存显式外观设置，后端负责校验并合并各层样式。没写字体时在这里换成默认的字体列表。
+        if font_family is None:
+            font_family = _default_family()
         appearance = Appearance(font_family=font_family, font_size=font_size, font_weight=font_weight,
                                 lines=lines or LineStyle(), frame=frame or FrameStyle(),
                                 legend=legend or LegendStyle(), ticks=ticks or TickStyle(), dpi=dpi)
@@ -246,8 +255,7 @@ class DataPlotter:
         """
         add_slider = self._slider_method('add_slider')
         if len(self.figures) != 1:
-            raise RuntimeError(f"当前结果有 {len(self.figures)} 页，曲线滑块只能加在一页图上；"
-                               f"按页翻请用 add_page_slider()")
+            raise PlotlibRuntimeError('plotter.slider_pages', count=len(self.figures))
         [drawn] = self.figures.values()
         return add_slider(drawn.fig, mode, slider_formatter, curves=drawn.artists)
 
@@ -284,19 +292,18 @@ class DataPlotter:
         """
         add_page_slider = self._slider_method('add_page_slider')
         if len(self.figures) == 1:
-            raise RuntimeError("当前结果只有一页，翻页滑块用不上；按曲线滑动请用 add_slider()")
+            raise PlotlibRuntimeError('plotter.page_slider_single')
         return add_page_slider(list(self.figures.values()), mode, slider_formatter)
 
     def _slider_method(self, name: str):
         """两种滑块共用的检查：后端有没有这个方法（不按后端名字判断）、是否已经画过图。返回后端的这个方法。"""
         method = getattr(self.backend, name, None)
         if method is None:
-            raise NotImplementedError(f"滑块只有 Plotly 后端有，当前后端是 {self.backend.name!r}；"
-                                      f"请用 DataPlotter(..., backend='plotly')")
+            raise PlotlibNotImplementedError('plotter.slider_backend', backend=self.backend.name)
         if not self.figures:
-            raise RuntimeError("请先调用绘图方法，再添加滑块")
+            raise PlotlibRuntimeError('plotter.slider_before_plot')
         if any(drawn.spec.layout == 'bars' for drawn in self.figures.values()):
-            raise RuntimeError("柱状图不支持滑块：滑块按样品切换曲线，柱状图的系列不一定是样品")
+            raise PlotlibRuntimeError('plotter.slider_bars')
         return method
 
     # ========================================================================
@@ -512,25 +519,20 @@ def _check_formatters(formatters: dict[str, AxesFormatter], has_right: bool, bac
     `plotlib.formatters` 的工厂在回调上记了后端（`plot_spec._FORMATTER_BACKEND_ATTR`）；用户自己写的原生回调没有记，不查。
     """
     if unknown := sorted(set(formatters) - {'left', 'right'}):
-        raise ValueError(f"formatters 的轴名只能是 'left'、'right'，实际有 {unknown}")
+        raise PlotlibValueError('plotter.formatter_sides', unknown=unknown)
     if 'right' in formatters and bars:
-        raise ValueError("柱状图只有左轴：formatters 不能给 'right'")
+        raise PlotlibValueError('plotter.bars_left_only')
     if 'right' in formatters and not has_right:
-        raise ValueError("formatters 给了 'right'，但没有右侧图层（Layer(..., side='right')），右侧回调不会执行")
+        raise PlotlibValueError('plotter.right_without_layer')
     if 'right' in formatters and formatters['right'].legend is not None:
-        raise ValueError(NO_LEGEND_MESSAGE)
+        raise PlotlibValueError('layouts.no_legend')
     for side, fm in formatters.items():
-        if bars:
-            wrong = [name for name in ('lines', 'scatter') if getattr(fm, name) is not None]
-            hint = "柱状图没有折线、散点，请用 AxesFormatter(bars=...)"
-        else:
-            wrong = ['bars'] if fm.bars is not None else []
-            hint = "bars 回调只用于 plot_bars"
-        if wrong:
-            raise ValueError(f"formatters['{side}'] 写了 {', '.join(wrong)} 回调，这张图里没有对应的对象：{hint}")
+        if bars and (wrong := [name for name in ('lines', 'scatter') if getattr(fm, name) is not None]):
+            raise PlotlibValueError('plotter.bars_wrong_callbacks', side=side, callbacks=', '.join(wrong))
+        if not bars and fm.bars is not None:
+            raise PlotlibValueError('plotter.lines_with_bars_callback', side=side)
         for name in ('axes', 'lines', 'legend', 'scatter', 'bars'):
             made_for = getattr(getattr(fm, name), _FORMATTER_BACKEND_ATTR, None)
             if made_for is not None and made_for != backend:
-                raise ValueError(f"formatters['{side}'] 的 {name} 回调是为 {made_for!r} 后端造的"
-                                 f"（make_*_formatter(backend={made_for!r})），而 DataPlotter 的后端是 {backend!r}："
-                                 f"两边的后端不一致，请把工厂的 backend 改成 {backend!r}")
+                raise PlotlibValueError('plotter.formatter_backend', side=side, name=name, made_for=made_for,
+                                        backend=backend)

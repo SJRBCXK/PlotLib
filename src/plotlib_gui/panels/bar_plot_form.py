@@ -11,7 +11,6 @@ from typing import cast
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (
     QDialog,
-    QFormLayout,
     QFrame,
     QHBoxLayout,
     QLineEdit,
@@ -29,7 +28,7 @@ from plotlib.style import HATCHES
 from plotlib_gui.i18n import ui_choices, ui_text
 from plotlib_gui.panels.form_fields import STYLE_LABELS, ChoiceField, ColorField, NumberField, blocked_signals, style_icon
 from plotlib_gui.panels.plot_style_dialog import PlotStyleButton
-from plotlib_gui.theme.qt_theme import make_dialog_footer, make_label, plain_tooltip
+from plotlib_gui.theme.qt_theme import FormGrid, make_dialog_footer, make_input_row, make_label, plain_tooltip
 from plotlib_gui.view_types import (
     BarFormValues,
     BarSeriesStyleEntry,
@@ -57,11 +56,10 @@ class ChannelOrder(QWidget):
         self._picker = ChoiceField()
         self._picker.setAccessibleName(ui_text("channel_order.available"))
         self._add = QPushButton(ui_text("common.add"))
+        self._add.setProperty("density", "compact")
+        self._add.setProperty("variant", "neutral")
         self._add.clicked.connect(self._add_channel)
-        pick = QHBoxLayout()
-        pick.setSpacing(8)
-        pick.addWidget(self._picker, 1)
-        pick.addWidget(self._add)
+        pick = make_input_row((self._picker, 1), (self._add, 0))
 
         self._list = QListWidget()
         self._list.setObjectName("barChannelOrder")
@@ -205,9 +203,8 @@ class BarSeriesStyles(QWidget):
         self._series = ChoiceField()
         self._series.setAccessibleName(ui_text("bar_styles.series_accessible"))
         self._series.currentIndexChanged.connect(self._load_fields)
-        heading = QFormLayout()
-        heading.setHorizontalSpacing(12)
-        heading.addRow(ui_text("bar_styles.current_series"), self._series)
+        heading = FormGrid()
+        heading.add_row(ui_text("bar_styles.current_series"), self._series)
 
         self._hatch = ChoiceField([(ui_text("common.default"), None)])
         for option in HATCHES:
@@ -226,21 +223,20 @@ class BarSeriesStyles(QWidget):
         content = QHBoxLayout(self._fields)
         content.setContentsMargins(0, 0, 0, 0)
         content.setSpacing(24)
-        bars = QFormLayout()
-        bars.setHorizontalSpacing(12)
-        bars.addRow(make_label(ui_text("bar_styles.bars"), "formHeading"))
-        bars.addRow(ui_text("bar_styles.fill"), self._colors["color"])
-        bars.addRow(ui_text("bar_styles.edge"), self._colors["edge_color"])
-        bars.addRow(ui_text("bar_styles.outline_width"), self._numbers["edge_width"])
-        bars.addRow(ui_text("common.hatch"), self._hatch)
-        errors = QFormLayout()
-        errors.setHorizontalSpacing(12)
-        errors.addRow(make_label(ui_text("bar.error_bar"), "formHeading"))
-        errors.addRow(ui_text("common.color"), self._colors["error_color"])
-        errors.addRow(ui_text("common.line_width"), self._numbers["error_width"])
-        errors.addRow(ui_text("bar_styles.cap_size"), self._numbers["capsize"])
+        bars = FormGrid()
+        bars.add_span(make_label(ui_text("bar_styles.bars"), "formHeading"))
+        bars.add_row(ui_text("bar_styles.fill"), self._colors["color"])
+        bars.add_row(ui_text("bar_styles.edge"), self._colors["edge_color"])
+        bars.add_row(ui_text("bar_styles.outline_width"), self._numbers["edge_width"])
+        bars.add_row(ui_text("common.hatch"), self._hatch)
+        errors = FormGrid()
+        errors.add_span(make_label(ui_text("bar.error_bar"), "formHeading"))
+        errors.add_row(ui_text("common.color"), self._colors["error_color"])
+        errors.add_row(ui_text("common.line_width"), self._numbers["error_width"])
+        errors.add_row(ui_text("bar_styles.cap_size"), self._numbers["capsize"])
         content.addLayout(bars, 1)
         content.addLayout(errors, 1)
+        content.setAlignment(errors, Qt.AlignmentFlag.AlignTop)
 
         for label, field in (
             (ui_text("bar_styles.fill"), "color"), (ui_text("bar_styles.edge"), "edge_color"), (ui_text("bar_styles.error_color"), "error_color"),
@@ -368,12 +364,10 @@ class BarPlotForm(QDialog):
 
         self._dataset = ChoiceField([(ui_text("common.select_dataset"), None)])
         self._backend = ChoiceField(_BACKENDS)
-        dataset_form = QFormLayout()
-        dataset_form.setHorizontalSpacing(12)
-        dataset_form.addRow(ui_text("common.dataset"), self._dataset)
-        backend_form = QFormLayout()
-        backend_form.setHorizontalSpacing(12)
-        backend_form.addRow(ui_text("common.plot_backend"), self._backend)
+        dataset_form = FormGrid()
+        dataset_form.add_row(ui_text("common.dataset"), self._dataset)
+        backend_form = FormGrid()
+        backend_form.add_row(ui_text("common.plot_backend"), self._backend)
         top = QHBoxLayout()
         top.setSpacing(24)
         top.addLayout(dataset_form, 3)
@@ -398,19 +392,17 @@ class BarPlotForm(QDialog):
         self._hint = make_label("", "empty")
         self._hint.setWordWrap(True)
 
-        settings = QFormLayout()
-        settings.setHorizontalSpacing(12)
-        settings.setVerticalSpacing(4)
-        settings.addRow(make_label(ui_text("bar.mapping"), "formHeading"))
-        settings.addRow(ui_text("bar.x_category"), self._x)
-        settings.addRow(ui_text("bar.series"), self._series)
-        settings.addRow(ui_text("bar.mode"), self._mode)
-        settings.addRow(ui_text("bar.width"), self._width)
-        settings.addRow(ui_text("bar.reduce"), self._reduce)
-        settings.addRow(ui_text("bar.error_bar"), self._errors)
-        settings.addRow(ui_text("common.legend_title"), self._legend_mode)
-        settings.addRow("", self._legend_title)
-        settings.addRow(self._hint)
+        settings = FormGrid()
+        settings.add_span(make_label(ui_text("bar.mapping"), "formHeading"))
+        settings.add_row(ui_text("bar.x_category"), self._x)
+        settings.add_row(ui_text("bar.series"), self._series)
+        settings.add_row(ui_text("bar.mode"), self._mode)
+        settings.add_row(ui_text("bar.width"), self._width)
+        settings.add_row(ui_text("bar.reduce"), self._reduce)
+        settings.add_row(ui_text("bar.error_bar"), self._errors)
+        settings.add_row(ui_text("common.legend_title"), self._legend_mode)
+        settings.add_row(None, self._legend_title)
+        settings.add_span(self._hint)
 
         main_page = QWidget()
         body = QHBoxLayout(main_page)
@@ -418,6 +410,7 @@ class BarPlotForm(QDialog):
         body.setSpacing(24)
         body.addWidget(self.channels, 1)
         body.addLayout(settings, 1)
+        body.setAlignment(settings, Qt.AlignmentFlag.AlignTop)
 
         self.styles = BarSeriesStyles()
         style_page = QWidget()

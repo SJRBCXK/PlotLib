@@ -5,7 +5,9 @@
 其余用例检查分组身份、X/Y 通道取数和取数行数。
 """
 import pytest
+from conftest import raises_key
 
+from plotlib.errors import PlotlibRuntimeError
 from plotlib.plan import color_positions
 
 
@@ -60,7 +62,7 @@ def test_get_column_data_missing_raises(eis_dataset, sample_idx, channel_idx):
     """缺失的列会报告样品号和通道号。"""
     from plotlib.plan import get_column_data
 
-    with pytest.raises(RuntimeError, match=f"没有样品 {sample_idx} 的通道 {channel_idx}"):
+    with raises_key(PlotlibRuntimeError, 'plan.column_missing', sample=sample_idx, channel=channel_idx):
         get_column_data(eis_dataset, sample_idx, channel_idx)
 
 
@@ -74,9 +76,9 @@ def test_lookup_helpers(eis_dataset):
     assert data.tolist() == [20, 40, 60] and name == 'S1'
     assert sample_name(eis_dataset, 2) == 'S2'
     assert channel_unit(eis_dataset, 2) == "Zs''(ohm)"
-    with pytest.raises(RuntimeError, match="没有样品 7"):
+    with raises_key(PlotlibRuntimeError, 'plan.sample_missing', sample=7):
         sample_name(eis_dataset, 7)
-    with pytest.raises(RuntimeError, match="没有通道 5"):
+    with raises_key(PlotlibRuntimeError, 'plan.channel_not_found', channel=5):
         channel_unit(eis_dataset, 5)
 
 

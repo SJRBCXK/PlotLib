@@ -33,15 +33,14 @@ from plotlib_gui.panels.collect import CollectWizard
 from plotlib_gui.panels.curve_plot_form import CurvePlotForm
 from plotlib_gui.panels.data_views import DataPreview
 from plotlib_gui.panels.feedback import ErrorDialog
-from plotlib_gui.panels.group_editor import GroupEditorDialog
-from plotlib_gui.panels.reorder import GroupCreateDialog, ReorderDialog
+from plotlib_gui.panels.reorder import GroupWorkbenchDialog, ReorderDialog
 from plotlib_gui.requests import CurveRequest
 from plotlib_gui.session import Session
 from plotlib_gui.theme.qt_theme import ElidedLabel
 from plotlib_gui.views import preview_column_items, sample_items
 from plotlib_gui.wiring import Wiring, install_error_hook
 from plotlib_prep import CollectConfig
-from conftest import write_samples_file
+from conftest import add_groups, write_samples_file
 
 
 @pytest.fixture
@@ -119,31 +118,34 @@ def click_dataset(window, dataset_id):
     QApplication.processEvents()
 
 
-def edit_group_in_editor(window, check=(), uncheck=()):
-    """在分组编辑器里修改成员，再点确定。"""
-    [editor] = open_dialogs(window, GroupEditorDialog)
-    members = editor.findChild(QListWidget)
-    for row in range(members.count()):
-        item = members.item(row)
-        sample = item.data(Qt.ItemDataRole.UserRole)
-        if sample in check:
-            item.setCheckState(Qt.CheckState.Checked)
-        if sample in uncheck:
-            item.setCheckState(Qt.CheckState.Unchecked)
-    editor.accept()
-    QApplication.processEvents()
+def the_workbench(window):
+    """唯一的编组工作台。"""
+    [dialog] = open_dialogs(window, GroupWorkbenchDialog)
+    return dialog
 
 
-def create_group_in_dialog(window, name, ids):
-    [dialog] = open_dialogs(window, GroupCreateDialog)
+def add_group_in_workbench(window, name, ids):
+    """在工作台里勾选并选中样品、添加为新组、改名，再保存。"""
+    dialog = the_workbench(window)
+    dialog._check_samples(ids)
     for row in range(dialog._sample_list.count()):
         item = dialog._sample_list.item(row)
         item.setSelected(item.data(Qt.ItemDataRole.UserRole) in ids)
     dialog._add_group.click()
-    cell = dialog._groups.item(0, 0)
+    cell = dialog._groups.item(dialog._groups.currentRow(), 0)
     assert cell is not None
     cell.setText(name)
     dialog._submit.click()
+    QApplication.processEvents()
+
+
+def set_members_in_workbench(window, ids, *, save=True):
+    """把工作台当前选中的组的成员改成 ids，按需保存。"""
+    dialog = the_workbench(window)
+    dialog._check_samples(ids)
+    dialog._update_members.click()
+    if save:
+        dialog._submit.click()
     QApplication.processEvents()
 
 
@@ -160,13 +162,12 @@ def test_import_and_group_flow_refreshes_panels(workbench, tmp_path):
 
     group_view = window.group_list.findChild(QListWidget)
     window._actions['new_group'].trigger()
-    create_group_in_dialog(window, "对照组", (0, 1))
-    groups = session.entry(dataset_id).groups
-    assert groups.sample_ids("对照组") == [0, 1]
+    add_group_in_workbench(window, "对照组", (0, 1))
+    assert session.entry(dataset_id).groups.sample_ids("对照组") == [0, 1]
     assert [group_view.item(i).text() for i in range(group_view.count())] == ["对照组"]
     window.group_list.edit_requested.emit(dataset_id, "对照组")
-    edit_group_in_editor(window, uncheck=(1,))
-    assert groups.sample_ids("对照组") == [0]
+    set_members_in_workbench(window, (0,))
+    assert session.entry(dataset_id).groups.sample_ids("对照组") == [0]
 
     window.group_list.delete_requested.emit(dataset_id, "对照组")
     assert session.entry(dataset_id).groups.names == []
@@ -205,18 +206,18 @@ def test_same_name_datasets_are_told_apart(workbench, tmp_path):
     assert [labels[dataset_id] for dataset_id in session.datasets] == ["data.csv · A", "data.csv · B"]
 
 
-def test_group_editor_keeps_its_dataset(workbench, tmp_path):
-    """开着 A 的分组编辑器时用鼠标在目录里点 B（编辑器不挡目录），确定后修改仍落在 A 上，B 不变。新建和编辑两种都看。"""
+def test_group_workbench_keeps_its_dataset(workbench, tmp_path):
+    """开着 A 的编组工作台时用鼠标在目录里点 B（工作台不挡目录），保存后修改仍落在 A 上，B 不变。新建和编辑两种都看。"""
     session, window = workbench
     a = session.load(data_file(tmp_path, "a.csv"), 4)
     b = session.load(data_file(tmp_path, "b.csv"), 4)
     for dataset_id in (a, b):
-        session.add_group(dataset_id, {"对照组": {"num": [0]}})
+        add_groups(session, dataset_id, {"对照组": {"num": [0]}})
 
     scenarios = [
-        (lambda: window.dataset_list.new_group_requested.emit(a), lambda: create_group_in_dialog(window, "实验组", (2,)),
+        (lambda: window.dataset_list.new_group_requested.emit(a), lambda: add_group_in_workbench(window, "实验组", (2,)),
          lambda groups: groups.sample_ids("实验组") == [2]),
-        (lambda: window.group_list.edit_requested.emit(a, "对照组"), lambda: edit_group_in_editor(window, check=(1,)),
+        (lambda: window.group_list.edit_requested.emit(a, "对照组"), lambda: set_members_in_workbench(window, (0, 1)),
          lambda groups: groups.sample_ids("对照组") == [0, 1]),
     ]
     for open_editor, submit, changed in scenarios:
@@ -227,6 +228,78 @@ def test_group_editor_keeps_its_dataset(workbench, tmp_path):
         submit()
         assert changed(session.entry(a).groups)
         assert session.entry(b).groups.to_config() == {"对照组": {"num": [0]}}
+
+
+def test_group_workbench_is_single_and_guards_drafts(workbench, tmp_path, monkeypatch):
+    """
+    全局只有一个编组工作台：同一数据集换组不丢草稿；换数据集时有改动才问，选「继续编辑」就不换；
+    有改动时别处删组，保存被底稿拦下、草稿还在；干净时跟着别处的修改重读；保存成功留在原组、底稿更新；
+    数据集改名只改标题，删除绑定的数据集时关窗。右键「查看该组数值」按该组样品打开数据预览。
+    """
+    session, window = workbench
+    messages = []
+    show_message = window.status_strip.show_message
+    monkeypatch.setattr(window.status_strip, 'show_message',
+                        lambda text, level='info', details='': (messages.append((level, text)),
+                                                                show_message(text, level, details)))
+    replies = []        # confirm_discard 的回答；有改动却没准备回答时 pop 报错，测出多余的询问
+    monkeypatch.setattr(GroupWorkbenchDialog, 'confirm_discard',
+                        lambda self: replies.pop(0) if self.has_changes() else True)
+    a = session.load(data_file(tmp_path, "a.csv"), 4)
+    b = session.load(data_file(tmp_path, "b.csv"), 4)
+    add_groups(session, a, {"1st": {"num": [0]}, "2nd": {"num": [1], "note": "自定义"}})
+
+    window.group_list.values_requested.emit(a, "2nd")
+    [preview] = open_dialogs(window, DataPreview)
+    assert preview._sample.selected() == {1}
+
+    # 同一数据集换组：同一个窗口，草稿还在
+    window.group_list.edit_requested.emit(a, "1st")
+    dialog = the_workbench(window)
+    set_members_in_workbench(window, (0, 2), save=False)
+    window.group_list.edit_requested.emit(a, "2nd")
+    assert the_workbench(window) is dialog and dialog._current_group().name == "2nd" and dialog.has_changes()
+
+    # 换数据集：选「继续编辑」不换
+    replies.append(False)
+    window.dataset_list.new_group_requested.emit(b)
+    assert dialog._dataset == a and dialog.has_changes() and replies == []
+
+    # 有改动时别处删组：草稿不重读；保存被底稿拦下，报错，分组和草稿都不变
+    window.group_list.delete_requested.emit(a, "2nd")
+    assert [group.name for group in dialog._draft] == ["1st", "2nd"]
+    dialog._submit.click()
+    [error] = open_dialogs(window, ErrorDialog)
+    assert error_text(error).startswith(ui_text('error.group_failed', error=""))
+    error.close()
+    assert session.entry(a).groups.names == ["1st"] and dialog.has_changes()
+
+    # 放弃修改换到 B，再回到 A；干净的工作台跟着别处的修改重读
+    replies.append(True)
+    window.dataset_list.new_group_requested.emit(b)
+    assert the_workbench(window) is dialog and dialog._dataset == b and replies == []
+    window.group_list.edit_requested.emit(a, "1st")
+    add_groups(session, a, {"3rd": {"num": [2]}})
+    assert [group.name for group in dialog._draft] == ["1st", "3rd"] and not dialog.has_changes()
+
+    # 保存成功：留在原组、没有改动；底稿跟着更新，接着再存一次也成功
+    dialog.select_group("3rd")
+    dialog._set_group_style("linestyle", "dash")
+    dialog._submit.click()
+    assert list(session.entry(a).groups.to_config().items()) == [
+        ("1st", {"num": [0]}), ("3rd", {"num": [2], "linestyle": "dash"})]
+    assert the_workbench(window) is dialog and not dialog.has_changes() and dialog._current_group().name == "3rd"
+    assert messages[-1] == ('success', ui_text('status.groups_saved', dataset="a.csv"))
+    dialog._move_group(-1)
+    dialog._submit.click()
+    assert session.entry(a).groups.names == ["3rd", "1st"]
+
+    # 改名只改标题、草稿不动；删除绑定的数据集时关窗
+    set_members_in_workbench(window, (1,), save=False)
+    session.rename_dataset(a, "改名.csv")
+    assert dialog.has_changes() and any('改名.csv' in label.toolTip() for label in dialog.findChildren(ElidedLabel))
+    session.delete_dataset(a)
+    assert open_dialogs(window, GroupWorkbenchDialog) == []
 
 
 def test_dataset_menu_acts_on_its_row(workbench, tmp_path, monkeypatch):
@@ -258,30 +331,30 @@ def test_dataset_menu_acts_on_its_row(workbench, tmp_path, monkeypatch):
     window.data_preview_requested.emit()                # 菜单栏的入口仍按当前选择
     assert preview_rows() == 4
 
-    session.add_group(a, {"1st": {"num": [0]}, "3rd": {"num": [1]}})
+    add_groups(session, a, {"1st": {"num": [0]}, "3rd": {"num": [1]}})
     menu = window.dataset_list._dataset_menu(a)
     action = next(action for action in menu.actions() if action.text() == ui_text("workspace.new_group_action"))
     action.trigger()
-    [dialog] = open_dialogs(window, GroupCreateDialog)
+    dialog = the_workbench(window)
     action.trigger()
-    assert open_dialogs(window, GroupCreateDialog) == [dialog]
-    assert not open_dialogs(window, GroupEditorDialog)
+    assert open_dialogs(window, GroupWorkbenchDialog) == [dialog]
+    dialog._check_samples((0, 1, 2))
+    dialog._linestyles.setChecked(False)
     dialog._amount.setValue(2)
-    dialog._apply_grouping.click()
-    first, second = dialog._groups.item(0, 0), dialog._groups.item(1, 0)
+    dialog._apply_grouping.click()                      # 续编接在草稿里的 3rd 后面
+    first, second = dialog._groups.item(2, 0), dialog._groups.item(3, 0)
     assert first is not None and second is not None and (first.text(), second.text()) == ("4th", "5th")
     first.setText("3rd")
     assert not dialog._submit.isEnabled()
     first.setText("4th")
-    dialog._linestyles.setChecked(False)
-    dialog.create_requested.emit(a, {"bad": {"num": [99]}})
-    assert open_dialogs(window, GroupCreateDialog) == [dialog]
+    dialog.save_requested.emit(a, {"bad": {"num": [99]}})
+    assert open_dialogs(window, GroupWorkbenchDialog) == [dialog]
     [group_error] = open_dialogs(window, ErrorDialog)
     group_error.close()
-    saved_draft = dialog._groups.item(0, 0)
+    saved_draft = dialog._groups.item(2, 0)
     assert saved_draft is not None and saved_draft.text() == "4th"
     dialog._submit.click()
-    assert not open_dialogs(window, GroupCreateDialog)
+    assert open_dialogs(window, GroupWorkbenchDialog) == [dialog] and not dialog.has_changes()   # 保存后留在工作台
     assert session.entry(a).groups.to_config() == {
         "1st": {"num": [0]}, "3rd": {"num": [1]}, "4th": {"num": [0, 1]}, "5th": {"num": [2]},
     }
@@ -315,7 +388,7 @@ def test_plot_forms_submit_and_refill(workbench, tmp_path):
     session, window = workbench
     window.open_data_requested.emit(data_file(tmp_path, "a.csv"), 4)
     [dataset_id] = session.datasets
-    session.add_group(dataset_id, {"对照组": {"num": [0, 1]}})
+    add_groups(session, dataset_id, {"对照组": {"num": [0, 1]}})
 
     def adjust_bar(form):
         values = form.values()
@@ -340,7 +413,7 @@ def test_plot_forms_submit_and_refill(workbench, tmp_path):
 
         adjust(form)
         if form_type is CurvePlotForm:      # 开着表单时分组变了，表单跟着更新（按分组时显示组数）
-            session.add_group(dataset_id, {"实验组": {"num": [2]}})
+            add_groups(session, dataset_id, {"实验组": {"num": [2]}})
             labels = [label.text() for label in form.findChildren(QLabel)]
             assert ui_count("curve.groups_count", 2) in labels
         batches_before = len(session.batches)
@@ -465,7 +538,7 @@ def test_action_failures_are_reported_and_change_nothing(workbench, tmp_path):
     good = data_file(tmp_path, "a.csv")
     window.open_data_requested.emit(good, 4)
     [dataset_id] = session.datasets
-    session.add_group(dataset_id, {"对照组": {"num": [0]}})
+    add_groups(session, dataset_id, {"对照组": {"num": [0]}})
 
     window.plot_form_requested.emit('line')
     [form] = open_dialogs(window, CurvePlotForm)
@@ -475,9 +548,7 @@ def test_action_failures_are_reported_and_change_nothing(workbench, tmp_path):
 
     def edit_with_bad_color():
         window.group_list.edit_requested.emit(dataset_id, "对照组")
-        [editor] = open_dialogs(window, GroupEditorDialog)
-        editor.accepted_edit.emit(dataset_id, "对照组", {"color": "不是颜色"})
-        editor.close()
+        the_workbench(window).save_requested.emit(dataset_id, {"对照组": {"num": [0], "color": "不是颜色"}})
 
     failures = [
         ('error.import_failed', lambda: window.open_data_requested.emit(str(tmp_path / "missing.csv"), 4)),
@@ -498,6 +569,20 @@ def test_action_failures_are_reported_and_change_nothing(workbench, tmp_path):
         assert status_error(window) == error_text(errors[-1]), message_key     # 「查看详情」和自动弹窗一样，带调用栈
         after = (dict(session.datasets), dict(session.batches), session.entry(dataset_id).groups.to_config())
         assert after == before, message_key
+
+
+def test_describe_uses_readable_text():
+    """失败说明：普通 KeyError 取原文（不带引号）；库的 PlotlibKeyError 用按语言格式化的消息，不露出消息键；空消息用类型名。"""
+    from plotlib import errors, i18n
+
+    library_error = errors.PlotlibKeyError('dataset.no_field', key='abc')
+    for exc, expected in [
+        (KeyError("批次 3 不存在"), "批次 3 不存在"),
+        (library_error, i18n.tr('dataset.no_field', key='abc')),
+        (ValueError(), "ValueError"),
+    ]:
+        assert wiring_module._describe(exc) == expected, exc
+    assert 'dataset.no_field' not in wiring_module._describe(library_error)
 
 
 def test_refresh_errors_go_to_error_hook_not_action(workbench, tmp_path, monkeypatch):
@@ -676,16 +761,15 @@ def test_reorder_dialog_derives_dataset(workbench, tmp_path, monkeypatch):
     [reorder] = open_dialogs(window, ReorderDialog)
     reorder.submit_requested.emit(1, [0, 1, 2], unsorted)
     window.dataset_list.new_group_requested.emit(1)
-    [creator] = open_dialogs(window, GroupCreateDialog)
-    creator.create_requested.emit(1, unsorted)
+    the_workbench(window).save_requested.emit(1, unsorted)
     assert session.entry(max(session.datasets)).groups.names == ['2nd', '10th', '1st']    # 重排窗口
-    assert session.entry(1).groups.names == ['2nd', '10th', '1st']                       # 批量编组窗口
+    assert session.entry(1).groups.names == ['2nd', '10th', '1st']                       # 编组工作台
 
     # 父数据集改名时更新打开窗口的来源名称，删除时关闭这些窗口。
     window.dataset_list.reorder_requested.emit(1)
     window.dataset_list.reorder_requested.emit(1)
     window.dataset_list.new_group_requested.emit(1)
-    dialogs = open_dialogs(window, ReorderDialog)          # GroupCreateDialog 是 ReorderDialog 的子类，也在里面
+    dialogs = open_dialogs(window, ReorderDialog)          # GroupWorkbenchDialog 是 ReorderDialog 的子类，也在里面
     assert len(dialogs) == 3
     session.rename_dataset(1, '改名.csv')
     for dialog in dialogs:

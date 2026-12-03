@@ -8,6 +8,9 @@ import pytest
 
 go = pytest.importorskip("plotly.graph_objects")
 
+from conftest import raises_key
+
+from plotlib.errors import PlotlibValueError
 from plotlib.html_export import build_fit_html, figure_size, write_fit_html
 
 
@@ -32,7 +35,7 @@ def test_figure_size_from_layout_or_template():
 
 def test_figure_without_fixed_size_raises():
     """图形和主题都缺少固定尺寸时，导出给出明确提示。"""
-    with pytest.raises(ValueError, match="固定的 width 和 height"):
+    with raises_key(PlotlibValueError, 'html_export.size_required'):
         build_fit_html(make_fig(template=go.layout.Template()), include_plotlyjs="cdn")
 
 
@@ -55,6 +58,18 @@ def test_page_with_side_panel():
     # 面板在图之后、位于画框内部
     assert page.index('class="plotly-graph-div"') < page.index(side) < page.index("</main>")
     assert "<title>压电 &lt;测试&gt;</title>" in page   # 标题经过转义
+
+
+def test_default_title_follows_language(monkeypatch):
+    """不写标题时按当前语言取默认标题（导出时现查，不在定义函数时定死）；写了的标题原样使用。"""
+    from plotlib import i18n
+
+    monkeypatch.setattr(i18n, '_language', 'en')
+    fig = make_fig(width=956, height=720)
+    for language, title in (('en', 'Plotly figure'), ('zh-CN', 'Plotly 图表')):
+        i18n.set_language(language)
+        assert f"<title>{title}</title>" in build_fit_html(fig, include_plotlyjs="cdn"), language
+    assert "<title>我的图</title>" in build_fit_html(fig, title="我的图", include_plotlyjs="cdn")
 
 
 def test_no_leftover_placeholders():

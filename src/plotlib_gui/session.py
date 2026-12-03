@@ -232,29 +232,32 @@ class Session:
         # ③ 再通知
         self._notify('datasets', dataset_id)
 
-    def add_group(self, dataset_id: int, config: dict) -> None:
-        """在数据集上新增分组，``config`` 写法同 ``Group.add``：``{组名: {'num': [...], ...}}``。"""
-        # 库的 Group.add 自己就是「先校验全部、再修改」，失败时一个分组都不动；
-        # 传副本，免得库原地整理配置时改到调用方的字典
-        self.entry(dataset_id).groups.add(copy.deepcopy(config))
-        self._notify('groups', dataset_id)
-
-    def edit_group(self, dataset_id: int, name: str, changes: dict) -> None:
-        """编辑一个分组：``changes`` 只放用户动过的字段，值为 None 表示重置（删掉这个键）。
-
-        补丁打在原配置的副本上，没动过的字段（包括编辑器不认识的）原样保留，再整份交给 ``Group.set``。
-        组名不变；改名另作动作。
+    def replace_groups(self, dataset_id: int, config: Mapping[str, Mapping], *, base: Mapping[str, Mapping]) -> None:
         """
-        groups = self.entry(dataset_id).groups
-        # ① 先算好：在副本上打补丁（Group.set 收到 color=None 会报错，省略这个键才是恢复默认）
-        config = {'num': groups.sample_ids(name), **groups.options(name)}
-        for key, value in changes.items():
-            if value is None:
-                config.pop(key, None)
-            else:
-                config[key] = copy.deepcopy(value)
-        # ② 再提交：Group.set 先校验再修改，失败时分组不变
-        groups.set({name: config})
+        用一份完整配置整体替换数据集的分组，供编组工作台一次保存增、删、改名、改成员、改样式和调组序。
+
+        Parameters
+        ----------
+        dataset_id : int
+        config : mapping
+            ``{组名: {'num': [...], 样式与自定义字段...}}``，组序即字典顺序。工作台要传回每组的完整配置，
+            它不认识的字段也原样带回，这里不做合并。
+        base : mapping
+            工作台载入时的分组配置（``Group.to_config()`` 的结果）。
+
+        Raises
+        ------
+        ValueError
+            当前分组与 *base* 不一致（含组序），即工作台打开期间分组在别处改过；或配置无效（库报错原样抛出）。
+            失败时分组不变、不通知。
+        """
+        entry = self.entry(dataset_id)
+        # ① 先算好：底稿按有序列表比较（字典相等不看键序），再用副本整份建一个新 Group，库在这里校验
+        if list(entry.groups.to_config().items()) != list(base.items()):
+            raise ValueError("分组在打开编组工作台之后已在别处修改，请重新载入后再保存")
+        groups = Group(entry.dataset, copy.deepcopy({name: dict(options) for name, options in config.items()}))
+        # ② 再提交：换成新条目（和改名一样），旧批次存的是配置快照，不受影响
+        self.datasets[dataset_id] = replace(entry, groups=groups)
         # ③ 再通知
         self._notify('groups', dataset_id)
 

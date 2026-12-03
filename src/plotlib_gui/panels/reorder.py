@@ -1,20 +1,26 @@
 """在父数据集的样品号上编辑重排顺序和可选分组草稿。"""
 
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
+from copy import deepcopy
 from dataclasses import dataclass
+from functools import partial
+from typing import Literal
 
-from PySide6.QtCore import QItemSelectionModel, QSignalBlocker, Qt, Signal
+from PySide6.QtCore import QModelIndex, QPersistentModelIndex, QItemSelectionModel, QSignalBlocker, QTimer, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QDropEvent, QKeyEvent
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout, QHeaderView,
-    QListWidget, QListWidgetItem, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem,
-    QVBoxLayout, QWidget,
+    QAbstractItemView, QCheckBox, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView,
+    QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QSizePolicy, QSpinBox, QSplitter, QStyleOptionViewItem,
+    QStyledItemDelegate, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from plotlib_gui.i18n import ui_text
+from plotlib_gui.i18n import ui_count, ui_text
 from plotlib_gui.panels.data_views import CellReader, DataPreview
-from plotlib_gui.theme.qt_theme import ElidedLabel, make_action_button, make_dialog_footer, make_label, plain_tooltip
+from plotlib_gui.panels.form_fields import ColorField, STYLE_LABELS, style_icon
+from plotlib_gui.theme.qt_theme import (
+    ElidedLabel, FormGrid, make_action_button, make_dialog_footer, make_input_row, make_label, plain_tooltip,
+)
 from plotlib_gui.view_types import GroupConfigValues, GroupOptions, GroupPlanner, PreviewColumnItem, SampleItem
 
 
@@ -22,6 +28,7 @@ from plotlib_gui.view_types import GroupConfigValues, GroupOptions, GroupPlanner
 class _DraftGroup:
     name: str
     options: GroupOptions
+    original_name: str | None = None
 
 
 class _SampleOrder(QListWidget):
@@ -52,14 +59,14 @@ class ReorderDialog(QDialog):
 
     # Qt 会重排 dict 参数的键，通过 object 传递分组配置以保留组序。
     submit_requested = Signal(int, list, object)
+    _is_workbench = False
 
-    def __init__(self, parent: QWidget | None = None, *, for_existing_dataset: bool = False):
+    def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
-        self._for_existing_dataset = for_existing_dataset
-        self._existing_names: set[str] = set()
-        title = ui_text("reorder.group_title" if for_existing_dataset else "derive.title")
+        title_key = "group_workbench.title" if self._is_workbench else "derive.title"
+        title = ui_text(title_key)
         self.setWindowTitle(title)
-        self.setObjectName("groupCreateDialog" if for_existing_dataset else "reorderDialog")
+        self.setObjectName("groupWorkbenchDialog" if self._is_workbench else "reorderDialog")
         self.setProperty("role", "formDialog")
         self.resize(1080, 660)
         self.setMinimumSize(905, 570)
@@ -84,7 +91,8 @@ class ReorderDialog(QDialog):
         heading.setSpacing(16)
         heading.addWidget(make_label(title, "heading"))
         heading.addWidget(self._source, 1)
-        hint = make_label(ui_text("group_create.dataset_hint" if for_existing_dataset else "derive.dataset_hint"), "status")
+        hint_key = "group_workbench.dataset_hint" if self._is_workbench else "derive.dataset_hint"
+        hint = make_label(ui_text(hint_key), "status")
         hint.setWordWrap(True)
 
         split = QSplitter(Qt.Orientation.Horizontal)
@@ -101,7 +109,8 @@ class ReorderDialog(QDialog):
         cancel = make_action_button(ui_text("common.cancel"))
         cancel.clicked.connect(self.reject)
         buttons.addWidget(cancel)
-        self._submit = make_action_button(ui_text("group_create.submit" if for_existing_dataset else "derive.submit"), primary=True)
+        submit_key = "group_workbench.save" if self._is_workbench else "derive.submit"
+        self._submit = make_action_button(ui_text(submit_key), primary=True)
         self._submit.setDefault(True)
         self._submit.clicked.connect(self._submit_draft)
         buttons.addWidget(self._submit)
@@ -122,7 +131,7 @@ class ReorderDialog(QDialog):
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(8)
         layout.addWidget(make_label(ui_text("reorder.samples"), "formHeading"))
-        hint = make_label(ui_text("group_create.sample_hint" if self._for_existing_dataset else "derive.hint"), "status")
+        hint = make_label(ui_text("group_workbench.sample_hint" if self._is_workbench else "derive.hint"), "status")
         hint.setWordWrap(True)
         layout.addWidget(hint)
 
@@ -132,9 +141,14 @@ class ReorderDialog(QDialog):
         self._sort.clicked.connect(self._sort_or_restore)
         self._reset = make_action_button(ui_text("reorder.reset"), compact=True)
         self._reset.clicked.connect(self._reset_order)
-        order_actions.addWidget(self._sort)
-        order_actions.addWidget(self._reset)
-        order_actions.addStretch()
+        if self._is_workbench:
+            for button in (self._sort, self._reset):
+                button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+                order_actions.addWidget(button, 1)
+        else:
+            order_actions.addWidget(self._sort)
+            order_actions.addWidget(self._reset)
+            order_actions.addStretch()
         layout.addLayout(order_actions)
 
         self._sample_list = _SampleOrder()
@@ -151,14 +165,7 @@ class ReorderDialog(QDialog):
         self._sample_list.order_changed.connect(self._order_changed)
         layout.addWidget(self._sample_list, 1)
 
-        selection = QHBoxLayout()
-        selection.setSpacing(8)
-        for key, state in (("reorder.select_all", True), ("reorder.clear", False), ("reorder.invert", None)):
-            button = make_action_button(ui_text(key), compact=True)
-            button.clicked.connect(lambda _clicked=False, state=state: self._set_checked(state))
-            selection.addWidget(button)
-        selection.addStretch()
-        layout.addLayout(selection)
+        layout.addLayout(self._sample_actions())
 
         self._sample_name = ElidedLabel()
         self._sample_name.setProperty("role", "formHeading")
@@ -172,6 +179,22 @@ class ReorderDialog(QDialog):
         layout.addWidget(self._sample_name)
         layout.addLayout(details)
         return panel
+
+    def _check_buttons(self) -> list[QPushButton]:
+        buttons: list[QPushButton] = []
+        for key, state in (("reorder.select_all", True), ("reorder.clear", False), ("reorder.invert", None)):
+            button = make_action_button(ui_text(key), compact=True)
+            button.clicked.connect(lambda _clicked=False, state=state: self._set_checked(state))
+            buttons.append(button)
+        return buttons
+
+    def _sample_actions(self) -> QHBoxLayout | QGridLayout:
+        selection = QHBoxLayout()
+        selection.setSpacing(8)
+        for button in self._check_buttons():
+            selection.addWidget(button)
+        selection.addStretch()
+        return selection
 
     def _group_panel(self) -> QFrame:
         panel = QFrame()
@@ -188,12 +211,10 @@ class ReorderDialog(QDialog):
         self._linestyles.toggled.connect(self._update_styles)
         heading.addWidget(self._linestyles)
         layout.addLayout(heading)
-        hint = make_label(ui_text("derive.group_hint"), "status")
+        hint = make_label(ui_text("group_workbench.group_hint" if self._is_workbench else "derive.group_hint"), "status")
         hint.setWordWrap(True)
         layout.addWidget(hint)
 
-        controls = QHBoxLayout()
-        controls.setSpacing(8)
         self._mode = QComboBox()
         self._mode.setAccessibleName(ui_text("reorder.group_method"))
         self._mode.addItem(ui_text("reorder.fixed_size"), "size")
@@ -203,9 +224,7 @@ class ReorderDialog(QDialog):
         self._amount.setRange(1, 1)
         self._apply_grouping = make_action_button(ui_text("reorder.split"), compact=True)
         self._apply_grouping.clicked.connect(self._split_groups)
-        controls.addWidget(self._mode)
-        controls.addWidget(self._amount)
-        controls.addWidget(self._apply_grouping)
+        controls = make_input_row((self._mode, 0), (self._amount, 0), (self._apply_grouping, 0))
         controls.addStretch()
         layout.addLayout(controls)
 
@@ -227,24 +246,26 @@ class ReorderDialog(QDialog):
         self._groups.itemSelectionChanged.connect(self._refresh)
         layout.addWidget(self._groups, 1)
 
-        actions = QHBoxLayout()
-        actions.setSpacing(8)
         self._add_group = make_action_button(ui_text("reorder.add_group"), compact=True)
         self._add_group.setToolTip(ui_text("derive.manual_hint"))
         self._add_group.clicked.connect(self._append_group)
         self._remove_group = make_action_button(ui_text("derive.remove_group"), compact=True)
         self._remove_group.clicked.connect(self._delete_group)
+        layout.addLayout(self._group_actions())
+        return panel
+
+    def _group_actions(self) -> QHBoxLayout:
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
         actions.addWidget(self._add_group)
         actions.addWidget(self._remove_group)
         actions.addStretch()
-        layout.addLayout(actions)
-        return panel
+        return actions
 
-    def set_dataset(self, dataset_id: int, name: str):
+    def set_dataset(self, dataset_id: int | None, name: str):
         """同一编号时更新来源名称并保留草稿，切换编号时清除原数据和草稿。"""
         if dataset_id != self._dataset:
             self._natural.clear()
-            self._existing_names.clear()
             self._planner = None
             self.set_preview_source([], 0, None)
             self.set_samples([])
@@ -332,6 +353,13 @@ class ReorderDialog(QDialog):
                 item.setCheckState(Qt.CheckState.Checked if keep else Qt.CheckState.Unchecked)
         self._refresh()
 
+    def _check_samples(self, ids: Iterable[int]):
+        wanted = set(ids)
+        with QSignalBlocker(self._sample_list):
+            for item in self._sample_items():
+                item.setCheckState(Qt.CheckState.Checked if self._sample_id(item) in wanted else Qt.CheckState.Unchecked)
+        self._refresh()
+
     def _order_changed(self):
         positions = {sample: index for index, sample in enumerate(self._ordered_samples())}
         for group in self._draft:
@@ -340,14 +368,21 @@ class ReorderDialog(QDialog):
 
     def _open_preview(self):
         item = self._sample_list.currentItem()
-        if item is None or self._preview_reader is None:
+        if item is None:
             return
         sample = self._sample_id(item)
+        self._show_preview(self._names[sample], [column for column in self._preview_columns if column["sample"] == sample])
+
+    def _show_preview(self, title: str, columns: Sequence[PreviewColumnItem], *, samples: Sequence[int] | None = None):
+        if self._preview_reader is None or not columns:
+            return
         dialog = DataPreview(self)
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        dialog.set_dataset(self._dataset, self._names[sample])
-        dialog.set_columns([column for column in self._preview_columns if column["sample"] == sample])
+        dialog.set_dataset(self._dataset, title)
+        dialog.set_columns(columns)
         dialog.set_source(self._preview_rows, self._preview_reader)
+        if samples is not None:
+            dialog.set_selected_samples(samples)
         dialog.open()
 
     def _plan(
@@ -356,7 +391,11 @@ class ReorderDialog(QDialog):
         if self._planner is None or not samples:
             return None
         try:
-            plan = self._planner(samples, groups=groups, size=size, linestyles=self._linestyles.isChecked())
+            if self._is_workbench:
+                plan = self._planner(samples, groups=groups, size=size, linestyles=self._linestyles.isChecked(),
+                                     names=[group.name for group in self._draft])
+            else:
+                plan = self._planner(samples, groups=groups, size=size, linestyles=self._linestyles.isChecked())
         except ValueError as error:
             self._planner_error = str(error)
             self._refresh()
@@ -369,7 +408,9 @@ class ReorderDialog(QDialog):
         samples = self._checked_samples()
         plan = self._plan(samples, groups=amount) if self._mode.currentData() == "groups" else self._plan(samples, size=amount)
         if plan is not None:
-            self._draft = [_DraftGroup(name, {**options, "num": options["num"].copy()}) for name, options in plan.items()]
+            if not self._is_workbench:
+                self._draft.clear()
+            self._draft.extend(_DraftGroup(name, deepcopy(options)) for name, options in plan.items())
             self._render_groups()
 
     def _manual_samples(self) -> list[int]:
@@ -403,12 +444,13 @@ class ReorderDialog(QDialog):
         self._render_groups()
 
     def _render_groups(self):
-        show_styles = self._linestyles.isChecked()
+        show_styles = self._is_workbench or self._linestyles.isChecked()
         with QSignalBlocker(self._groups):
             self._groups.setRowCount(len(self._draft))
             for row, group in enumerate(self._draft):
                 self._groups.setItem(row, 0, QTableWidgetItem(group.name))
-                members = [f"{sample} · {self._names[sample]}" for sample in group.options["num"]]
+                members = [f"{sample} · {self._names[sample]}" if sample in self._names else str(sample)
+                           for sample in group.options["num"]]
                 style = str(group.options.get("linestyle", "—")) if show_styles else "—"
                 for column, label in ((1, str(len(members))), (2, ", ".join(members)), (3, style)):
                     cell = QTableWidgetItem(label)
@@ -426,27 +468,28 @@ class ReorderDialog(QDialog):
             self._refresh()
 
     def _validation(self, checked: set[int]) -> str:
-        names = Counter(group.name.strip() for group in self._draft)
+        names = Counter(self._config_name(group) for group in self._draft)
         duplicates = [name for name, count in names.items() if name and count > 1]
-        taken = [name for name in names if name in self._existing_names]
         with QSignalBlocker(self._groups):
             for row, group in enumerate(self._draft):
-                name = group.name.strip()
+                name = self._config_name(group)
                 cell = self._groups.item(row, 0)
                 if cell is not None:
-                    error = (not name or names[name] > 1 or name in self._existing_names
-                             or not checked.issuperset(group.options["num"]))
+                    error = (not name.strip() or names[name] > 1
+                             or (not self._is_workbench and not checked.issuperset(group.options["num"])))
                     cell.setForeground(QBrush(QColor("#9f2d20")) if error else QBrush())
         if duplicates:
             return ui_text("reorder.duplicate_names", names=", ".join(duplicates))
-        if taken:
-            return ui_text("group_create.existing_names", names=", ".join(taken))
-        if "" in names:
+        if any(not name.strip() for name in names):
             return ui_text("reorder.empty_name")
-        for group in self._draft:
-            if not checked.issuperset(group.options["num"]):
-                return ui_text("derive.group_unchecked", name=group.name)
+        if not self._is_workbench:
+            for group in self._draft:
+                if not checked.issuperset(group.options["num"]):
+                    return ui_text("derive.group_unchecked", name=group.name)
         return ""
+
+    def _config_name(self, group: _DraftGroup) -> str:
+        return group.name if self._is_workbench else group.name.strip()
 
     def _refresh(self):
         checked = self._checked_samples()
@@ -458,14 +501,14 @@ class ReorderDialog(QDialog):
             self._amount.setMaximum(len(checked) if group_count else len(self._names))
         self._amount.setEnabled(has_planner and bool(checked))
         self._apply_grouping.setEnabled(has_planner and bool(checked))
-        self._apply_grouping.setText(ui_text("derive.regroup" if self._draft else "reorder.split"))
+        regroup = bool(self._draft) and not self._is_workbench
+        self._apply_grouping.setText(ui_text("derive.regroup" if regroup else "reorder.split"))
         self._add_group.setEnabled(has_planner and bool(self._manual_samples()))
         self._remove_group.setEnabled(0 <= self._groups.currentRow() < len(self._draft))
         self._sort.setEnabled(len(self._natural) > 1 and set(self._natural) == self._names.keys())
         self._sort.setText(ui_text("reorder.undo_sort" if self._before_sort is not None else "reorder.sort"))
         self._reset.setEnabled(self._initial != self._ordered_samples())
-        has_groups = bool(self._draft) or not self._for_existing_dataset
-        self._submit.setEnabled(self._dataset is not None and bool(checked) and has_groups and not error)
+        self._submit.setEnabled(self._dataset is not None and self._has_submittable_draft(checked) and not error)
         message = error or self._planner_error
         level = "error" if message else "info"
         if self._summary.property("level") != level:
@@ -482,7 +525,7 @@ class ReorderDialog(QDialog):
         else:
             sample = self._sample_id(current)
             self._sample_name.set_full_text(self._names[sample])
-            if self._for_existing_dataset:
+            if self._is_workbench:
                 self._sample_detail.setText(ui_text("common.sample_no", sample=sample))
             elif sample in checked:
                 self._sample_detail.setText(ui_text("derive.detail_position", id=sample, position=checked.index(sample) + 1))
@@ -491,6 +534,9 @@ class ReorderDialog(QDialog):
             self._preview.setEnabled(self._preview_reader is not None and any(
                 column["sample"] == sample for column in self._preview_columns
             ))
+
+    def _has_submittable_draft(self, checked: list[int]) -> bool:
+        return bool(checked)
 
     def _submit_draft(self):
         if self._dataset is None or not self._submit.isEnabled():
@@ -501,24 +547,346 @@ class ReorderDialog(QDialog):
             if not self._linestyles.isChecked() and "linestyle" in options:
                 del options["linestyle"]
             config[group.name.strip()] = options
-        self._emit_submission(self._dataset, config)
-
-    def _emit_submission(self, dataset_id: int, config: GroupConfigValues):
-        self.submit_requested.emit(dataset_id, self._checked_samples(), config)
+        self.submit_requested.emit(self._dataset, self._checked_samples(), config)
 
 
-class GroupCreateDialog(ReorderDialog):
-    """在当前数据集上批量新增分组，按预览行序和原样品号提交。"""
+type _GroupStyle = Literal["color", "linestyle", "marker", "hatch"]
+_KEEP_STYLE = "keep-original"
 
-    create_requested = Signal(int, object)
+
+class _GroupNameDelegate(QStyledItemDelegate):
+    name_edited = Signal()
+
+    def createEditor(self, parent: QWidget, option: QStyleOptionViewItem,
+                     index: QModelIndex | QPersistentModelIndex) -> QWidget:
+        editor = super().createEditor(parent, option, index)
+        if isinstance(editor, QLineEdit):
+            editor.textEdited.connect(lambda _text: self.name_edited.emit())
+        return editor
+
+
+class GroupWorkbenchDialog(ReorderDialog):
+    """编辑当前数据集的整份有序分组，交给接线层一次保存。"""
+
+    save_requested = Signal(int, object)
+    _is_workbench = True
 
     def __init__(self, parent: QWidget | None = None):
-        super().__init__(parent, for_existing_dataset=True)
+        self._saved: GroupConfigValues = {}
+        super().__init__(parent)
+        self.setMinimumSize(955, 660)
+        self.resize(1080, 690)
 
-    def set_existing_group_names(self, names: Sequence[str]):
-        """更新重名校验基准，保留已有草稿。"""
-        self._existing_names = set(names)
+    def _sample_actions(self) -> QGridLayout:
+        layout = QGridLayout()
+        layout.setSpacing(8)
+        for column in range(2):
+            layout.setColumnStretch(column, 1)
+        self._select_ungrouped = make_action_button(ui_text("group_workbench.select_ungrouped"), compact=True)
+        self._select_ungrouped.clicked.connect(self._check_ungrouped)
+        for index, button in enumerate([*self._check_buttons(), self._select_ungrouped]):
+            button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            layout.addWidget(button, index // 2, index % 2)
+        return layout
+
+    def _group_actions(self) -> QHBoxLayout:
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
+        self._remove_group.setText(ui_text("group_workbench.remove_group"))
+        self._remove_group.setToolTip(ui_text("derive.remove_group"))
+        self._update_members = make_action_button(ui_text("group_workbench.update_members"), compact=True)
+        self._update_members.setToolTip(ui_text("group_workbench.member_order"))
+        self._update_members.clicked.connect(self._use_checked_members)
+        for button in (self._add_group, self._update_members, self._remove_group):
+            actions.addWidget(button)
+        actions.addStretch(1)
+        self._move_up = make_action_button(ui_text("group_workbench.move_up"), compact=True)
+        self._move_down = make_action_button(ui_text("group_workbench.move_down"), compact=True)
+        self._move_up.setToolTip(ui_text("common.move_up"))
+        self._move_down.setToolTip(ui_text("common.move_down"))
+        self._move_up.clicked.connect(lambda: self._move_group(-1))
+        self._move_down.clicked.connect(lambda: self._move_group(1))
+        actions.addWidget(self._move_up)
+        actions.addWidget(self._move_down)
+        return actions
+
+    def _group_panel(self) -> QFrame:
+        panel = super()._group_panel()
+        layout = panel.layout()
+        assert isinstance(layout, QVBoxLayout)
+        self._groups.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self._groups.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        names = _GroupNameDelegate(self._groups)
+        names.name_edited.connect(self._refresh)
+        names.closeEditor.connect(lambda *_: QTimer.singleShot(0, self, self._refresh))
+        self._groups.setItemDelegateForColumn(0, names)
+        self._groups.currentCellChanged.connect(self._group_row_changed)
+
+        self._style_panel = QWidget()
+        styles = QHBoxLayout(self._style_panel)
+        styles.setContentsMargins(0, 0, 0, 0)
+        styles.setSpacing(16)
+        left, right = FormGrid(), FormGrid()
+        self._color = ColorField()
+        self._color.changed.connect(lambda value: self._set_group_style("color", value))
+        left.add_row(ui_text("common.color"), self._color)
+        self._style_fields: dict[_GroupStyle, QComboBox] = {}
+        fields: tuple[tuple[_GroupStyle, str, FormGrid], ...] = (
+            ("linestyle", "common.line_style", right),
+            ("marker", "common.marker", left),
+            ("hatch", "common.hatch", right),
+        )
+        for field, key, form in fields:
+            combo = QComboBox()
+            combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(8)
+            combo.activated.connect(partial(self._read_style, field))
+            form.add_row(ui_text(key), combo)
+            self._style_fields[field] = combo
+        styles.addLayout(left, 1)
+        styles.addLayout(right, 1)
+        layout.addWidget(make_label(ui_text("group_workbench.style"), "formHeading"))
+        layout.addWidget(self._style_panel)
+        return panel
+
+    def set_dataset(self, dataset_id: int | None, name: str):
+        """切换绑定时清空旧分组。同一编号只更新标题。"""
+        if dataset_id != self._dataset:
+            self._saved.clear()
+        super().set_dataset(dataset_id, name)
+
+    def set_groups(self, config: GroupConfigValues):
+        """以保存结果重新建立底稿，优先保留当前选中的组。"""
+        selected = self._current_group()
+        self._saved = deepcopy(config)
+        self._draft = [_DraftGroup(name, deepcopy(options), original_name=name) for name, options in config.items()]
+        self._planner_error = ""
+        self._render_groups()
+        self.select_group(selected.name if selected is not None else None)
+
+    def select_group(self, name: str | None):
+        """定位并勾选指定组的成员，或勾选未分组样品以新建。"""
+        row = next((index for index, group in enumerate(self._draft) if group.name == name), -1)
+        with QSignalBlocker(self._groups):
+            self._groups.setCurrentCell(row, 0 if row >= 0 else -1)
+        if row >= 0 and (item := self._groups.item(row, 0)) is not None:
+            self._groups.scrollToItem(item)
+            self._select_members(self._draft[row].options["num"])
+        else:
+            self._check_ungrouped()
+            self._sample_list.setFocus()
+        self._fill_group_styles()
+
+    def has_changes(self) -> bool:
+        """比较组序、成员序、已知样式和配置键。"""
+        if [self._config_name(group) for group in self._draft] != list(self._saved):
+            return True
+        for group in self._draft:
+            saved = self._saved[group.name]
+            # 自定义字段随原来的分组行保留。名字和组序相同的行也可能被换过。
+            if group.original_name != group.name or group.options.keys() != saved.keys() or any(
+                group.options.get(key) != saved.get(key) for key in ("num", "color", "linestyle", "marker", "hatch")
+            ):
+                return True
+        return False
+
+    def confirm_discard(self) -> bool:
+        """有未保存的修改时询问一次，由调用方执行关窗或换绑。"""
+        if not self.has_changes():
+            return True
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle(ui_text("group_workbench.title"))
+        dialog.setText(ui_text("group_workbench.discard_prompt"))
+        discard = dialog.addButton(ui_text("group_workbench.discard"), QMessageBox.ButtonRole.DestructiveRole)
+        keep = dialog.addButton(ui_text("group_workbench.keep_editing"), QMessageBox.ButtonRole.RejectRole)
+        keep.setProperty("variant", "neutral")
+        discard.setProperty("variant", "danger")
+        dialog.setDefaultButton(keep)
+        dialog.setEscapeButton(keep)
+        dialog.exec()
+        accepted = dialog.clickedButton() is discard
+        dialog.deleteLater()
+        return accepted
+
+    def reject(self):
+        self._commit_group_name()
+        if self.confirm_discard():
+            super().reject()
+
+    def _name_editor(self) -> QLineEdit | None:
+        index = self._groups.model().index(self._groups.currentRow(), 0)
+        editor = self._groups.indexWidget(index)
+        return editor if isinstance(editor, QLineEdit) and not editor.isHidden() else None
+
+    def _config_name(self, group: _DraftGroup) -> str:
+        if group is self._current_group() and (editor := self._name_editor()) is not None:
+            return editor.text()
+        return group.name
+
+    def _commit_group_name(self):
+        if (editor := self._name_editor()) is not None:
+            self._groups.commitData(editor)
+
+    def _current_group(self) -> _DraftGroup | None:
+        row = self._groups.currentRow()
+        return self._draft[row] if 0 <= row < len(self._draft) else None
+
+    def _group_row_changed(self, row: int, _column: int, previous: int, _previous_column: int):
+        if row != previous:
+            if (group := self._current_group()) is not None:
+                self._select_members(group.options["num"])
+            self._fill_group_styles()
+
+    def _select_members(self, members: Iterable[int]):
+        self._check_samples(members)
+        first = next((item for item in self._sample_items() if item.checkState() == Qt.CheckState.Checked), None)
+        if first is not None:
+            self._sample_list.setCurrentItem(first, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+            self._sample_list.scrollToItem(first)
+
+    def _preview_targets(self, checked: list[int]) -> list[int]:
+        current = self._sample_list.currentItem()
+        return checked or ([self._sample_id(current)] if current is not None else [])
+
+    def _open_preview(self):
+        targets = self._preview_targets(self._checked_samples())
+        if targets:
+            group = self._current_group()
+            title = group.name if group is not None else self._dataset_name
+            self._show_preview(title, self._preview_columns, samples=targets)
+
+    def _group_membership(self) -> dict[int, list[str]]:
+        groups: dict[int, list[str]] = {}
+        for group in self._draft:
+            for sample in group.options["num"]:
+                groups.setdefault(sample, []).append(group.name)
+        return groups
+
+    def _check_ungrouped(self):
+        self._select_members(self._names.keys() - self._group_membership().keys())
+
+    def _update_membership_labels(self):
+        groups = self._group_membership()
+        with QSignalBlocker(self._sample_list):
+            for item in self._sample_items():
+                sample = self._sample_id(item)
+                membership = " / ".join(groups.get(sample, ())) or ui_text("group_workbench.ungrouped")
+                item.setText(f"{self._names[sample]} · {membership}")
+                item.setToolTip(plain_tooltip(f"{sample} · {self._names[sample]}\n{membership}"))
+
+    def _use_checked_members(self):
+        group = self._current_group()
+        members = self._checked_samples()
+        if group is not None and members:
+            group.options["num"] = members
+            self._render_groups()
+
+    def _move_group(self, offset: int):
+        row = self._groups.currentRow()
+        target = row + offset
+        if 0 <= row < len(self._draft) and 0 <= target < len(self._draft):
+            self._draft.insert(target, self._draft.pop(row))
+            with QSignalBlocker(self._groups):
+                self._groups.setCurrentCell(target, 0)
+            self._render_groups()
+
+    def _update_styles(self):
+        # 自动线型只供后续生成，切换开关时保留草稿里的样式。
         self._refresh()
 
-    def _emit_submission(self, dataset_id: int, config: GroupConfigValues):
-        self.create_requested.emit(dataset_id, config)
+    def _order_changed(self):
+        self._render_groups()
+
+    def _manual_samples(self) -> list[int]:
+        selected = {self._sample_id(item) for item in self._sample_list.selectedItems()}
+        return [sample for sample in self._checked_samples() if sample in selected]
+
+    def _append_group(self):
+        if plan := self._plan(self._manual_samples(), groups=1):
+            self._draft.extend(_DraftGroup(name, deepcopy(options)) for name, options in plan.items())
+            self._render_groups()
+            self.select_group(next(iter(plan)))
+
+    def _delete_group(self):
+        row = self._groups.currentRow()
+        if 0 <= row < len(self._draft):
+            del self._draft[row]
+            self._planner_error = ""
+            self._render_groups()
+
+    def _render_groups(self):
+        super()._render_groups()
+        self._update_membership_labels()
+        self._fill_group_styles()
+
+    def _group_edited(self, item: QTableWidgetItem):
+        super()._group_edited(item)
+        if item.column() == 0:
+            self._update_membership_labels()
+
+    def _fill_group_styles(self):
+        group = self._current_group()
+        options = group.options if group is not None else None
+        self._style_panel.setEnabled(options is not None)
+        self._color.set_value(options.get("color") if options is not None else None)
+        for field, combo in self._style_fields.items():
+            active = options.get(field) if options is not None else None
+            with QSignalBlocker(combo):
+                combo.clear()
+                combo.setToolTip("")
+                combo.addItem(ui_text("common.default"), None)
+                for value, label in STYLE_LABELS[field].items():
+                    combo.addItem(style_icon(field, value), ui_text(label), value)
+                if active is not None:
+                    index = combo.findData(active) if isinstance(active, str) else -1
+                    if index < 0:
+                        combo.addItem(style_icon(field, active), ui_text("group_workbench.custom"), _KEEP_STYLE)
+                        combo.setToolTip(plain_tooltip(f"{ui_text('common.custom_keep')} · {active}"))
+                        index = combo.count() - 1
+                    combo.setCurrentIndex(index)
+
+    def _read_style(self, field: _GroupStyle, _index: int):
+        value = self._style_fields[field].currentData()
+        if value != _KEEP_STYLE:
+            self._set_group_style(field, value)
+
+    def _set_group_style(self, field: _GroupStyle, value: str | None):
+        if (group := self._current_group()) is not None:
+            if value is None:
+                if field in group.options:
+                    del group.options[field]
+            else:
+                group.options[field] = value
+            self._render_groups()
+
+    def _refresh(self):
+        super()._refresh()
+        group = self._current_group()
+        checked = self._checked_samples()
+        targets = set(self._preview_targets(checked))
+        self._preview.setEnabled(self._preview_reader is not None and any(
+            column["sample"] in targets for column in self._preview_columns
+        ))
+        if checked:
+            member_names = "\n".join(f"{sample} · {self._names[sample]}" for sample in checked)
+            title = self._names[checked[0]] if len(checked) == 1 else ui_count("group_workbench.checked", len(checked))
+            self._sample_name.set_full_text(title)
+            numbers = ", ".join(map(str, checked[:3])) + (" …" if len(checked) > 3 else "")
+            self._sample_detail.setText(ui_text("groups.members", samples=numbers))
+            self._sample_detail.setToolTip(plain_tooltip(member_names))
+        else:
+            self._sample_detail.setToolTip("")
+        self._select_ungrouped.setEnabled(bool(self._names))
+        self._update_members.setEnabled(group is not None and bool(checked))
+        row = self._groups.currentRow()
+        self._move_up.setEnabled(row > 0)
+        self._move_down.setEnabled(0 <= row < len(self._draft) - 1)
+
+    def _has_submittable_draft(self, checked: list[int]) -> bool:
+        return self.has_changes()
+
+    def _submit_draft(self):
+        self._commit_group_name()
+        if self._dataset is not None and self._submit.isEnabled():
+            config = {group.name: deepcopy(group.options) for group in self._draft}
+            self.save_requested.emit(self._dataset, config)

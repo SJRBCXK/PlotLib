@@ -20,7 +20,9 @@ from typing import Literal
 import numpy as np
 
 from .dataset import DataSet
+from .errors import PlotlibRuntimeError, PlotlibTypeError, PlotlibValueError
 from .group import Group
+from .i18n import tr
 from .plot_spec import (DEFAULT_COLORBAR, Axis, BarDimension, BarMode, BarSpec, BarStyle, ColorbarStyle, Curve,
                         CurveKind, FigureSpec, Layer, Layout, LineSpec, LineStyle, Members, ScatterMap, ScatterSpec,
                         ScatterStyle)
@@ -82,13 +84,10 @@ def resolve_groups(groups: Group | None, dataset: DataSet) -> Group:
         groups = Group(dataset, {})
 
     elif not isinstance(groups, Group):
-        raise TypeError(
-            f"groups 必须是 Group 对象，实际是 {type(groups).__name__}；"
-            "请先用 Group(input_dataset, config) 创建。"
-        )
+        raise PlotlibTypeError('plan.groups_type', type=type(groups).__name__)
     elif groups.dataset is not dataset:
         # 分组配置必须与绘图引用同一个数据集实例。
-        raise ValueError("groups 是基于另一个数据集创建的；请基于绘图用的数据集创建 Group。")
+        raise PlotlibValueError('plan.groups_other_dataset')
 
     return groups
 
@@ -166,7 +165,7 @@ def get_column_data(dataset: DataSet, sample_idx: int, channel_idx: int, plotran
     try:
         position = positions[(sample_idx, channel_idx)]
     except KeyError:
-        raise RuntimeError(f"数据集里没有样品 {sample_idx} 的通道 {channel_idx}") from None
+        raise PlotlibRuntimeError('plan.column_missing', sample=sample_idx, channel=channel_idx) from None
     return dataset.data[:plotrange, position], dataset.names[position], dataset.units[position]
 
 
@@ -185,7 +184,7 @@ def sample_name(dataset: DataSet, sample_idx: int, *,
     try:
         return dataset.names[positions[(sample_idx, 0)]]
     except KeyError:
-        raise RuntimeError(f"数据集里没有样品 {sample_idx}") from None
+        raise PlotlibRuntimeError('plan.sample_missing', sample=sample_idx) from None
 
 
 def channel_unit(dataset: DataSet, channel_idx: int) -> str:
@@ -200,7 +199,7 @@ def channel_unit(dataset: DataSet, channel_idx: int) -> str:
     try:
         return dataset.units[dataset.ensure_updated().channel_idx.index(channel_idx)]
     except ValueError:
-        raise RuntimeError(f"数据集里没有通道 {channel_idx}") from None
+        raise PlotlibRuntimeError('plan.channel_not_found', channel=channel_idx) from None
 
 
 # ============================================================================
@@ -283,7 +282,7 @@ def plan_figures(dataset: DataSet, groups: Group | None, layers: Sequence[Layer]
     # 仅在分组模式下使用和校验分组。
     resolved = resolve_groups(groups, dataset) if by == 'group' else None
     if resolved is not None and not resolved.names:
-        raise ValueError("by='group' 要有分组：请在 DataPlotter(groups=...) 里给出；画全部样品写 by='all'")
+        raise PlotlibValueError('plan.by_group_without_groups')
 
     left = [layer for layer in layers if layer.side == 'left']
     right = [layer for layer in layers if layer.side == 'right']
@@ -339,7 +338,7 @@ def plan_figures(dataset: DataSet, groups: Group | None, layers: Sequence[Layer]
 def _channels(layer: Layer) -> tuple[int, int]:
     """图层的 (X 通道, Y 通道)；没写时报错（``DataPlotter.plot`` 会先补成构造时的通道）。"""
     if layer.x is None or layer.y is None:
-        raise ValueError(f"图层要写明通道（x、y），实际是 {layer!r}")
+        raise PlotlibValueError('plan.layer_channels', layer=layer)
     return layer.x, layer.y
 
 
@@ -348,33 +347,32 @@ def _check_layers(layers: list[Layer], by: str, merge_groups: bool) -> None:
     在取数前校验分图方式、图层组合及各坐标轴的负对数设置。
     """
     if not layers:
-        raise ValueError("至少要一个图层，如 [Layer(0, 1)]")
+        raise PlotlibValueError('plan.layers_empty')
     if by not in _BY:
-        raise ValueError(f"by 只能是 'all'、'group'、'sample'，实际是 {by!r}")
+        raise PlotlibValueError('plan.by_unknown', value=by)
     if merge_groups and by != 'group':
-        raise ValueError(f"merge_groups 只用于 by='group'，当前 by={by!r}")
+        raise PlotlibValueError('plan.merge_groups_by', value=by)
     for layer in layers:
         _channels(layer)
         if layer.kind not in _KINDS:
-            raise ValueError(f"不支持的画法 {layer.kind!r}，图层可选 'line'、'scatter'")
+            raise PlotlibValueError('plan.kind_unknown', value=layer.kind)
         if layer.side not in _SIDES:
-            raise ValueError(f"图层的 side 只能是 'left'、'right'，实际是 {layer.side!r}")
+            raise PlotlibValueError('plan.side_unknown', value=layer.side)
         if layer.mapping is not None:
             if layer.kind != 'scatter':
-                raise ValueError(f"只有散点图层能写 mapping（第三通道映射），这一层是 kind={layer.kind!r}")
+                raise PlotlibValueError('plan.mapping_not_scatter', kind=layer.kind)
             _check_mapping(layer.mapping)
     if sum(_maps_color(layer) for layer in layers) > 1:
-        raise ValueError("一次绘图只能有一个颜色映射层（ScatterMap(color=...)）：一张图只设计了一个颜色条")
+        raise PlotlibValueError('plan.color_maps_multiple')
     if not any(layer.side == 'left' for layer in layers):
-        raise ValueError("至少要有一个左侧图层：两侧共用的 X 轴按左侧图层定（单位、负号）")
+        raise PlotlibValueError('plan.left_layer_required')
     if len(layers) > 1 and by != 'sample':
-        raise ValueError(f"by={by!r} 暂不支持多个图层（一张图多个样品时，各层的颜色和图例规则未定）；"
-                         f"每样品一张（by='sample'）时可以画多层")
+        raise PlotlibValueError('plan.layers_by', value=by)
     if len({layer.neglog_x for layer in layers if layer.side == 'left'}) > 1:
-        raise ValueError("左侧图层的 neglog_x 要写得一致：它们共用的 X 轴只能有一种刻度符号")
+        raise PlotlibValueError('plan.neglog_x_mismatch')
     for side in _SIDES:
         if len({layer.neglog_y for layer in layers if layer.side == side}) > 1:
-            raise ValueError(f"{side} 侧图层的 neglog_y 要写得一致：它们共用一根 Y 轴")
+            raise PlotlibValueError('plan.neglog_y_mismatch', side=side)
 
 
 def _maps_color(layer: Layer) -> bool:
@@ -385,21 +383,21 @@ def _maps_color(layer: Layer) -> bool:
 def _check_mapping(mapping: ScatterMap) -> None:
     """校验散点映射：类型、至少一个通道、通道号是整数、``size_range`` 是两个有限正数且下限不大于上限。"""
     if not isinstance(mapping, ScatterMap):
-        raise TypeError(f"mapping 要写 ScatterMap(color=..., size=...)，实际是 {type(mapping).__name__}")
+        raise PlotlibTypeError('plan.mapping_type', type=type(mapping).__name__)
     if mapping.color is None and mapping.size is None:
-        raise ValueError("ScatterMap 至少要写 color 或 size 中的一个通道号")
+        raise PlotlibValueError('plan.mapping_empty')
     for name in ('color', 'size'):
         channel = getattr(mapping, name)
         if channel is not None and (not isinstance(channel, Integral) or isinstance(channel, bool)):
-            raise TypeError(f"ScatterMap 的 {name} 要写通道号（整数），实际是 {channel!r}")
+            raise PlotlibTypeError('plan.mapping_channel_type', name=name, value=channel)
     size_range = mapping.size_range
     if not isinstance(size_range, (tuple, list)) or len(size_range) != 2:
-        raise ValueError(f"ScatterMap 的 size_range 要写 (最小直径, 最大直径) 两个数（磅），实际是 {size_range!r}")
+        raise PlotlibValueError('plan.size_range_shape', value=size_range)
     if not all(isinstance(d, Real) and not isinstance(d, bool) for d in size_range):
-        raise TypeError(f"ScatterMap 的 size_range 要写数字（磅），实际是 {size_range!r}")
+        raise PlotlibTypeError('plan.size_range_type', value=size_range)
     low, high = size_range
     if not (math.isfinite(low) and math.isfinite(high) and 0 < low <= high):
-        raise ValueError(f"ScatterMap 的 size_range 要写两个有限正数，下限不大于上限，实际是 {size_range!r}")
+        raise PlotlibValueError('plan.size_range_values', value=size_range)
 
 
 def _check_colorbar(layers: list[Layer], colorbar: ColorbarStyle | None) -> ColorbarStyle | None:
@@ -410,11 +408,10 @@ def _check_colorbar(layers: list[Layer], colorbar: ColorbarStyle | None) -> Colo
     """
     if not any(_maps_color(layer) for layer in layers):
         if colorbar is not None:
-            raise ValueError("给了 colorbar，但没有颜色映射层（Layer(kind='scatter', mapping=ScatterMap(color=...))），"
-                             "颜色条不会画出来")
+            raise PlotlibValueError('plan.colorbar_without_color_map')
         return None
     if colorbar is not None and not isinstance(colorbar, ColorbarStyle):
-        raise TypeError(f"colorbar 要写 ColorbarStyle(...)，实际是 {type(colorbar).__name__}")
+        raise PlotlibTypeError('plan.colorbar_type', type=type(colorbar).__name__)
     style = DEFAULT_COLORBAR.updated(colorbar)
     check_colorbar_style(style)
     return style
@@ -423,7 +420,7 @@ def _check_colorbar(layers: list[Layer], colorbar: ColorbarStyle | None) -> Colo
 def _check_not_empty(dataset: DataSet) -> None:
     """在提取数据前检查数据集是否为空。"""
     if len(dataset.sample_idx) == 0:
-        raise RuntimeError("数据集为空，无法绘图")
+        raise PlotlibRuntimeError('plan.dataset_empty')
 
 
 def _neglog_axes(**flags: bool) -> frozenset[str]:
@@ -500,13 +497,11 @@ def _mapping_values(dataset: DataSet, sample: int, channel: int, plotrange: int 
                     positions: Mapping[tuple[int, int], int], role: str) -> np.ndarray:
     """取一个样品映射通道的前 *plotrange* 行（至少双精度）；是复数或有无穷大时报错。"""
     column, _, unit = get_column_data(dataset, sample, channel, plotrange, positions=positions)
-    what = '颜色' if role == 'color' else '大小'
     if np.iscomplexobj(column):
-        raise ValueError(f"样品 {sample} 的通道 {channel}（{unit}）是复数，不能直接映射成{what}；"
-                         f"请先用变换器取模（np.abs）或实部，存成实数通道再映射")
+        raise PlotlibValueError('plan.map_complex', sample=sample, channel=channel, unit=unit, field=role)
     column = np.asarray(column, dtype=np.promote_types(np.asarray(column).dtype, np.float64))
     if np.isinf(column).any():
-        raise ValueError(f"样品 {sample} 的通道 {channel}（{unit}）有无穷大，不能映射成{what}")
+        raise PlotlibValueError('plan.map_infinite', sample=sample, channel=channel, unit=unit, field=role)
     return column
 
 
@@ -547,23 +542,21 @@ def _resolve_colorbar(scatters: list[ScatterSpec], style: ColorbarStyle, channel
     present = [curve.colors for curve in scatters if curve.colors is not None and curve.colors.size]
     unit = channel_unit(dataset, channel)
     if style.scale == 'log' and any((values <= 0).any() for values in present):
-        raise ValueError(f"对数色标要求颜色值都为正：颜色通道 {channel}（{unit}）有不为正的值；"
-                         f"请改用线性色标，或先把数据变换后再映射")
+        raise PlotlibValueError('plan.color_log_nonpositive', channel=channel, unit=unit)
     low, high = style.limits if style.limits is not None else (None, None)
     if (low is None or high is None) and not present:
-        raise ValueError(f"颜色通道 {channel}（{unit}）没有可画的点，无法自动确定颜色条的范围；请写全 limits")
+        raise PlotlibValueError('plan.color_no_points', channel=channel, unit=unit)
     automatic = low is None and high is None
     if low is None:
         low = min(float(values.min()) for values in present)
     if high is None:
         high = max(float(values.max()) for values in present)
     if max(abs(low), abs(high)) > _COLOR_LIMIT:
-        raise ValueError(f"颜色条的范围 ({low:g}, {high:g}) 量级超过 ±1e300：matplotlib 在接近浮点上限时"
-                         f"画不出颜色条；请先缩放数据（如换单位），或用 limits 写一个更小的范围")
+        raise PlotlibValueError('plan.color_range_too_large', low=low, high=high)
     if automatic and low == high:
         low, high = _widen(low, style.scale == 'log')
     if not low < high:
-        raise ValueError(f"颜色条的 limits 补齐后下限不小于上限：({low}, {high})；请检查写了的那一端")
+        raise PlotlibValueError('plan.color_limits_order', low=low, high=high)
     return replace(style, limits=(float(low), float(high)), title=unit if style.title is None else style.title)
 
 
@@ -711,15 +704,14 @@ def plan_bars(dataset: DataSet, groups: Group | None, channels: int | Sequence[i
     _check_not_empty(dataset)
     resolved = resolve_groups(groups, dataset) if by_group else None
     if resolved is not None and not resolved.names:
-        raise ValueError("x 或 series 用到 'group' 要有分组：请在 DataPlotter(groups=...) 里给出；"
-                         "画全部样品写 'sample'")
+        raise PlotlibValueError('plan.bar_group_without_groups')
     available = set(dataset.channel_idx)
     error_map = dict(errors) if isinstance(errors, Mapping) else None
     for channel in channels + list((error_map or {}).values()):
         if channel not in available:
-            raise ValueError(f"数据集里没有通道 {channel}，已有通道 {sorted(available)}")
+            raise PlotlibValueError('plan.bar_channel_missing', channel=channel, available=sorted(available))
     if error_map is not None and not set(error_map) <= set(channels):
-        raise ValueError(f"误差字典的键 {sorted(set(error_map) - set(channels))} 不在 channels={channels} 里")
+        raise PlotlibValueError('plan.error_keys', keys=sorted(set(error_map) - set(channels)), channels=channels)
 
     # 在汇总前确定各系列的键并校验样式。
     samples = sorted(set(dataset.sample_idx))
@@ -741,8 +733,7 @@ def plan_bars(dataset: DataSet, groups: Group | None, channels: int | Sequence[i
 
     if np.isinf(table).any():
         i, j = np.argwhere(np.isinf(table))[0]
-        raise ValueError(f"{member_names[i]} 的 {units[j]} 汇总出的柱高是 {table[i, j]}：柱高要是有限的数"
-                         "（无穷大画不出来；NaN 表示缺数据、保留位置不画）")
+        raise PlotlibValueError('plan.bar_infinite_height', name=member_names[i], unit=units[j], value=table[i, j])
     if table_errors is not None:
         _check_bar_errors(table, table_errors, errors, member_names, units)
 
@@ -778,14 +769,14 @@ def _bar_channels(channels) -> list[int]:
     """将 *channels* 规范为非空整数列表，并校验通道号的唯一性。"""
     written = [channels] if isinstance(channels, Integral) else list(channels)
     if not written:
-        raise ValueError("channels 至少要一个通道")
+        raise PlotlibValueError('plan.channels_empty')
     for channel in written:
         if isinstance(channel, bool) or not isinstance(channel, Integral):
-            raise TypeError(f"通道号要写整数，实际是 {channel!r}")
+            raise PlotlibTypeError('plan.channel_type', value=channel)
     result = [int(channel) for channel in written]
     duplicates = sorted({c for c in result if result.count(c) > 1})
     if duplicates:
-        raise ValueError(f"channels 里有重复的通道 {duplicates}：每个通道只能是一个系列或类别")
+        raise PlotlibValueError('plan.channels_duplicate', channels=duplicates)
     return result
 
 
@@ -793,29 +784,27 @@ def _check_bar_options(x, series, reduce, errors, mode, width, by_group: bool) -
     """入口校验：维度、模式、柱宽、汇总方式和误差的写法与组合，在取数之前报错。"""
     for name, value in (('x', x), ('series', series)):
         if value not in _BAR_DIMENSIONS:
-            raise ValueError(f"{name} 只能是 'sample'、'group'、'channel'，实际是 {value!r}")
+            raise PlotlibValueError('plan.bar_dimension', name=name, value=value)
     if (x == 'channel') == (series == 'channel'):
-        raise ValueError(f"x 和 series 要恰好一个是 'channel'、另一个是 'sample' 或 'group'，"
-                         f"实际是 x={x!r}、series={series!r}")
+        raise PlotlibValueError('plan.bar_x_series', x=x, series=series)
     if mode not in _BAR_MODES:
-        raise ValueError(f"mode 只能是 'group'（并排）、'stack'（堆叠），实际是 {mode!r}")
+        raise PlotlibValueError('plan.bar_mode', value=mode)
     if isinstance(width, bool) or not isinstance(width, Real):
-        raise TypeError(f"width 要写 (0, 1] 之间的数，实际是 {width!r}")
+        raise PlotlibTypeError('plan.bar_width_type', value=width)
     if not 0 < float(width) <= 1:                   # NaN 也不满足
-        raise ValueError(f"width 要在 (0, 1] 之间，实际是 {width!r}")
+        raise PlotlibValueError('plan.bar_width_range', value=width)
     check_reduction(reduce)
     if isinstance(errors, Mapping):
         if by_group:
-            raise ValueError("用到分组时不能写误差字典：组内合并各样品的误差要做误差传递，没有唯一的算法；"
-                             "请用 errors='std' 或 'sem'（组内各样品之间）")
+            raise PlotlibValueError('plan.error_dict_with_groups')
         for value_channel, error_channel in errors.items():
             for channel in (value_channel, error_channel):
                 if isinstance(channel, bool) or not isinstance(channel, Integral):
-                    raise TypeError(f"误差字典要写 {{值通道: 误差通道}}，通道号是整数，实际是 {channel!r}")
+                    raise PlotlibTypeError('plan.error_dict_type', value=channel)
     elif errors is not None and errors not in ('std', 'sem'):
-        raise ValueError(f"errors 只能是 'std'、'sem'、{{值通道: 误差通道}} 或 None，实际是 {errors!r}")
+        raise PlotlibValueError('plan.errors_unknown', value=errors)
     elif errors is not None and not by_group and reduce != 'mean':
-        raise ValueError(f"不用分组时，errors={errors!r} 是同一列多行之间的离散程度，柱高要是均值：请写 reduce='mean'")
+        raise PlotlibValueError('plan.errors_need_mean', value=errors)
 
 
 def _check_bar_errors(table: np.ndarray, table_errors: np.ndarray, errors, member_names: list[str],
@@ -827,11 +816,10 @@ def _check_bar_errors(table: np.ndarray, table_errors: np.ndarray, errors, membe
     bad = ~np.isnan(table_errors) & ~(np.isfinite(table_errors) & (table_errors >= 0))
     if bad.any():
         i, j = np.argwhere(bad)[0]
-        raise ValueError(f"{member_names[i]} 的 {units[j]} 汇总出的误差是 {table_errors[i, j]}："
-                         "误差要是有限的非负数（NaN 表示这根柱没有误差）")
+        raise PlotlibValueError('plan.bar_error_invalid', name=member_names[i], unit=units[j],
+                                value=table_errors[i, j])
     if not np.any(~np.isnan(table) & ~np.isnan(table_errors)):
-        raise ValueError(f"写了 errors={errors!r}，但没有一根柱算得出误差（如每格只有一个值、每组只有一个样品），"
-                         "图上不会有误差棒")
+        raise PlotlibValueError('plan.errors_none', value=errors)
 
 
 def _check_finite(dataset: DataSet, index: Mapping[tuple[int, int], int], samples: list[int], channels: list[int],
@@ -846,9 +834,11 @@ def _check_finite(dataset: DataSet, index: Mapping[tuple[int, int], int], sample
             position = index.get((sample, channel))
             if position is None or not np.isinf(dataset.data[:plotrange, position]).any():
                 continue
-            kind = '误差通道 ' if channel in error_channels else ''
-            raise ValueError(f"样品 {dataset.names[position]}（样品号 {sample}）的{kind} {dataset.units[position]} 有无穷大："
-                             "柱状图只用 NaN 表示缺数据，无穷大画不出来")
+            if channel in error_channels:
+                raise PlotlibValueError('plan.bar_error_channel_infinite', name=dataset.names[position], sample=sample,
+                                        unit=dataset.units[position])
+            raise PlotlibValueError('plan.bar_value_infinite', name=dataset.names[position], sample=sample,
+                                    unit=dataset.units[position])
 
 
 def _sample_table(dataset: DataSet, index: Mapping[tuple[int, int], int], samples: list, names: list[str],
@@ -859,12 +849,13 @@ def _sample_table(dataset: DataSet, index: Mapping[tuple[int, int], int], sample
     for i, (sample, name) in enumerate(zip(samples, names)):
         for j, channel in enumerate(channels):
             if (sample, channel) not in index:
-                raise ValueError(f"样品 {name}（样品号 {sample}）没有通道 {channel}")
+                raise PlotlibValueError('plan.sample_channel_missing', name=name, sample=sample, channel=channel)
             column = dataset.data[:plotrange, index[(sample, channel)]]
-            where = f"样品 {name}（样品号 {sample}）的 {dataset.units[index[(sample, channel)]]} "
+            where = tr('processor.where_sample', name=name, sample=sample, unit=dataset.units[index[(sample, channel)]])
             if error_map is not None and channel in error_map:
                 if (sample, error_map[channel]) not in index:
-                    raise ValueError(f"样品 {name}（样品号 {sample}）没有误差通道 {error_map[channel]}")
+                    raise PlotlibValueError('plan.sample_error_channel_missing', name=name, sample=sample,
+                                            channel=error_map[channel])
                 table[i, j], table_errors[i, j] = reduce_with_error(       # type: ignore[index]
                     column, dataset.data[:plotrange, index[(sample, error_map[channel])]], reduce, where)
                 continue
@@ -911,11 +902,11 @@ def _check_bar_styles(styles, keys: list) -> None:
         check_bar_style(styles)
         return
     if not isinstance(styles, Mapping):
-        raise TypeError(f"styles 要写 BarStyle 或 {{系列键: BarStyle}}，实际是 {type(styles).__name__}")
+        raise PlotlibTypeError('plan.styles_type', type=type(styles).__name__)
     unknown = [key for key in styles if key not in keys]
     if unknown:
-        raise ValueError(f"styles 的键 {unknown} 不是系列的键，可用 {keys}")
+        raise PlotlibValueError('plan.styles_keys', keys=unknown, choices=keys)
     for key, style in styles.items():
         if not isinstance(style, BarStyle):
-            raise TypeError(f"styles[{key!r}] 要写 BarStyle，实际是 {type(style).__name__}")
+            raise PlotlibTypeError('plan.style_type', key=key, type=type(style).__name__)
         check_bar_style(style)

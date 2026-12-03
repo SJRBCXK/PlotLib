@@ -23,6 +23,8 @@ pytest 会自动加载这个文件，这里定义的 fixture 不用 import，
 import matplotlib
 matplotlib.use('Agg')
 
+from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -32,7 +34,23 @@ import pytest
 
 from plotlib.dataloader import Dataloader
 from plotlib.dataset import DataSet
+from plotlib.errors import PlotlibError
 from plotlib.plot_spec import BarSpec, LineSpec, ScatterSpec
+
+
+# ── 库的报错按键核对（语言支持，内核步骤 16）：文字随语言变，测试查类型、键和参数 ──
+@contextmanager
+def raises_key(error: type[PlotlibError], key: str, **values) -> Generator[pytest.ExceptionInfo[PlotlibError]]:
+    """
+    像 ``pytest.raises`` 一样包住要报错的调用，再核对报错的类型、键和给出的参数（没给的参数不查）。
+
+    >>> with raises_key(PlotlibValueError, 'group.num_empty', group='A'):
+    ...     Group(data, {'A': {'num': []}})
+    """
+    with pytest.raises(error) as caught:
+        yield caught
+    assert caught.value.key == key, (caught.value.key, str(caught.value))
+    assert {name: caught.value.values.get(name) for name in values} == values, caught.value.values
 
 
 # ── 按画法取出计划里的曲线（断言类型，类型检查也能据此收窄，直接读 x、y、heights）──
@@ -182,6 +200,12 @@ def write_samples_file(path, units: list[str], samples: dict[str, list[list[floa
 def load_file(path, columns_per_sample: int):
     """用真实的 Dataloader 读文件（直接传路径，不弹选文件对话框）。"""
     return Dataloader(columns_per_sample=columns_per_sample).load_data(path)
+
+
+def add_groups(session, dataset_id: int, config: dict) -> None:
+    """桌面程序测试的准备数据：把 *config* 里的分组接在已有分组后面，经 ``Session.replace_groups`` 整份保存（会发分组通知）。"""
+    current = session.entry(dataset_id).groups.to_config()
+    session.replace_groups(dataset_id, {**current, **config}, base=current)
 
 
 # ──────────────────────────────────────────────

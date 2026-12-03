@@ -11,17 +11,16 @@ import pandas as pd
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QApplication
 
-from plotlib import DataSet, Group, GroupBuilder
+from plotlib import DataSet, GroupBuilder
 from plotlib_gui.i18n import DEFAULT_LANGUAGE, LANGUAGES, set_language, ui_count, ui_text
 from plotlib_gui.main_window import MainWindow
 from plotlib_gui.panels.bar_plot_form import BarPlotForm
 from plotlib_gui.panels.collect import CollectWizard
 from plotlib_gui.panels.curve_plot_form import CurvePlotForm, default_layer
 from plotlib_gui.panels.data_views import DataPreview
-from plotlib_gui.panels.figure_window import FigureWindow
+from plotlib_gui.panels.figure_window import FigureWindow, cascade_subwindows
 from plotlib_gui.panels.file_dialogs import ExportDialog
-from plotlib_gui.panels.group_editor import GroupEditorDialog
-from plotlib_gui.panels.reorder import GroupCreateDialog, ReorderDialog
+from plotlib_gui.panels.reorder import GroupWorkbenchDialog, ReorderDialog
 from plotlib_gui.theme.qt_theme import configure_fonts, make_label, qt_application_args
 from tools.data_reorder_qt import ReorderMainWindow
 from plotlib_gui.view_types import (
@@ -53,6 +52,15 @@ _DEMO_CHANNELS: dict[int, list[ChannelItem]] = {
     5: [{"id": 0, "unit": "Time (s)"}, {"id": 4, "unit": "Amplitude"}],
     7: [{"id": 0, "unit": "Time (s)"}, {"id": 2, "unit": "Stress (kPa)"}],
 }
+_DEMO_PLOT_TRACE = (
+    'Traceback (most recent call last):\n'
+    '  File "G:/PlotLib/src/plotlib_gui/wiring.py", line 214, in _plot_curve\n'
+    '    session.plot(request)\n'
+    '    ~~~~~~~~~~~~^^^^^^^^^\n'
+    '  File "G:/PlotLib/src/plotlib/plan.py", line 182, in resolve_channel\n'
+    '    raise ValueError("No numeric values in channel 2")\n'
+    'ValueError: No numeric values in channel 2'
+)
 _DEMO_GROUP_CONFIGS: dict[int, GroupConfigValues] = {
     1: {
         "对照组": {"num": [3, 0], "color": "#1e40af", "linestyle": "dash", "marker": "circle", "hatch": "slash"},
@@ -95,12 +103,15 @@ def populate_data_preview(window: MainWindow, *, show_on_start: bool = True):
             dialog = DataPreview(window)
         dataset = next(entry for entry in _DEMO_DATASETS if entry["id"] == dataset_id)
         dialog.set_dataset(dataset_id, dataset["name"])
+        samples = {sample: f"S{sample}" for sample in _DEMO_SAMPLE_IDS[dataset_id]}
+        if 0 in samples:
+            samples[0] = "AI_100uA_1h-rev-negative-scan-repeat-001"
         columns: list[PreviewColumnItem] = [
             {
-                "sample": sample, "channel": channel["id"], "sample_name": f"S{sample}",
-                "unit": channel["unit"], "title": f"S{sample} · {channel['unit']}",
+                "sample": sample, "channel": channel["id"], "sample_name": name,
+                "unit": channel["unit"], "title": f"{name} · {channel['unit']}",
             }
-            for sample in _DEMO_SAMPLE_IDS[dataset_id] for channel in _DEMO_CHANNELS[dataset_id]
+            for sample, name in samples.items() for channel in _DEMO_CHANNELS[dataset_id]
         ]
         dialog.set_columns(columns)
         dialog.set_source(50_000 if dataset_id == 1 else 8_000, read_demo)
@@ -122,65 +133,74 @@ def populate_data_preview(window: MainWindow, *, show_on_start: bool = True):
 
 def populate_group_preview(window: MainWindow, state: str):
     populate_dataset_preview(window)
+    populate_data_preview(window, show_on_start=False)
+    configs = dict(_DEMO_GROUP_CONFIGS)
+    workbench: GroupWorkbenchDialog | None = None
+    bound_id: int | None = None
 
     def refresh(dataset_id: int | None):
-        groups = _DEMO_GROUPS.get(dataset_id, []) if dataset_id is not None else []
+        config = configs.get(dataset_id, {}) if dataset_id is not None else {}
+        groups: list[GroupItem] = [{"name": name, **options} for name, options in config.items()]
         window.group_list.set_groups(dataset_id, groups)
+        samples = _DEMO_SAMPLE_IDS.get(dataset_id, []) if dataset_id is not None else []
+        window.group_list.set_samples([{"id": sample, "name": f"Run {sample} · Film"} for sample in samples])
         window.set_action_enabled("new_group", dataset_id is not None)
 
-    def open_editor(dataset_id: int, name: str):
-        dialog = GroupEditorDialog(window)
-        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        dialog.set_dataset(dataset_id)
-        dialog.set_samples([{"id": sample_id, "name": f"S{sample_id}"} for sample_id in _DEMO_SAMPLE_IDS[dataset_id]])
-        dialog.set_values(name, _DEMO_GROUP_CONFIGS[dataset_id][name])
-        dialog.accepted_edit.connect(
-            lambda bound_id, group, changes: window.status_strip.show_message(
-                ui_count("demo.edit_group", len(changes), dataset=bound_id, group=group)
-            )
-        )
-        dialog.show()
-
-    def open_creator(dataset_id: int):
-        samples = {sample_id: f"S{sample_id}" for sample_id in _DEMO_SAMPLE_IDS[dataset_id]}
-        dataset = _sample_dataset(samples)
-        groups = Group(dataset, _DEMO_GROUP_CONFIGS.get(dataset_id, {}))
-        dialog = GroupCreateDialog(window)
-        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        label = next(item["name"] for item in _DEMO_DATASETS if item["id"] == dataset_id)
-        dialog.set_dataset(dataset_id, label)
-        dialog.set_samples([{"id": sample_id, "name": name} for sample_id, name in samples.items()])
-        dialog.set_natural_order(GroupBuilder(dataset).natural_order())
-        dialog.set_group_planner(group_planner(dataset, existing_groups=groups))
-        dialog.set_existing_group_names(groups.names)
-        dialog._amount.setValue(2)
-        dialog._apply_grouping.click()
-
-        def submit(bound_id: int, config: GroupConfigValues):
-            window.status_strip.show_message(ui_text("demo.add_group", dataset=bound_id, group=", ".join(config)))
-            dialog.accept()
-
-        dialog.create_requested.connect(submit)
-        dialog.show()
+    def open_group_values(dataset_id: int, name: str):
+        window.dataset_list.preview_requested.emit(dataset_id)
+        if (dialog := window.findChild(DataPreview)) is not None:
+            dialog.set_selected_samples(configs[dataset_id][name]["num"])
 
     def open_new_from_menu():
         dataset_id = window.dataset_list.current_id()
         if dataset_id is not None:
-            open_creator(dataset_id)
+            open_workbench(dataset_id)
+
+    def save_groups(dataset_id: int, config: GroupConfigValues):
+        configs[dataset_id] = config
+        if workbench is not None and dataset_id == bound_id:
+            workbench.set_groups(config)
+        refresh(window.dataset_list.current_id())
+
+    def open_workbench(dataset_id: int, name: str | None = None):
+        nonlocal workbench, bound_id
+        if workbench is None:
+            workbench = GroupWorkbenchDialog(window)
+            workbench.save_requested.connect(save_groups)
+        if dataset_id != bound_id and workbench.confirm_discard():
+            bound_id = dataset_id
+            labels = {0: "Run10 · Reference", 3: "Run2 · Film A", 4: "Run6 · Film B",
+                      8: "Run1 · Control", 11: "Run4 · Treated"}
+            samples = {sample: labels.get(sample, f"S{sample}") for sample in _DEMO_SAMPLE_IDS[dataset_id]}
+            dataset = _sample_dataset(samples)
+            label = next(item["name"] for item in _DEMO_DATASETS if item["id"] == dataset_id)
+            workbench.set_dataset(dataset_id, label)
+            workbench.set_samples([{"id": sample, "name": label} for sample, label in samples.items()])
+            workbench.set_natural_order(GroupBuilder(dataset).natural_order())
+            workbench.set_group_planner(group_planner(dataset))
+            workbench.set_preview_source(
+                [{"sample": sample, "channel": channel, "title": f"{label} · {unit}", "sample_name": label, "unit": unit}
+                 for sample, label in samples.items() for channel, unit in ((0, "Voltage (V)"), (3, "Frequency (Hz)"))],
+                80, lambda row, sample, channel: sin(row / 12) + sample / 50 + channel,
+            )
+            workbench.set_groups(configs.get(dataset_id, {}))
+        if dataset_id == bound_id:
+            workbench.select_group(name)
+        workbench.show()
+        workbench.raise_()
 
     window.dataset_list.current_changed.connect(refresh)
-    window.dataset_list.new_group_requested.connect(open_creator)
-    window.group_list.edit_requested.connect(open_editor)
+    window.dataset_list.new_group_requested.connect(open_workbench)
+    window.group_list.edit_requested.connect(open_workbench)
+    window.group_list.values_requested.connect(open_group_values)
     window.group_list.delete_requested.connect(
         lambda dataset_id, name: window.status_strip.show_message(ui_text("demo.delete_group", dataset=dataset_id, group=name))
     )
     window.new_group_requested.connect(open_new_from_menu)
     window.catalog_tabs.setCurrentWidget(window.group_list)
     refresh(window.dataset_list.current_id())
-    if state == "group-new":
-        QTimer.singleShot(0, open_new_from_menu)
-    elif state == "group-edit":
-        QTimer.singleShot(0, lambda: open_editor(1, "实验组"))
+    if state == "group-workbench":
+        QTimer.singleShot(0, lambda: open_workbench(1, "实验组"))
 
 
 def populate_curve_preview(
@@ -217,7 +237,7 @@ def populate_curve_preview(
         if preview_appearance:
             options.update({
                 "plot_appearance": {
-                    "font_family": "Arial", "font_size": 22, "cmap": "plasma",
+                    "font_family": ["Arial", "Microsoft YaHei"], "font_size": 22, "cmap": "plasma",
                     "figsize": [10, 7], "dpi": 120,
                     "lines": {"width": 2, "linestyle": "dash"},
                     "frame": {"top": True},
@@ -400,6 +420,10 @@ def populate_results_preview(window: MainWindow, export_preview: str | None = No
     def open_examples():
         open_figure(1, 0)
         open_figure(2, None)
+        if export_preview == "results-cascade":
+            open_figure(1, 3)
+            cascade_subwindows(window.mdi_area)
+            return
         window.mdi_area.tileSubWindows()
         if export_preview == "export":
             open_export(1, "figure", 0).set_path("G:/exports/piezo-S0.png")
@@ -482,7 +506,7 @@ def _preview_derivation(window: MainWindow):
     dataset = _sample_dataset(samples)
     builder = GroupBuilder(dataset)
 
-    def plan(ids, *, groups=None, size=None, linestyles=True) -> GroupConfigValues:
+    def plan(ids, *, groups=None, size=None, linestyles=True, names=None) -> GroupConfigValues:
         return cast(GroupConfigValues, builder.split(ids, groups=groups, size=size, linestyles=linestyles))
 
     dialog = ReorderDialog(window)
@@ -535,7 +559,7 @@ def build_preview(state: str) -> MainWindow:
         populate_data_preview(window)
         return window
 
-    if state in ("groups", "group-new", "group-edit"):
+    if state in ("groups", "group-workbench"):
         populate_group_preview(window, state)
         return window
 
@@ -556,18 +580,21 @@ def build_preview(state: str) -> MainWindow:
         populate_bar_preview(window, show_on_start=True)
         return window
 
-    if state in ("results", "results-hidden", "windows", "export", "export-plotly"):
+    if state in ("results", "results-cascade", "results-hidden", "windows", "export", "export-plotly"):
         populate_results_preview(window, state)
         return window
 
     window.status_strip.set_summary(ui_text("demo.status_summary"))
     if state == "busy":
         window.status_strip.set_busy(True)
+    elif state == "success":
+        window.status_strip.show_message(ui_text("status.reordered", name="piezo.csv"), "success")
     elif state in ("error", "error-details"):
-        message = ui_text("demo.error")
-        window.status_strip.show_message(message, "error")
+        message, _, _ = ui_text("demo.error").partition("\n\n")
+        details = f"{message}\n\n{_DEMO_PLOT_TRACE}"
+        window.status_strip.show_message(message, "error", details)
         if state == "error-details":
-            QTimer.singleShot(0, lambda: window.status_strip.error_details_requested.emit(message))
+            QTimer.singleShot(0, lambda: window.status_strip.error_details_requested.emit(details))
     return window
 
 
@@ -577,8 +604,9 @@ def main():
     parser.add_argument(
         "--state",
         choices=(
-            "empty", "busy", "error", "windows", "dataset", "import", "groups", "group-new", "group-edit",
-            "curve-line", "curve-scatter", "curve-plotly", "results", "results-hidden", "bar", "appearance", "data-preview",
+            "empty", "busy", "success", "error", "windows", "dataset", "import", "groups",
+            "group-workbench",
+            "curve-line", "curve-scatter", "curve-plotly", "results", "results-cascade", "results-hidden", "bar", "appearance", "data-preview",
             "export", "export-plotly", "error-details", "reorder", "derive", "collect",
         ),
         default="empty",

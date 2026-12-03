@@ -6,7 +6,7 @@
 跟数据集有关的函数收 `DataSet` 或 `Group` 本身，不收编号：接线层自己 ``session.entry(编号)`` 取出来（读直接读）。
 """
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import cast
 
@@ -130,10 +130,10 @@ def preview_column_items(dataset: DataSet) -> list[PreviewColumnItem]:
 
 def group_options(groups: Group, name: str) -> GroupOptions:
     """
-    一个分组的成员和样式，给分组编辑器回填。
+    一个分组的成员和样式，给组目录的样式小样和固定摘要。
 
-    只带编辑器认识的四个样式键；分组配置里的其他字段不经过界面，
-    编辑时由 ``Session.edit_group`` 在原配置上打补丁原样保留。
+    只带界面认识的四个样式键。分组配置里的其他字段不经过组目录；
+    编组工作台载入的是完整配置（``Group.to_config()``），保存时原样带回。
     """
     options = groups.options(name)
     result: GroupOptions = {'num': groups.sample_ids(name)}
@@ -153,7 +153,7 @@ def group_items(groups: Group) -> list[GroupItem]:
     return [{'name': name, **group_options(groups, name)} for name in groups.names]
 
 
-def group_planner(dataset: DataSet, *, existing_groups: Group | None = None) -> GroupPlanner:
+def group_planner(dataset: DataSet) -> GroupPlanner:
     """
     生成供编组预览调用的分组配置函数。
 
@@ -161,21 +161,20 @@ def group_planner(dataset: DataSet, *, existing_groups: Group | None = None) -> 
     ----------
     dataset : DataSet
         提供样品号的源数据集。
-    existing_groups : Group or None, optional
-        要追加分组的对象。每次预览都读取当前组名，用 ``GroupBuilder.next_start`` 计算
-        组名和自动线型的共同起点。省略时从第 1 组开始。
 
     Returns
     -------
     GroupPlanner
         按接收的样品次序和切分参数生成配置。配置保留源样品号，参数异常由
-        ``GroupBuilder.split`` 原样抛出。
+        ``GroupBuilder.split`` 原样抛出。调用时传 ``names``（编组工作台草稿里的组名），
+        用 ``GroupBuilder.next_start`` 算出组名和自动线型的共同起点；不传时从第 1 组开始。
+        每次调用按当次传入的组名算，不绑定某个 `Group`（整份保存会换掉 `Group` 对象）。
     """
     builder = GroupBuilder(dataset)
 
     def plan(samples: list[int], /, *, groups: int | None = None, size: int | None = None,
-             linestyles: bool = True) -> GroupConfigValues:
-        start = GroupBuilder.next_start(existing_groups.names) if existing_groups is not None else 1
+             linestyles: bool = True, names: Sequence[str] | None = None) -> GroupConfigValues:
+        start = GroupBuilder.next_start(names) if names is not None else 1
         config = builder.split(samples, groups=groups, size=size, linestyles=linestyles, start=start)
         return cast(GroupConfigValues, config)
 

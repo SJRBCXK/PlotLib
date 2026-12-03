@@ -45,7 +45,7 @@ class PlotAppearanceSettings:
     """外观设置：对应 ``DataPlotter`` 构造参数中管外观的部分，曲线图和柱状图共用。"""
 
     cmap: str | None = _lib_default(_INIT, 'cmap')
-    font_family: str = _lib_default(_INIT, 'font_family')
+    font_family: str | tuple[str, ...] | None = _lib_default(_INIT, 'font_family')   # None：库换成 Arial 加本机中文字体
     font_size: int = _lib_default(_INIT, 'font_size')
     font_weight: str = _lib_default(_INIT, 'font_weight')
     lines: LineStyle = LineStyle()

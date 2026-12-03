@@ -8,7 +8,9 @@ apply 的数据来自 conftest.py 的 eis_dataset：S1 = S0 × 2，S2 = S0 × 3�
 import numpy as np
 import pytest
 
+from plotlib.errors import PlotlibValueError
 from plotlib.group import Group
+from plotlib.i18n import tr
 from plotlib.processor import Reduction
 
 ZS = ("Zs'(ohm)", "Zs''(ohm)")
@@ -89,8 +91,9 @@ def test_custom_naming_with_extra_result_column(eis_dataset):
     assert result.units == ['u1', 'u2', 'u3']
 
     # 计算多出一列时，默认命名无法推导其单位，异常应提示提供 naming。
-    with pytest.raises(ValueError, match=r"'A'.*3 列.*2 列.*naming"):
+    with pytest.raises(PlotlibValueError) as caught:
         Group(eis_dataset, {'A': {'num': [0, 1]}}).apply(diff_and_flag, select=ZS)
+    assert (caught.value.key, caught.value.values) == ('group.naming_required', {'group': 'A', 'columns': 3, 'available': 2})
 
 
 def test_input_dataset_is_not_modified(eis_dataset):
@@ -105,8 +108,9 @@ def test_sample_index_out_of_range_raises(eis_dataset):
     数据只有样品 0~2，配置里写了 5 → 创建 Group 时就报错，不等到 apply。
     （曾在 apply 中才报「无匹配列」；全部样品都不存在时报的是看不出分组的选列错误）
     """
-    with pytest.raises(ValueError, match="'bad'"):
+    with pytest.raises(PlotlibValueError) as caught:
         Group(eis_dataset, {'bad': {'num': [0, 5]}})
+    assert (caught.value.key, caught.value.values['group']) == ('group.num_unknown', 'bad')
 
 
 # ──────────────────────────────────────────────
@@ -127,8 +131,9 @@ def test_slices_with_different_column_counts_raise():
     from plotlib.dataset import DataSet
     ds = DataSet().form_array(np.ones((2, 2)), ['A', 'A'], ['x', 'y'], 0, repeat_times=2)
     ds.expandata(DataSet().form_array(np.ones(2), ['B'], ['x'], 1))
-    with pytest.raises(ValueError, match="列数不一致"):
+    with pytest.raises(PlotlibValueError) as caught:
         Group(ds, {'g': {'num': [0, 1]}}).apply(subtract)
+    assert (caught.value.key, caught.value.values) == ('group.column_count_mismatch', {'group': 'g', 'counts': [2, 1]})
 
 
 
@@ -173,12 +178,15 @@ def test_group_reduce():
     assert result.units == ['E(%)', 'F(N)'] * 2
 
     # within=None：每个样品的每个通道至多一个有效值；A 的 F 有两行，报错并指出样品和单位
-    with pytest.raises(ValueError, match=r"A.*F\(N\).*2 个"):
+    with pytest.raises(PlotlibValueError) as caught:            # 汇总函数的报错，位置由分组给出
         groups.reduce('mean')
+    assert (caught.value.key, caught.value.values['count']) == ('processor.reduce_ambiguous', 2)
+    assert caught.value.values['where'] == tr('group.where_sample', group='G1', name='A', sample=0, unit='F(N)')
     np.testing.assert_allclose(Group(data, {'g': {'num': [2]}}).reduce('mean').data, [[3, 50]])
 
-    with pytest.raises(ValueError, match='通道 5'):
+    with pytest.raises(PlotlibValueError) as caught:
         groups.reduce('mean', within='max', channels=[5])
+    assert (caught.value.key, caught.value.values) == ('group.channel_missing', {'group': 'G1', 'sample': 0, 'channel': 5})
 
     # 一次算几种：每个样品只汇总一次，均值和误差来自同一批样品汇总值。
     # 汇总函数每次被调用返回不同的值（1、3，之后 10、30）：分两次算时柱高是 2、标准差却按 10、30 算成 14.14
@@ -195,5 +203,7 @@ def test_group_reduce():
     assert (mean.data.tolist(), round(float(std.data[0, 0]), 3), within.calls) == ([[2.0]], 1.414, 2)
 
     # 两步之间检查：某个样品汇总出无穷大就报错（A 得 +inf、B 得 -inf，第二步求均值会悄悄变成 NaN）
-    with pytest.raises(ValueError, match=r"G1.*A.*F\(N\).*无穷"):
+    with pytest.raises(PlotlibValueError) as caught:
         groups.reduce('mean', within=lambda v: np.inf if v[0] == 1 else -np.inf, channels=[0])
+    assert (caught.value.key, caught.value.values) == (
+        'group.infinite_value', {'group': 'G1', 'name': 'A', 'sample': 0, 'unit': 'F(N)', 'value': np.inf})

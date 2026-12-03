@@ -55,6 +55,7 @@ if TYPE_CHECKING:
     from matplotlib.legend import Legend
 
 from .backends.matplotlib_styles import apply_axis, apply_frame, apply_legend, apply_minor, apply_tick_params
+from .errors import PlotlibValueError
 from .backends.plotly_styles import apply_axis as apply_plotly_axis
 from .backends.plotly_styles import apply_frame as apply_plotly_frame
 from .backends.plotly_styles import apply_ticks as apply_plotly_ticks
@@ -452,8 +453,7 @@ def make_bar_formatter(style: BarStyle | None = None, custom: Iterable[Callable]
     style = style or BarStyle()
     check_bar_style(style)
     if style.capsize is not None:
-        raise ValueError("make_bar_formatter 不收 capsize：端帽长度在画之前定，请写在 plot_bars(styles=BarStyle(capsize=...))；"
-                         "matplotlib 画好的误差棒没有端帽时不能再补上")
+        raise PlotlibValueError('formatters.bar_capsize')
     custom = list(custom or ())
 
     if backend == "matplotlib":
@@ -549,7 +549,7 @@ def make_legend_formatter(style: LegendStyle | None = None, custom: Iterable[Cal
     style = style or LegendStyle()
     check_legend_style(style, backend)
     if backend == 'plotly' and style.draggable:
-        raise ValueError("Plotly 图例拖动请在显示时设置 fig.show(config={'edits': {'legendPosition': True}})")
+        raise PlotlibValueError('formatters.legend_draggable_plotly')
     custom = list(custom or ())
 
     if backend == "matplotlib":

@@ -14,6 +14,8 @@ from typing import Any, Literal, TypedDict
 
 import numpy as np
 from .dataset import Column, ColumnList, DataSet, _is_index
+from .errors import PlotlibIndexError, PlotlibRuntimeError, PlotlibTypeError, PlotlibValueError
+from .i18n import join, tr
 
 
 def _index_list(indicies) -> list[int]:
@@ -31,7 +33,7 @@ def _index_list(indicies) -> list[int]:
         return [int(indicies)]
     if isinstance(indicies, (list, tuple, range, np.ndarray)) and all(_is_index(i) for i in indicies):
         return [int(i) for i in indicies]
-    raise TypeError(f"indicies 只收整数列位置或整数序列（不收 bool），实际是 {indicies!r}")
+    raise PlotlibTypeError('processor.indices_type', value=indicies)
 
 
 class TransformMetadata(TypedDict, total=False):
@@ -180,7 +182,8 @@ class DataProcessLayer:
                         # 在筛选前校验所有请求的样品号。
                         missing = set(sample_idx_list).difference(dataset_for_select.sample_idx)
                         if missing:
-                            raise ValueError(f"找不到样品号：{sorted(missing)}；已有样品号：{sorted(set(dataset_for_select.sample_idx))}")
+                            raise PlotlibValueError('processor.samples_unknown', missing=sorted(missing),
+                                                    available=sorted(set(dataset_for_select.sample_idx)))
                         varlist_idx = [idx
                             for g in sample_idx_list
                             for idx, grp in enumerate(dataset_for_select.sample_idx) if grp == g] #type: ignore
@@ -190,7 +193,7 @@ class DataProcessLayer:
                         )
                         skip_next = True
                     else:
-                        raise ValueError("使用 'samples' 关键字时，必须提供一个整数列表作为下一个参数。")
+                        raise PlotlibValueError('processor.samples_argument')
 
                 elif var in dataset_for_select.names:#type: ignore
                     Selected_data = self.getdata(
@@ -209,7 +212,7 @@ class DataProcessLayer:
 
                 else:
                     # 无效条件必须中止当前选择，以免重复追加前一条件的结果。
-                    raise ValueError(f"找不到名称或单位：'{var}'")
+                    raise PlotlibValueError('processor.selector_not_found', value=var)
 
             elif _is_index(var):        # bool 不算编号（True 会被当成第 1 列），落到最后报类型错误
                 Selected_data = self.getdata(varlist_idx=[int(var)],
@@ -227,7 +230,7 @@ class DataProcessLayer:
                 Selected_data = Local_Docker.select(*var, dataset_for_select=dataset_for_select).Selected_data
 
             else:
-                raise TypeError(f"不支持的选择条件类型：{type(var).__name__}（{var!r}）")
+                raise PlotlibTypeError('processor.selector_type', type=type(var).__name__, value=var)
 
 
 
@@ -238,7 +241,7 @@ class DataProcessLayer:
                 result = copy.deepcopy(Selected_data)
 
         if result.status != 'written':
-            raise RuntimeError("数据选择未执行。")
+            raise PlotlibRuntimeError('processor.select_not_run')
 
         self.Selected_data = result
         self.called_select = True
@@ -288,15 +291,15 @@ class DataProcessLayer:
             varlist_idx = [i for i, x in enumerate(varset) if x == varname] # type: ignore
 
         if varlist_idx is None or len(varlist_idx) == 0:
-            raise ValueError("必须提供有效的 varname 或 varlist_idx 参数。")
-        
+            raise PlotlibValueError('processor.getdata_no_columns')
+
         if father_dataset is None:
-            raise ValueError("必须提供有效的 father_dataset 数据集以供选择。")
+            raise PlotlibValueError('processor.getdata_no_father')
         father_dataset.ensure_updated()
         # 将负索引转换为非负列位置，再记录来源位置。
         n_cols = father_dataset.data.shape[1]
         if bad := [i for i in varlist_idx if not -n_cols <= i < n_cols]:
-            raise IndexError(f"列位置超出范围：{bad}（共 {n_cols} 列）")
+            raise PlotlibIndexError('processor.columns_out_of_range', positions=bad, count=n_cols)
         varlist_idx = [i % n_cols for i in varlist_idx]
 
         # 根数据集或未经筛选的数据集可直接使用当前列位置。
@@ -346,7 +349,7 @@ class DataProcessLayer:
         >>> layer.select('samples', [0, 1]).by("Zs'(ohm)", "Zs''(ohm)").Selected_data
         """
         if not self.called_select:
-            raise RuntimeError("by 方法仅作为子方法使用，不能单独及连续使用。")
+            raise PlotlibRuntimeError('processor.by_without_select')
         self.called_select = False
         try:
             return self.select(*args, dataset_for_select=self.Selected_data, **kwargs)
@@ -451,12 +454,12 @@ def check_reduction(how) -> None:
     if how is None or callable(how):
         return
     if not isinstance(how, str):
-        raise TypeError(f"汇总方式应为 {', '.join(map(repr, _REDUCTIONS))} 之一、函数或 None，实际是 {how!r}")
+        raise PlotlibTypeError('processor.reduction_type', choices=', '.join(map(repr, _REDUCTIONS)), value=how)
     if how not in _REDUCTIONS:
-        raise ValueError(f"不支持的汇总方式 {how!r}，可选：{', '.join(map(repr, _REDUCTIONS))}，或传入函数")
+        raise PlotlibValueError('processor.reduction_unknown', value=how, choices=', '.join(map(repr, _REDUCTIONS)))
 
 
-def reduce_values(values, how: Reduction | None, where: str = ''):
+def reduce_values(values, how: Reduction | None, where: str | None = None):
     """
     把一列数值汇总成一个数。
 
@@ -468,8 +471,9 @@ def reduce_values(values, how: Reduction | None, where: str = ''):
         一列数值（一维；拼接时补的 NaN 会被忽略）。
     how : str, callable or None
         汇总方式，见 `DataTransformer.Reduce`。None 表示至多一个有效值，原样取出。
-    where : str, default: ''
-        报错信息里说明是哪一列，如 ``"样品 S0（样品号 0）的 F(N) "``。
+    where : str or None, default: None
+        用于错误消息的列或数据来源描述。传入字符串时按原文使用。
+        省略或传入 None 时，使用当前语言下的通用数据描述。
 
     Returns
     -------
@@ -484,16 +488,18 @@ def reduce_values(values, how: Reduction | None, where: str = ''):
         *how* 为 None 而有效值多于一个。
     """
     check_reduction(how)
+    if where is None:
+        where = tr('processor.where_values')
     raw = np.asarray(values)
     if np.iscomplexobj(raw):
-        raise TypeError(f"{where}是复数，汇总不支持复数：先取模（如 DataTransformer.Norm）或取实部、虚部")
+        raise PlotlibTypeError('processor.reduce_complex', where=where)
     wide = np.promote_types(raw.dtype, np.float64)
     data = raw.astype(wide).ravel()
     data = data[~np.isnan(data)]
 
     if how is None:
         if data.size > 1:
-            raise ValueError(f"{where}有 {data.size} 个有效值，请写明汇总方式（如 'mean'）")
+            raise PlotlibValueError('processor.reduce_ambiguous', where=where, count=data.size)
         return data[0] if data.size else wide.type(np.nan)
     if data.size == 0:
         return wide.type(np.nan)
@@ -502,10 +508,10 @@ def reduce_values(values, how: Reduction | None, where: str = ''):
     returned = func(data)
     result = np.asarray(returned)
     if result.ndim != 0:
-        raise TypeError(f"{where}的汇总函数应返回一个数，实际返回了形状为 {result.shape} 的数组")
+        raise PlotlibTypeError('processor.reduce_not_scalar', where=where, shape=result.shape)
     # 汇总结果须为实数标量，NaN 可表示缺失值。
     if not (np.issubdtype(result.dtype, np.integer) or np.issubdtype(result.dtype, np.floating)):
-        raise TypeError(f"{where}的汇总函数应返回一个实数，实际返回了 {returned!r}")
+        raise PlotlibTypeError('processor.reduce_not_real', where=where, value=returned)
     return result.astype(np.promote_types(result.dtype, wide))[()]
 
 
@@ -517,7 +523,7 @@ _ROW_PICKERS: dict[str | None, Callable[[np.ndarray], int]] = {
 }
 
 
-def reduce_with_error(values, errors, how: Reduction | None, where: str = ''):
+def reduce_with_error(values, errors, how: Reduction | None, where: str | None = None):
     """
     汇总一列数值，并按原行对齐取出显示用的误差（误差来自另一个通道）。
 
@@ -531,8 +537,9 @@ def reduce_with_error(values, errors, how: Reduction | None, where: str = ''):
         数值列和误差列，行数相同。
     how : str, callable or None
         汇总方式，见 `reduce_values`。
-    where : str, default: ''
-        报错信息里说明是哪一列。
+    where : str or None, default: None
+        用于错误消息的数据来源描述，见 `reduce_values`。
+        省略或传入 None 时，使用当前语言下的通用数据描述。
 
     Returns
     -------
@@ -550,13 +557,15 @@ def reduce_with_error(values, errors, how: Reduction | None, where: str = ''):
 
     >>> value, error = reduce_with_error([np.nan, 10], [9, 1], 'first')
     """
+    if where is None:
+        where = tr('processor.where_values')
     value = reduce_values(values, how, where)
     data = np.asarray(values, dtype=np.promote_types(np.asarray(values).dtype, np.float64)).ravel()
     error_data = np.asarray(errors, dtype=np.promote_types(np.asarray(errors).dtype, np.float64)).ravel()
     valid_rows = np.flatnonzero(~np.isnan(data))
     used = error_data[valid_rows]
     if np.any(used[~np.isnan(used)] < 0):
-        raise ValueError(f"{where}的误差有负数：误差棒是对称的，误差要写非负的大小")
+        raise PlotlibValueError('processor.errors_negative', where=where)
     if valid_rows.size == 0:
         return value, error_data.dtype.type(np.nan)
 
@@ -568,7 +577,7 @@ def reduce_with_error(values, errors, how: Reduction | None, where: str = ''):
     elif name in (None, 'first', 'last'):
         row = _ROW_PICKERS[name](valid_rows)
     else:
-        return value, reduce_values(used, how, where=f"{where}的误差")
+        return value, reduce_values(used, how, where=tr('processor.where_errors', where=where))
     return value, error_data[row]
 
 
@@ -786,9 +795,9 @@ class DataTransformer:
         """
         # 先查阶数再取数，失败时什么都不动；整数的判断和编号共用一条规则（bool 不算）
         if not _is_index(order):
-            raise TypeError(f"Norm 的 order 要写非零整数，实际是 {order!r}（{type(order).__name__}）")
+            raise PlotlibTypeError('processor.norm_order_type', value=order, type=type(order).__name__)
         if order == 0:
-            raise ValueError("Norm 的 order 不能为 0：(Σ|x|^0)^(1/0) 没有定义；常用 2（欧几里得范数）或 1")
+            raise PlotlibValueError('processor.norm_order_zero')
         col_data, _, _, _ = self._resolve_input_data(column, indicies)
         norm_value = _row_norm(col_data, int(order))
 
@@ -863,7 +872,8 @@ class DataTransformer:
         check_reduction(how)
         columns = self._input_columns(column, indicies)
         # 各列单独汇总，以支持来自不同数据集且行数不同的列。
-        values = [reduce_values(col.data, how, where=f"样品 {col.name}（样品号 {col.sample_idx}）的 {col.unit} ")
+        values = [reduce_values(col.data, how, where=tr('processor.where_sample', name=col.name, sample=col.sample_idx,
+                                                         unit=col.unit))
                   for col in columns]
         local_dataset = DataSet()
         local_dataset.data = np.array([values]).reshape(1, len(columns))
@@ -944,8 +954,7 @@ class DataTransformer:
             if func_sample_idx is not None:
                 # 布尔值是 int 的子类，此处显式排除。
                 if isinstance(func_sample_idx, bool) or not isinstance(func_sample_idx, int):
-                    raise TypeError(f"naming_func 返回的 sample_idx 只收一个整数（一次计算只产出一个样品），"
-                                    f"实际是 {func_sample_idx!r}")
+                    raise PlotlibTypeError('processor.naming_sample_idx', value=func_sample_idx)
                 data_sample_idx = func_sample_idx
     
            
@@ -991,9 +1000,9 @@ class DataTransformer:
                 source.ensure_updated()
             # 逐行计算要求各列行数相同；来自不同数据集时可能不同，补 NaN 会悄悄改变计算结果，所以报错
             if len({len(col.data) for col in column}) > 1:
-                rows = '、'.join(f"{col.name}（样品 {col.sample_idx}，{col.unit}）{len(col.data)} 行" for col in column)
-                raise ValueError(f"参与逐行计算的列行数不同：{rows}。逐列汇总请用 Reduce；"
-                                 f"需要拼在一起时可用 DataSet.columns_to_dataset（短列末尾补 NaN）")
+                rows = join(tr('processor.row_count_item', name=col.name, sample=col.sample_idx, unit=col.unit,
+                               count=len(col.data)) for col in column)
+                raise PlotlibValueError('processor.row_count_mismatch', rows=rows)
             col_data = np.array([col.data for col in column]).T
             names = [col.name for col in column]
             units = [col.unit for col in column]

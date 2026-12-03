@@ -12,7 +12,9 @@
 import numpy as np
 import pytest
 
-from conftest import EIS_UNITS, load_file, write_samples_file
+from conftest import EIS_UNITS, load_file, raises_key, write_samples_file
+
+from plotlib.errors import PlotlibError, PlotlibValueError
 
 
 # ──────────────────────────────────────────────
@@ -104,13 +106,13 @@ def test_empty_sample_name_raises(tmp_path):
     """样品名是空的 → ValueError，指出文件里第几列（从 1 数），不等到绘图时才出错。"""
     path = tmp_path / 'blank.csv'
     path.write_text('S0,x,y,,x,y\n,1,2,,3,4\n', encoding='utf-8')
-    with pytest.raises(ValueError, match='第 4 列的样品名为空'):
+    with raises_key(PlotlibValueError, 'dataloader.sample_name_empty', column=4):
         load_file(path, columns_per_sample=3)
 
 
 def test_empty_tables(tmp_path):
     """
-    空文件或没有表头的空表给出明确的中文 ValueError。
+    空文件或没有表头的空表给出明确的 ValueError（文本文件的信息里带路径）。
 
     同时验证只含完整表头的文件可加载为零行，并保留样品名和单位。
     """
@@ -122,10 +124,11 @@ def test_empty_tables(tmp_path):
     (tmp_path / 'empty.csv').write_text('', encoding='utf-8')
     (tmp_path / 'empty.txt').write_text('', encoding='utf-8')
     openpyxl.Workbook().save(tmp_path / 'empty.xlsx')
-    for name in ('empty.csv', 'empty.txt', 'empty.xlsx'):
-        with pytest.raises(ValueError, match='是空的'):
+    for name, key in (('empty.csv', 'dataloader.empty_file'), ('empty.txt', 'dataloader.empty_file'),
+                      ('empty.xlsx', 'dataloader.empty_table')):    # 空工作表读出 0 列的表，由拆表时报
+        with raises_key(PlotlibValueError, key):
             load_file(tmp_path / name, columns_per_sample=3)
-    with pytest.raises(ValueError, match='没有表头'):
+    with raises_key(PlotlibValueError, 'dataloader.no_header'):
         _to_dataset(pd.DataFrame(columns=range(3)), 3)     # 文件读不出这种形状，直接给拆表的函数
 
     (tmp_path / 'header.csv').write_text('S0,x,y,S1,x,y\n', encoding='utf-8')
@@ -149,7 +152,7 @@ def test_wrong_columns_per_sample_raises(tmp_path):
     """文件每个样品 4 列，却按每个样品 6 列去读 → ValueError，信息里写出总列数和每个样品的列数。"""
     path = write_samples_file(tmp_path / 'eis.csv', EIS_UNITS,
                               {'S0': [[1, 2, 3]], 'S1': [[1, 2, 3]]})   # 共 8 列
-    with pytest.raises(ValueError, match=r"8 列.*columns_per_sample=6"):
+    with raises_key(PlotlibValueError, 'dataloader.columns_not_multiple', total=8, per_sample=6):
         load_file(path, columns_per_sample=6)
 
 
@@ -172,8 +175,10 @@ def test_unsupported_extension_raises(tmp_path):
     """不支持的扩展名：报错信息里写出这个文件名（方便看出是哪个文件），并列出支持的格式。"""
     path = tmp_path / 'data.json'
     path.write_text('{}', encoding='utf-8')
-    with pytest.raises(ValueError, match=r"data\.json.*\.csv.*\.xlsx.*\.txt"):
+    with raises_key(PlotlibValueError, 'dataloader.unsupported_format') as caught:
         load_file(path, columns_per_sample=4)
+    assert str(caught.value.values['path']).endswith('data.json')
+    assert all(suffix in str(caught.value) for suffix in ('.csv', '.xlsx', '.txt'))
 
 
 @pytest.mark.parametrize("fmt", ['CSV', 'Xlsx', 'TXT'])
@@ -210,7 +215,7 @@ def test_columns_per_sample_is_required():
     with pytest.raises(TypeError):
         Dataloader(COLUMNS_PER_DATASET=6)  # pyright: ignore[reportCallIssue]  旧参数名
     for bad in (1, 2.5, True):             # 至少 1 列标识 + 1 列数据；要整数
-        with pytest.raises(ValueError, match='columns_per_sample'):
+        with raises_key(PlotlibValueError, 'dataloader.columns_per_sample', value=bad):
             Dataloader(columns_per_sample=bad)  # pyright: ignore[reportArgumentType]
 
 
@@ -278,9 +283,9 @@ def test_cancel_file_dialog_raises(monkeypatch):
 
     monkeypatch.setattr(tkinter, 'Tk', _FakeTk)
     monkeypatch.setattr(filedialog, 'askopenfilename', lambda **kwargs: '')
-    with pytest.raises(NoFileSelected):
+    with raises_key(NoFileSelected, 'dataloader.no_file_selected'):
         Dataloader(columns_per_sample=4).load_data()
-    assert not issubclass(NoFileSelected, OSError)
+    assert issubclass(NoFileSelected, PlotlibError) and not issubclass(NoFileSelected, OSError)
 
 
 def test_missing_file_raises_file_not_found(tmp_path):

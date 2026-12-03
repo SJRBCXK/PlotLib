@@ -12,7 +12,7 @@ from collections.abc import Callable
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from PySide6.QtCore import QCoreApplication, QEvent
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import (
     QApplication,
@@ -32,9 +32,8 @@ from plotlib_gui.panels.curve_plot_form import CurvePlotForm
 from plotlib_gui.panels.data_views import DataPreview, SampleTable
 from plotlib_gui.panels.feedback import ErrorDialog
 from plotlib_gui.panels.file_dialogs import ExportDialog, ImportDialog
-from plotlib_gui.panels.group_editor import GroupEditorDialog
 from plotlib_gui.panels.plot_style_dialog import PlotStyleDialog
-from plotlib_gui.panels.reorder import GroupCreateDialog, ReorderDialog
+from plotlib_gui.panels.reorder import GroupWorkbenchDialog, ReorderDialog
 from plotlib_gui.theme.qt_theme import configure_fonts, make_label, qt_application_args
 from tools.data_reorder_qt import CodeDialog, GroupSelectionDialog, GroupStructureDialog, ReorderMainWindow
 
@@ -43,16 +42,17 @@ _PREVIEW_FILENAME = re.compile(r"[0-9]{2,}-[a-z0-9]+(?:-[a-z0-9]+)*\.png")
 _PREVIEWS = (
     ("empty", "workspace", None),
     ("busy", "workspace-busy", None),
+    ("success", "workspace-success", None),
     ("error", "workspace-error", None),
     ("dataset", "dataset-catalog", None),
     ("import", "import", ImportDialog),
     ("groups", "groups", None),
-    ("group-new", "group-new", GroupCreateDialog),
-    ("group-edit", "group-edit", GroupEditorDialog),
+    ("group-workbench", "group-workbench", GroupWorkbenchDialog),
     ("curve-line", "curve-line", CurvePlotForm),
     ("curve-scatter", "curve-scatter", CurvePlotForm),
     ("curve-plotly", "curve-plotly-accumulate", CurvePlotForm),
     ("results", "results-and-figures", None),
+    ("results-cascade", "figures-cascade", None),
     ("bar", "bar", BarPlotForm),
     ("appearance", "appearance", PlotStyleDialog),
     ("data-preview", "data-preview", DataPreview),
@@ -105,6 +105,18 @@ def _capture_variants(window: MainWindow, state: str, capture: Callable[[str, QW
             capture("dataset-delete-confirmation", confirmation)
             confirmation.reject()
         capture("sample-table", _sample_table(window))
+    elif state == "groups":
+        group = window.group_list._selected_name()
+        if group is not None:
+            confirmation = window.group_list._delete_confirmation(group)
+            confirmation.show()
+            capture("group-delete-confirmation", confirmation)
+            confirmation.reject()
+            confirmation.deleteLater()
+    elif state == "group-workbench":
+        dialog = _child(window, GroupWorkbenchDialog)
+        dialog.select_group(None)
+        capture("group-workbench-new", dialog)
     elif state == "results":
         window.mdi_area.subWindowList()[0].showMinimized()
         capture("figure-minimized", window)
@@ -114,6 +126,10 @@ def _capture_variants(window: MainWindow, state: str, capture: Callable[[str, QW
         capture("bar-series-styles", dialog)
     elif state == "appearance":
         dialog = _child(window, PlotStyleDialog)
+        settings = dialog.appearance.values()
+        dialog.appearance.set_values({**settings, "font_family": None})
+        capture("appearance-font-default", dialog)
+        dialog.appearance.set_values(settings)
         sections = _child(dialog, QListWidget, "appearanceSections")
         for row, name in enumerate(("lines", "frame", "legend", "ticks"), start=1):
             sections.setCurrentRow(row)
@@ -124,8 +140,16 @@ def _capture_variants(window: MainWindow, state: str, capture: Callable[[str, QW
             capture(f"axis-{name}", dialog)
     elif state == "data-preview":
         dialog = _child(window, DataPreview)
-        dialog._sample.set_value(3)
+        dialog._sample.set_selected([0, 8])
+        dialog._channel.set_selected([0, 3])
         capture("data-preview-filtered", dialog)
+        menu = dialog._sample.menu()
+        if menu is not None:
+            menu.popup(dialog._sample.mapToGlobal(QPoint(0, dialog._sample.height())))
+            capture("data-preview-sample-filter", menu)
+            menu.close()
+        dialog._channel.set_selected([])
+        capture("data-preview-empty-selection", dialog)
     elif state == "derive":
         dialog = _child(window, ReorderDialog)
         dialog._linestyles.setChecked(False)
@@ -171,6 +195,51 @@ def _capture_reorder(capture: Callable[[str, QWidget], None], *, compact: bool):
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
+def _close_preview_window(app: QApplication, window: MainWindow):
+    for dialog in reversed(window.findChildren(QDialog)):
+        if dialog.isVisible():
+            dialog.reject()
+    window.close()
+    window.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    app.processEvents()
+
+
+def _capture_group_polish(app: QApplication, capture: Callable[[str, QWidget], None], *, compact: bool):
+    window = build_preview("groups")
+    if compact:
+        window.resize(window.minimumSize())
+    window.show()
+    try:
+        panel = window.group_list
+        panel.set_groups(1, [{"name": "Run series", "num": [0, 4, 1, 5, 2, 6, 3], "linestyle": "dash"}])
+        panel.set_samples([{"id": sample, "name": f"Run{sample} · AI_100uA_1h-rev-negative-repeat.csv"}
+                           for sample in range(7)])
+        panel._list.setCurrentRow(0)
+        app.processEvents()
+        panel._summary_members.scrollToBottom()
+        capture("groups-summary-scroll", window)
+    finally:
+        _close_preview_window(app, window)
+
+    window = build_preview("group-workbench")
+    if compact:
+        window.resize(window.minimumSize())
+    window.show()
+    try:
+        app.processEvents()
+        workbench = _child(window, GroupWorkbenchDialog)
+        if compact:
+            workbench.resize(workbench.minimumSizeHint().expandedTo(workbench.minimumSize()))
+        workbench._preview.click()
+        preview = _child(workbench, DataPreview)
+        if compact:
+            preview.resize(preview.minimumSizeHint().expandedTo(preview.minimumSize()))
+        capture("group-workbench-values", preview)
+    finally:
+        _close_preview_window(app, window)
+
+
 def _render_previews(app: QApplication, output: Path, *, compact: bool) -> list[Path]:
     saved: list[Path] = []
 
@@ -203,20 +272,15 @@ def _render_previews(app: QApplication, output: Path, *, compact: bool) -> list[
             if state == "groups":
                 _child(window, QListWidget, "groupList").setCurrentRow(0)
             widget = _child(window, dialog_type) if dialog_type is not None else window
-            if compact and state in ("derive", "collect", "group-new"):
+            if compact and state in ("appearance", "data-preview", "derive", "collect", "error-details", "group-workbench"):
                 widget.resize(widget.minimumSizeHint().expandedTo(widget.minimumSize()))
             capture(name, widget)
             _capture_variants(window, state, capture)
         finally:
-            for dialog in reversed(window.findChildren(QDialog)):
-                if dialog.isVisible():
-                    dialog.reject()
-            window.close()
-            window.deleteLater()
-            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-            app.processEvents()
+            _close_preview_window(app, window)
 
     _capture_reorder(capture, compact=compact)
+    _capture_group_polish(app, capture, compact=compact)
     return saved
 
 

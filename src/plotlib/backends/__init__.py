@@ -6,6 +6,7 @@
 `~plotlib.backends.plotly_backend.PlotlyBackend` 渲染交互图并提供分页和滑块。
 两个后端共用绘图计划和版式预设。
 """
+from ..errors import PlotlibImportError, PlotlibValueError
 from ..plot_spec import Appearance
 
 BACKENDS = ('matplotlib', 'plotly')
@@ -44,6 +45,6 @@ def get_backend(name: str, appearance: Appearance, cmap: str | None):
         try:
             from .plotly_backend import PlotlyBackend
         except ImportError as error:
-            raise ImportError('Plotly 后端需要 Plotly，请安装可选依赖：pip install -e ".[interactive]"') from error
+            raise PlotlibImportError('backends.plotly_missing') from error
         return PlotlyBackend(appearance, cmap)
-    raise ValueError(f"不支持的 backend: {name!r}，可选：{', '.join(repr(b) for b in BACKENDS)}")
+    raise PlotlibValueError('backends.unknown', value=name, choices=', '.join(repr(b) for b in BACKENDS))

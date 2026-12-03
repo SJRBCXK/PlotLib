@@ -9,11 +9,9 @@ from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
-    QFormLayout,
-    QHBoxLayout,
-    QLabel,
     QLineEdit,
     QPushButton,
+    QSizePolicy,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -21,7 +19,7 @@ from PySide6.QtWidgets import (
 
 from plotlib_gui.i18n import ui_text
 from plotlib_gui.panels.form_fields import ChoiceField
-from plotlib_gui.theme.qt_theme import ElidedLabel, make_dialog_footer, make_label
+from plotlib_gui.theme.qt_theme import ElidedLabel, FormGrid, make_dialog_footer, make_input_row, make_label
 from plotlib_gui.view_types import ExportFormat, ExportScope, ExportValues
 
 
@@ -44,27 +42,21 @@ class ImportDialog(QDialog):
         browse.setProperty("role", "browseButton")
         browse.setProperty("variant", "neutral")
         browse.clicked.connect(self._browse)
-        path_row = QHBoxLayout()
-        path_row.setSpacing(8)
-        path_row.addWidget(self._path, 1)
-        path_row.addWidget(browse)
+        path_row = make_input_row((self._path, 1), (browse, 0))
 
         self._columns = QSpinBox()
         self._columns.setRange(2, 2_147_483_647)
         self._columns.setFixedWidth(112)
         hint = make_label(ui_text("import.layout_hint"), "empty")
         hint.setWordWrap(True)
+        hint.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
 
-        form = QFormLayout()
-        form.setHorizontalSpacing(16)
-        form.setVerticalSpacing(12)
-        path_label = QLabel(ui_text("import.file"))
+        form = FormGrid(horizontal_spacing=16, vertical_spacing=12)
+        path_label = make_label(ui_text("import.file"), "label")
         path_label.setBuddy(self._path)
-        columns_label = QLabel(ui_text("import.columns_per_sample"))
-        columns_label.setBuddy(self._columns)
-        form.addRow(path_label, path_row)
-        form.addRow(columns_label, self._columns)
-        form.addRow(hint)
+        form.add_row(path_label, path_row)
+        form.add_row(ui_text("import.columns_per_sample"), self._columns, stretch_field=False)
+        form.add_span(hint)
 
         cancel = QPushButton(ui_text("common.cancel"))
         cancel.setProperty("variant", "neutral")
@@ -144,25 +136,20 @@ class ExportDialog(QDialog):
         self._dpi.setToolTip(ui_text("export.png_dpi"))
 
         self._path = QLineEdit()
-        self._path_label = QLabel(ui_text("export.file"))
+        self._path_label = make_label(ui_text("export.file"), "label")
         self._path_label.setBuddy(self._path)
         browse = QPushButton(ui_text("common.browse"))
         browse.setProperty("density", "compact")
         browse.setProperty("role", "browseButton")
         browse.setProperty("variant", "neutral")
         browse.clicked.connect(self._browse)
-        path_row = QHBoxLayout()
-        path_row.setSpacing(8)
-        path_row.addWidget(self._path, 1)
-        path_row.addWidget(browse)
+        path_row = make_input_row((self._path, 1), (browse, 0))
 
-        form = QFormLayout()
-        form.setHorizontalSpacing(16)
-        form.setVerticalSpacing(12)
-        form.addRow(ui_text("export.scope"), self._scope)
-        form.addRow(ui_text("export.format"), self._format)
-        form.addRow(ui_text("export.dpi"), self._dpi)
-        form.addRow(self._path_label, path_row)
+        form = FormGrid(horizontal_spacing=16, vertical_spacing=12)
+        form.add_row(ui_text("export.scope"), self._scope)
+        form.add_row(ui_text("export.format"), self._format)
+        form.add_row(ui_text("export.dpi"), self._dpi, stretch_field=False)
+        form.add_row(self._path_label, path_row)
 
         cancel = QPushButton(ui_text("common.cancel"))
         cancel.setProperty("variant", "neutral")

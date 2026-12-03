@@ -6,6 +6,7 @@
 窗体忙碌、当前选择和临时对话框由界面管理。
 """
 
+import copy
 import sys
 import traceback
 from collections.abc import Callable
@@ -19,6 +20,7 @@ from PySide6.QtWidgets import QApplication, QDialog
 
 from plotlib_gui.figure_windows import WINDOW_LIMIT, FigureWindows
 from plotlib.dataset import DataSet
+from plotlib.errors import PlotlibError
 from plotlib.group import GroupBuilder
 from plotlib.plot_spec import CurveKind
 from plotlib_prep import CollectConfig, collect, list_files, write_table
@@ -31,14 +33,13 @@ from plotlib_gui.panels.collect import CollectWizard
 from plotlib_gui.panels.curve_plot_form import CurvePlotForm
 from plotlib_gui.panels.data_views import CellReader, DataPreview
 from plotlib_gui.panels.feedback import ErrorDialog
-from plotlib_gui.panels.group_editor import GroupEditorDialog
-from plotlib_gui.panels.reorder import GroupCreateDialog, ReorderDialog
+from plotlib_gui.panels.reorder import GroupWorkbenchDialog, ReorderDialog
 from plotlib_gui.requests import PlotRequest
 from plotlib_gui.session import Session, Topic
-from plotlib_gui.view_types import (BarFormValues, CollectValues, CurveFormValues, FigureKey, GroupChanges,
-                                    GroupConfigValues, PreviewColumnItem)
+from plotlib_gui.view_types import (BarFormValues, CollectValues, CurveFormValues, FigureKey, GroupConfigValues,
+                                    PreviewColumnItem)
 from plotlib_gui.views import (
-    channel_items, dataset_items, dataset_options, figure_titles, group_items, group_options, group_planner,
+    channel_items, dataset_items, dataset_options, figure_titles, group_items, group_planner,
     preview_column_items, result_items, sample_items,
 )
 
@@ -89,7 +90,9 @@ class Wiring(QObject):
         self._session = session
         self._window = window
         self._plot_forms: dict[type[PlotForm], PlotForm] = {}   # 每种表单最多开一个
-        self._group_creators: dict[int, GroupCreateDialog] = {}
+        self._workbench: GroupWorkbenchDialog | None = None    # 唯一的编组工作台
+        self._workbench_id: int | None = None                  # 它绑定的数据集
+        self._workbench_base: dict[str, dict] = {}             # 工作台载入时的分组配置，保存时交给 Session 核对
         self._reorder_dialogs: dict[ReorderDialog, int] = {}        # 开着的重排窗口 → 父数据集（同一数据集可开多个）
         self._preview: DataPreview | None = None
         self._preview_id: int | None = None
@@ -112,13 +115,14 @@ class Wiring(QObject):
         window.dataset_list.current_changed.connect(self._show_dataset)
         # 目录的双击和右键菜单带着那一行的编号，只按这个编号做；菜单栏和顶栏的入口按目录的当前选择
         window.dataset_list.preview_requested.connect(self._open_preview)
-        window.dataset_list.new_group_requested.connect(self._open_group_creator)
+        window.dataset_list.new_group_requested.connect(self._open_workbench)
         window.dataset_list.delete_requested.connect(self._delete_dataset)
         window.dataset_list.reorder_requested.connect(self._open_reorder)
         window.collect_requested.connect(self._open_collect)
         window.data_preview_requested.connect(lambda: self._open_preview(window.dataset_list.current_id()))
         window.new_group_requested.connect(self._new_group_for_current)
-        window.group_list.edit_requested.connect(self._open_group_editor)
+        window.group_list.edit_requested.connect(self._open_workbench)
+        window.group_list.values_requested.connect(self._open_group_values)
         window.group_list.delete_requested.connect(self._delete_group)
         window.plot_form_requested.connect(self._open_plot_form)
         window.result_tree.open_requested.connect(self._open_figure)
@@ -138,14 +142,19 @@ class Wiring(QObject):
         window = self._window
         window.dataset_list.set_datasets(dataset_items(self._session))
         # 父数据集存在时，保留同一编号的草稿并更新来源名称。
-        bound = [*((dialog, dataset_id) for dataset_id, dialog in self._group_creators.items()),
-                 *self._reorder_dialogs.items()]
-        for dialog, dataset_id in bound:
+        for dialog, dataset_id in list(self._reorder_dialogs.items()):
             entry = self._session.datasets.get(dataset_id)
             if entry is None:
                 dialog.reject()
             else:
                 dialog.set_dataset(dataset_id, entry.name)
+        # 编组工作台同理：改名只换标题、草稿不动；绑定的数据集没了就先清空失效的草稿再关窗（不再询问）
+        if self._workbench is not None and self._workbench_id is not None:
+            if self._workbench_id in self._session.datasets:
+                self._workbench.set_dataset(self._workbench_id, self._dataset_label(self._workbench_id))
+            else:
+                self._workbench.set_dataset(None, "")
+                self._workbench.reject()
         self._show_dataset(window.dataset_list.current_id())
         for name in _PLOT_ACTIONS:
             window.set_action_enabled(name, bool(self._session.datasets))
@@ -160,8 +169,10 @@ class Wiring(QObject):
             self._fill_preview(self._preview, dataset_id)
 
     def _refresh_group_list(self, dataset_id: int | None) -> None:
-        if dataset_id is not None and (creator := self._group_creators.get(dataset_id)) is not None:
-            creator.set_existing_group_names(self._session.entry(dataset_id).groups.names)
+        # 工作台没有改动时跟着别处的修改重读；有改动时不动草稿，保存时由底稿拦下
+        if (self._workbench is not None and dataset_id is not None and dataset_id == self._workbench_id
+                and not self._workbench.has_changes()):
+            self._load_workbench_groups()
         if dataset_id == self._window.dataset_list.current_id():
             self._show_dataset(dataset_id)
 
@@ -194,6 +205,7 @@ class Wiring(QObject):
         else:
             window.group_list.set_groups(entry.id, group_items(entry.groups))
             dataset = entry.dataset
+            window.group_list.set_samples(sample_items(dataset))      # 固定摘要显示「编号 · 样品名」
             window.status_strip.set_summary(ui_count('status.dataset_summary', dataset.num_samples,
                                                      name=entry.name, channels=len(set(dataset.channel_idx))))
         for name in _DATASET_ACTIONS:
@@ -264,58 +276,72 @@ class Wiring(QObject):
     def _new_group_for_current(self) -> None:
         dataset_id = self._window.dataset_list.current_id()
         if dataset_id is not None:
-            self._open_group_creator(dataset_id)
+            self._open_workbench(dataset_id)
 
-    def _open_group_creator(self, dataset_id: int) -> None:
-        """打开该数据集的批量编组，重复打开时继续同一份草稿。"""
-        if (dialog := self._group_creators.get(dataset_id)) is not None:
-            _bring_up(dialog)
-            return
+    def _open_workbench(self, dataset_id: int, name: str | None = None) -> None:
+        """打开唯一的编组工作台，定位到 *name*（None 为新建）。
+
+        同一数据集只提起窗口、换选中的组，整份草稿保留；换数据集前有未保存的修改先问一次，选「继续编辑」就不换。
+        """
         entry = self._session.datasets.get(dataset_id)
         if entry is None:
             return
-        dataset = entry.dataset
-        label = next(option["name"] for option in dataset_options(self._session) if option["id"] == dataset_id)
-        dialog = GroupCreateDialog(self._window)
-        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        dialog.set_dataset(dataset_id, label)
-        dialog.set_samples(sample_items(dataset))
-        dialog.set_natural_order(GroupBuilder(dataset).natural_order())
-        dialog.set_group_planner(group_planner(dataset, existing_groups=entry.groups))
-        dialog.set_existing_group_names(entry.groups.names)
-        dialog.set_preview_source(*_preview_source(dataset))
-        dialog.create_requested.connect(partial(self._add_group, dialog))
-        dialog.finished.connect(lambda _result: self._group_creators.pop(dataset_id, None))
-        self._group_creators[dataset_id] = dialog
-        _bring_up(dialog)
+        workbench = self._workbench
+        if workbench is None:
+            workbench = GroupWorkbenchDialog(self._window)
+            workbench.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+            workbench.save_requested.connect(self._save_groups)
+            workbench.finished.connect(self._forget_workbench)
+            self._workbench = workbench
+        if dataset_id != self._workbench_id:
+            if not workbench.confirm_discard():
+                _bring_up(workbench)
+                return
+            dataset = entry.dataset
+            workbench.set_dataset(dataset_id, self._dataset_label(dataset_id))
+            workbench.set_samples(sample_items(dataset))
+            workbench.set_natural_order(GroupBuilder(dataset).natural_order())
+            workbench.set_group_planner(group_planner(dataset))     # 工作台调用时传草稿里的组名
+            workbench.set_preview_source(*_preview_source(dataset))
+            self._workbench_id = dataset_id
+            self._load_workbench_groups()
+        workbench.select_group(name)
+        _bring_up(workbench)
 
-    def _open_group_editor(self, dataset_id: int, name: str) -> None:
-        """编辑已有分组的成员和样式，草稿绑定打开时的编号和组名。"""
-        entry = self._session.entry(dataset_id)
-        editor = GroupEditorDialog(self._window)
-        editor.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        editor.set_dataset(dataset_id)
-        editor.set_samples(sample_items(entry.dataset))
-        editor.set_values(name, group_options(entry.groups, name))
-        editor.accepted_edit.connect(self._edit_group)
-        _bring_up(editor)
+    def _load_workbench_groups(self) -> None:
+        """按 Session 里已保存的分组重新载入工作台，并记下底稿。"""
+        if self._workbench is None or self._workbench_id is None:
+            return
+        self._workbench_base = self._session.entry(self._workbench_id).groups.to_config()
+        self._workbench.set_groups(cast(GroupConfigValues, copy.deepcopy(self._workbench_base)))
 
-    def _add_group(self, dialog: GroupCreateDialog, dataset_id: int, config: GroupConfigValues) -> None:
+    def _forget_workbench(self, _result: int = 0) -> None:
+        self._workbench = None
+        self._workbench_id = None
+        self._workbench_base = {}
+
+    def _save_groups(self, dataset_id: int, config: GroupConfigValues) -> None:
+        """整份保存工作台的分组。成功后按保存结果回读，工作台留着、选中的组不变；失败时草稿和底稿都不动。"""
         try:
-            self._session.add_group(dataset_id, dict(config))
+            self._session.replace_groups(dataset_id, dict(config), base=self._workbench_base)
         except Exception as exc:
             self._report_failure('error.group_failed', exc)
             return
-        dialog.accept()
-        self._report_success(ui_text('status.group_added', name=', '.join(config)))
+        # Session 先发了分组通知，那时草稿还算有改动、没有重读；这里按保存结果回读并更新底稿
+        if dataset_id == self._workbench_id:
+            self._load_workbench_groups()
+        self._report_success(ui_text('status.groups_saved', dataset=self._dataset_label(dataset_id)))
 
-    def _edit_group(self, dataset_id: int, name: str, changes: GroupChanges) -> None:
-        try:
-            self._session.edit_group(dataset_id, name, dict(changes))
-        except Exception as exc:
-            self._report_failure('error.group_failed', exc)
-            return
-        self._report_success(ui_text('status.group_updated', name=name))
+    def _open_group_values(self, dataset_id: int, name: str) -> None:
+        """按这一组的样品打开数据预览，通道全选。"""
+        samples = self._session.entry(dataset_id).groups.sample_ids(name)
+        self._open_preview(dataset_id)
+        if self._preview is not None:
+            self._preview.set_selected_samples(samples)
+
+    def _dataset_label(self, dataset_id: int) -> str:
+        """窗口标题里用的数据集名，同名时带上来源区分（同绘图表单的下拉）。"""
+        return next(option["name"] for option in dataset_options(self._session) if option["id"] == dataset_id)
 
     def _delete_group(self, dataset_id: int, name: str) -> None:
         try:
@@ -578,8 +604,9 @@ def _report_error(window: MainWindow, message: str, trace: str) -> None:
 
 
 def _describe(exc: Exception) -> str:
-    """异常的一句话说明。``KeyError`` 的 ``str`` 会带引号，取原文。"""
-    if isinstance(exc, KeyError) and exc.args:
+    """异常的一句话说明。``KeyError`` 的 ``str`` 会带引号，取原文；库的 `PlotlibError`（含 `PlotlibKeyError`）
+    ``args`` 里是消息键，要用它自己的 ``str`` 按当前语言格式化。"""
+    if isinstance(exc, KeyError) and not isinstance(exc, PlotlibError) and exc.args:
         return str(exc.args[0])
     return str(exc) or type(exc).__name__
 

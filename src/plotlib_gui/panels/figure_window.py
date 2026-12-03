@@ -35,6 +35,8 @@ from plotlib_gui.theme.qt_theme import ElidedLabel, plain_tooltip, render_hidpi_
 _TITLE_HEIGHT = 36
 _MINIMIZED_WIDTH = 204
 _MINIMIZED_HEIGHT = _TITLE_HEIGHT + 4
+_CASCADE_STEP_X = 32
+_CASCADE_STEP_Y = _TITLE_HEIGHT + 4
 
 
 def _window_icon(action: str) -> QIcon:
@@ -57,24 +59,69 @@ def _window_icon(action: str) -> QIcon:
     return render_hidpi_icon(16, 16, draw)
 
 
-def _arrange_minimized(area: QMdiArea):
+def _arrange_minimized(area: QMdiArea) -> int:
+    """排布最小化图窗，返回底部停靠区的上边界。"""
     viewport = area.viewport()
     visible_icons = [
         window for window in area.subWindowList()
         if isinstance(window, FigureWindow) and window.isMinimized() and window.isVisible()
     ]
     if not visible_icons or viewport.width() <= 0:
-        return
+        return viewport.height()
     rows_available = max(1, viewport.height() // _MINIMIZED_HEIGHT)
     columns_needed = ceil(len(visible_icons) / rows_available)
     minimum_width = max(window.minimumSizeHint().width() for window in visible_icons)
     preferred_width = min(_MINIMIZED_WIDTH, viewport.width() // columns_needed)
     width = min(viewport.width(), max(minimum_width, preferred_width))
     columns = max(1, viewport.width() // width)
-    bottom = max(viewport.height(), ceil(len(visible_icons) / columns) * _MINIMIZED_HEIGHT)
+    dock_height = ceil(len(visible_icons) / columns) * _MINIMIZED_HEIGHT
+    bottom = max(viewport.height(), dock_height)
     for index, window in enumerate(visible_icons):
         row, column = divmod(index, columns)
         window.setGeometry(column * width, bottom - (row + 1) * _MINIMIZED_HEIGHT, width, _MINIMIZED_HEIGHT)
+    return bottom - dock_height
+
+
+def cascade_subwindows(area: QMdiArea):
+    """在可用视口内层叠可见图窗，按标题栏所需的空间增加列。"""
+    windows = [
+        window for window in area.subWindowList(QMdiArea.WindowOrder.StackingOrder)
+        if window.isVisible() and not window.isMinimized()
+    ]
+    viewport = area.viewport()
+    if not windows or viewport.width() <= 0 or viewport.height() <= 0:
+        return
+
+    active = area.activeSubWindow()
+    for window in windows:
+        if window.isMaximized():
+            window.showNormal()
+
+    width, height = viewport.width(), viewport.height()
+    limits = [window.minimumSizeHint().expandedTo(window.minimumSize()) for window in windows]
+    min_width = min(width, max(1, max(size.width() for size in limits)))
+    min_height = min(height, max(1, max(size.height() for size in limits)))
+    available_height = max(min_height, _arrange_minimized(area))
+
+    # 多一列可以减少每列需要露出的标题栏数。空间不足时再收紧纵向步距。
+    rows_with_full_titles = 1 + (available_height - min_height) // _CASCADE_STEP_Y
+    columns = min(ceil(len(windows) / rows_with_full_titles), width // min_width)
+    rows = ceil(len(windows) / columns)
+    column_width = width // columns
+    offsets = max(1, rows - 1)
+    step_y = min(_CASCADE_STEP_Y, (available_height - min_height) // offsets)
+    ratio_width, ratio_height = (0.82, 0.85) if len(windows) == 1 else (0.74, 0.78)
+    window_width = min(column_width, max(min_width, round(column_width * ratio_width)))
+    window_height = min(available_height - (rows - 1) * step_y,
+                        max(min_height, round(available_height * ratio_height)))
+    step_x = min(_CASCADE_STEP_X, (column_width - window_width) // offsets)
+    for index, window in enumerate(windows):
+        row, column = divmod(index, columns)
+        window.setGeometry(column * column_width + row * step_x, row * step_y, window_width, window_height)
+        window.raise_()
+
+    if active is not None and active in windows:
+        area.setActiveSubWindow(active)
 
 
 class _FigureTitleBar(QFrame):

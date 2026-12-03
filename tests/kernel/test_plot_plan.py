@@ -21,9 +21,10 @@ from typing import Literal
 
 import numpy as np
 import pytest
-from conftest import bar_data, bar_specs, xy_curves
+from conftest import bar_data, bar_specs, raises_key, xy_curves
 
 from plotlib.dataset import DataSet
+from plotlib.errors import PlotlibValueError
 from plotlib.group import Group
 from plotlib.plot_spec import BarStyle, CurveKind, Layer, LineStyle
 from plotlib.processor import Reduction
@@ -429,24 +430,24 @@ def test_plot_entry_checks(eis_dataset):
     groups = Group(eis_dataset, overlap_config())
     left, right = Layer(0, 1), Layer(0, 2, side='right')
     cases = [
-        (dict(layers=[]), '图层'),
-        (dict(layers=[right], by='sample'), '左侧'),
-        (dict(layers=[left], merge_groups=True), 'merge_groups'),
-        (dict(layers=[left], by='group', groups=None), '分组'),
-        (dict(layers=[left], by='samples'), "'all'、'group'、'sample'"),
-        (dict(layers=[Layer(0, 1, kind='bar')]), "'line'、'scatter'"),     # pyright: ignore[reportArgumentType]
-        (dict(layers=[Layer(0, 1, side='top')], by='sample'), "'left'、'right'"),   # pyright: ignore[reportArgumentType]
-        (dict(layers=[Layer(None, 1)]), '通道'),
-        (dict(layers=[left, Layer(0, 2)]), '多个图层'),                    # by='all' 画多层：先不开放
-        (dict(layers=[left, Layer(0, 2)], by='group', groups=groups), '多个图层'),
-        (dict(layers=[left, right], by='group', groups=groups), '多个图层'),
-        (dict(layers=[left, Layer(0, 2, neglog_x=True)], by='sample'), 'neglog_x'),       # 左侧 X 写法不一致
-        (dict(layers=[right, left, Layer(0, 2, side='right', neglog_y=True)], by='sample'), 'neglog_y'),
+        (dict(layers=[]), 'plan.layers_empty'),
+        (dict(layers=[right], by='sample'), 'plan.left_layer_required'),
+        (dict(layers=[left], merge_groups=True), 'plan.merge_groups_by'),
+        (dict(layers=[left], by='group', groups=None), 'plan.by_group_without_groups'),
+        (dict(layers=[left], by='samples'), 'plan.by_unknown'),
+        (dict(layers=[Layer(0, 1, kind='bar')]), 'plan.kind_unknown'),     # pyright: ignore[reportArgumentType]
+        (dict(layers=[Layer(0, 1, side='top')], by='sample'), 'plan.side_unknown'),   # pyright: ignore[reportArgumentType]
+        (dict(layers=[Layer(None, 1)]), 'plan.layer_channels'),
+        (dict(layers=[left, Layer(0, 2)]), 'plan.layers_by'),                    # by='all' 画多层：先不开放
+        (dict(layers=[left, Layer(0, 2)], by='group', groups=groups), 'plan.layers_by'),
+        (dict(layers=[left, right], by='group', groups=groups), 'plan.layers_by'),
+        (dict(layers=[left, Layer(0, 2, neglog_x=True)], by='sample'), 'plan.neglog_x_mismatch'),   # 左侧 X 写法不一致
+        (dict(layers=[right, left, Layer(0, 2, side='right', neglog_y=True)], by='sample'), 'plan.neglog_y_mismatch'),
     ]
-    for kwargs, message in cases:
+    for kwargs, key in cases:
         kwargs.setdefault('by', 'all')
         grouping = kwargs.pop('groups', groups)
-        with pytest.raises(ValueError, match=message):
+        with raises_key(PlotlibValueError, key):
             plan_figures(eis_dataset, grouping, kwargs.pop('layers'), **kwargs)
 
 
@@ -577,11 +578,11 @@ def test_bar_errors():
 
     # 汇总后的误差也要校验：原始误差（这里就用通道 0 自己）都非负，函数汇总出负数时报错；
     # 柱高有限而误差是无穷大（误差通道里写了 inf）也报错
-    with pytest.raises(ValueError, match='误差'):
+    with raises_key(PlotlibValueError, 'plan.bar_error_invalid'):
         plan_bars(data, None, 0, reduce=lambda v: v[0] - v[-1], errors={0: 0})
     infinite_error = bar_data()
     infinite_error.data[0, 3] = np.inf              # 样品 3 的误差通道第 1 行
-    with pytest.raises(ValueError, match='误差'):
+    with raises_key(PlotlibValueError, 'plan.bar_error_channel_infinite', sample=3):
         plan_bars(infinite_error, None, 0, reduce='first', errors={0: 3})
 
     # 分组：柱高和误差来自同一批样品汇总值（每个样品只汇总一次）
@@ -704,9 +705,9 @@ def test_scatter_map_plan():
         return figure.colorbar.limits
 
     for value in (1.5e308, -2e300):
-        with pytest.raises(ValueError, match='1e300'):
+        with raises_key(PlotlibValueError, 'plan.color_range_too_large'):
             equal_colors(value)
-    with pytest.raises(ValueError, match='1e300'):
+    with raises_key(PlotlibValueError, 'plan.color_range_too_large'):
         equal_colors(1, ColorbarStyle(limits=(None, 1e301)))
     low, high = equal_colors(1e300)
     assert low is not None and high is not None and np.isfinite(high) and low / 2 + high / 2 == pytest.approx(1e300)
@@ -740,37 +741,37 @@ def test_scatter_map_entry_checks():
     infinite.data[1, 3] = -np.inf                   # 样品 3 的颜色通道第 2 行
     inf = float('inf')
     cases = [
-        (dict(layers=[Layer(X, Y, mapping=ScatterMap(color=COLOR))]), '散点'),       # 折线写了映射
-        (dict(layers=[scatter()]), '至少'),                                          # 两个通道都没写
-        (dict(layers=[scatter(size=SIZE, size_range=(0, 16))]), 'size_range'),
-        (dict(layers=[scatter(size=SIZE, size_range=(16, 4))]), 'size_range'),
-        (dict(layers=[scatter(size=SIZE, size_range=(np.nan, 16))]), 'size_range'),
-        (dict(layers=[scatter(size=SIZE, size_range=(4, inf))]), 'size_range'),
-        (dict(layers=[scatter(size=SIZE, size_range=(4,))]), 'size_range'),
-        (dict(layers=[scatter(size=SIZE)], dataset=infinite), '无穷'),
-        (dict(layers=[scatter(color=COLOR)], dataset=infinite), '无穷'),
-        (dict(layers=[scatter(color=SIZE)], colorbar=ColorbarStyle(scale='log')), '正'),      # 大小通道里有 0
-        (dict(layers=[scatter(color=COLOR)], colorbar=ColorbarStyle(scale='log', limits=(0, None))), '正'),
-        (dict(layers=[scatter(color=COLOR)], colorbar=ColorbarStyle(cmap='jet')), 'viridis'),    # 信息列出可选词
-        (dict(layers=[scatter(color=COLOR)], colorbar=ColorbarStyle(cmap='Greys')), 'viridis'),
-        (dict(layers=[scatter(color=COLOR)], colorbar=ColorbarStyle(scale='sqrt')), 'scale'),  # pyright: ignore[reportArgumentType]
-        (dict(layers=[scatter(color=COLOR)], colorbar=ColorbarStyle(limits=(np.nan, 1))), 'limits'),
-        (dict(layers=[scatter(color=COLOR)], colorbar=ColorbarStyle(limits=(3, 1))), 'limits'),
-        (dict(layers=[scatter(color=COLOR)], colorbar=ColorbarStyle(limits=(1, 1))), 'limits'),
-        (dict(layers=[scatter(size=SIZE)], colorbar=ColorbarStyle(cmap='magma')), 'colorbar'),   # 没有颜色映射层
-        (dict(layers=[scatter(color=COLOR), scatter(color=SIZE)], by='sample'), '颜色映射'),    # 两个颜色条：暂不支持
+        (dict(layers=[Layer(X, Y, mapping=ScatterMap(color=COLOR))]), 'plan.mapping_not_scatter'),  # 折线写了映射
+        (dict(layers=[scatter()]), 'plan.mapping_empty'),                            # 两个通道都没写
+        (dict(layers=[scatter(size=SIZE, size_range=(0, 16))]), 'plan.size_range_values'),
+        (dict(layers=[scatter(size=SIZE, size_range=(16, 4))]), 'plan.size_range_values'),
+        (dict(layers=[scatter(size=SIZE, size_range=(np.nan, 16))]), 'plan.size_range_values'),
+        (dict(layers=[scatter(size=SIZE, size_range=(4, inf))]), 'plan.size_range_values'),
+        (dict(layers=[scatter(size=SIZE, size_range=(4,))]), 'plan.size_range_shape'),
+        (dict(layers=[scatter(size=SIZE)], dataset=infinite), 'plan.map_infinite'),
+        (dict(layers=[scatter(color=COLOR)], dataset=infinite), 'plan.map_infinite'),
+        (dict(layers=[scatter(color=SIZE)], colorbar=ColorbarStyle(scale='log')), 'plan.color_log_nonpositive'),  # 大小通道里有 0
+        (dict(layers=[scatter(color=COLOR)], colorbar=ColorbarStyle(scale='log', limits=(0, None))), 'style.colorbar_limits_log'),
+        (dict(layers=[scatter(color=COLOR)], colorbar=ColorbarStyle(cmap='jet')), 'style.colormap_unknown'),
+        (dict(layers=[scatter(color=COLOR)], colorbar=ColorbarStyle(cmap='Greys')), 'style.colormap_unknown'),
+        (dict(layers=[scatter(color=COLOR)], colorbar=ColorbarStyle(scale='sqrt')), 'style.colorbar_scale'),  # pyright: ignore[reportArgumentType]
+        (dict(layers=[scatter(color=COLOR)], colorbar=ColorbarStyle(limits=(np.nan, 1))), 'style.colorbar_limits_not_finite'),
+        (dict(layers=[scatter(color=COLOR)], colorbar=ColorbarStyle(limits=(3, 1))), 'style.colorbar_limits_order'),
+        (dict(layers=[scatter(color=COLOR)], colorbar=ColorbarStyle(limits=(1, 1))), 'style.colorbar_limits_order'),
+        (dict(layers=[scatter(size=SIZE)], colorbar=ColorbarStyle(cmap='magma')), 'plan.colorbar_without_color_map'),
+        (dict(layers=[scatter(color=COLOR), scatter(color=SIZE)], by='sample'), 'plan.color_maps_multiple'),  # 两个颜色条：暂不支持
     ]
-    for kwargs, message in cases:
+    for kwargs, key in cases:
         dataset = kwargs.pop('dataset', None) or map_data()
         kwargs.setdefault('by', 'all')
-        with pytest.raises(ValueError, match=message):
+        with raises_key(PlotlibValueError, key):
             plan_figures(dataset, None, kwargs.pop('layers'), **kwargs)
 
     # 复数的映射值（复审：matplotlib 丢掉虚部照画、Plotly 导出时报错）：报错指出样品和通道，提示先取模或实部
     complex_data = DataSet().form_array(np.array([[1, 1, 1 + 2j], [2, 2, 2 + 3j]]), ['S0'] * 3, ['x', 'y', 'Z'], 0,
                                         repeat_times=3)
-    for mapping in (ScatterMap(color=2), ScatterMap(size=2)):
-        with pytest.raises(ValueError, match='样品 0.*通道 2.*复数'):
+    for mapping, field in ((ScatterMap(color=2), 'color'), (ScatterMap(size=2), 'size')):
+        with raises_key(PlotlibValueError, 'plan.map_complex', sample=0, channel=2, field=field):
             plan_figures(complex_data, None, [Layer(0, 1, kind='scatter', mapping=mapping)])
 
     # 放开的组合：多个大小映射层（各自一个范围）

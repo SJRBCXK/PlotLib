@@ -15,12 +15,13 @@ import numpy as np
 import plotly.colors as plyc
 import plotly.graph_objects as go
 
-from ..layouts import LAYOUTS, NO_LEGEND_MESSAGE, LayoutPreset, resolve_frame, resolve_legend
+from ..errors import PlotlibRuntimeError, PlotlibValueError
+from ..layouts import LAYOUTS, LayoutPreset, resolve_frame, resolve_legend
 from ..plot_spec import (DEFAULT_BARS, DEFAULT_FRAME, DEFAULT_LEGEND, DEFAULT_LINES, DEFAULT_SCATTER, DEFAULT_TICKS,
                          Appearance, AxesFormatter, BarSpec, ColorbarStyle,
                          CurveBase, DrawnFigure, FigureSpec, LineSpec, LineStyle, ScatterSpec)
-from ..style import (colorbar_values, mark_mapped, remember_fill, translate_bar_style, translate_color,
-                     translate_colorbar, translate_figsize, translate_frame, translate_legend_style,
+from ..style import (colorbar_values, css_font_family, font_names, mark_mapped, remember_fill, translate_bar_style,
+                     translate_color, translate_colorbar, translate_figsize, translate_frame, translate_legend_style,
                      translate_line_style, translate_points, translate_scatter_style, translate_ticks)
 from .bar_layout import stack_bottoms
 from .plotly_styles import _ERRORS_TRACE_ATTR, apply_axis, apply_frame, apply_log_format
@@ -150,7 +151,7 @@ class PlotlyBackend:
         formatters = formatters or {}
         for spec in specs:
             if spec.layout not in LAYOUTS:
-                raise ValueError(f"不支持的绘图版式: '{spec.layout}'，可选：{', '.join(LAYOUTS)}")
+                raise PlotlibValueError('backends.layout_unknown', value=spec.layout, choices=', '.join(LAYOUTS))
 
         first = specs[0]
         preset = LAYOUTS[first.layout]
@@ -291,7 +292,7 @@ class PlotlyBackend:
             case BarSpec():
                 trace = self._bar_trace(curve, preset)
             case _:
-                raise ValueError(f"不支持的画法：{type(curve).__name__}（可用 LineSpec、ScatterSpec、BarSpec）")
+                raise PlotlibValueError('backends.curve_unknown', type=type(curve).__name__)
         fig.add_trace(trace)
         return fig.data[-1]
 
@@ -434,7 +435,7 @@ class PlotlyBackend:
         for axis, fm in fms.items():
             if fm.legend is not None:
                 if axis != 'left':
-                    raise ValueError(NO_LEGEND_MESSAGE)
+                    raise PlotlibValueError('layouts.no_legend')
                 fm.legend([cast(go.Layout, fig.layout).legend])
 
     @staticmethod
@@ -485,7 +486,7 @@ class PlotlyBackend:
         line = translate_line_style(replace(lines, marker=None), 'plotly', appearance.dpi)
         return go.layout.Template(
             layout=go.Layout(
-                font_family=appearance.font_family,
+                font_family=css_font_family(font_names('font_family', appearance.font_family)),
                 font_size=font_size,
                 font_color='black',
                 font_weight=appearance.font_weight,
@@ -550,7 +551,7 @@ class PlotlyBackend:
         traces = cast(tuple[go.Scatter | go.Bar, ...], fig.data)
         indices = list(range(len(traces))) if curves is None else self._positions(fig, curves)
         if not indices:
-            raise RuntimeError("图中没有曲线，无法添加滑块")
+            raise PlotlibRuntimeError('backends.slider_no_curves')
         names = [cast(str, traces[i].name) or str(i) for i in indices]
         steps = [(name, [i], {'title.text': name}) for i, name in zip(indices, names)]
         return self._install_slider(fig, steps, mode, 'Trace: ', slider_formatter)
@@ -618,7 +619,7 @@ class PlotlyBackend:
         通过 ``'legend.title.text'`` 等属性路径局部更新布局。
         """
         if mode not in ('single', 'cumulative'):
-            raise ValueError(f"不支持的 mode: '{mode}'")
+            raise PlotlibValueError('backends.slider_mode', value=mode)
         traces = cast(tuple[go.Scatter | go.Bar, ...], fig.data)
         managed = {i for _, idx, _ in steps for i in idx}
         # 保留轨迹的初始可见性，包括 'legendonly' 状态。

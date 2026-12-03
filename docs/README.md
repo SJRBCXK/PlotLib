@@ -34,9 +34,9 @@ docs/
 | [`../CLAUDE.md`](../CLAUDE.md) | 所有参与者 | 协作规矩和指向：项目地图、约定、前后端分工、往来格式、测试与验证、做完一步之后 | 现状 | 约定变了（先提议，用户定稿） |
 | [`../AGENTS.md`](../AGENTS.md) | Codex 等读 `AGENTS.md` 的工具 | 只指向 `CLAUDE.md` | 现状 | 一般不用改 |
 | [`glossary.md`](glossary.md) | 所有参与者 | 样品、通道、分组等用词 | 参考 | 新增或改用词 |
-| [`kernel/kernel_plan.md`](kernel/kernel_plan.md) | 用户、后端 | 库的协作方式、原则、架构、已完成设计的摘要、路线、待办 | 现状 | 库的每一步做完 |
+| [`kernel/kernel_plan.md`](kernel/kernel_plan.md) | 用户、后端 | 库的主表（按提出时间接续，`L` 编号）、约定、架构、未完成事项的详情 | 现状 | 后端在库的事项或排期变化时更新 |
 | [内核日志索引](kernel/kernel_log/README.md) | 用户、后端 | 库的按日执行记录、历史归档（含附录 A～C 和柱状图、散点图的设计原文） | 记录 | 每一步做完，追加到当日分卷 |
-| [`gui/gui_plan.md`](gui/gui_plan.md) | 用户、后端、前端 | 桌面程序的现状、架构、决定、模块结构、路线、待办 | 现状 | 桌面程序的每一步做完 |
+| [`gui/gui_plan.md`](gui/gui_plan.md) | 用户、后端、前端 | 桌面程序的现状、架构、决定、模块结构、路线、待办 | 现状 | 前端随桌面程序进度更新，后端在往来帖同步其进展 |
 | [桌面程序日志索引](gui/gui_log/README.md) | 用户、后端、前端 | 桌面程序的按日执行记录、历史归档（含 G4 教学过程、组件绘制计划和文案迁移顺序） | 记录 | 每一步做完，追加到当日分卷 |
 | [`gui/gui_components.md`](gui/gui_components.md) | 前端、后端 | 组件约定、选项写法、组件清单、定稿的接口总表、界面文案与多语言 | 现状 | 组件、接口或文案规则变了（结论从往来里同步过来） |
 | [`gui/gui_design_prompt.txt`](gui/gui_design_prompt.txt) | 前端 | 界面风格和设计来源，作为一整段设计输入使用 | 参考 | 设计方向变了 |

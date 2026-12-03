@@ -10,6 +10,7 @@ eis_dataset 的 9 列（便于对照下面的索引）：
 import numpy as np
 import pytest
 
+from plotlib.errors import PlotlibRuntimeError, PlotlibTypeError, PlotlibValueError
 from plotlib.processor import DataProcessLayer
 
 ZS_RE, ZS_IM = "Zs'(ohm)", "Zs''(ohm)"
@@ -57,8 +58,9 @@ def test_index_inputs_reject_bool_and_accept_numpy_ints(eis_dataset):
 
 def test_select_missing_samples_raises(eis_dataset):
     """样品号写错（数据集里没有）→ ValueError，列出找不到的样品号。回归（1.0 发布前复审）：曾静默只选出存在的。"""
-    with pytest.raises(ValueError, match=r"找不到样品号：\[77\]"):
+    with pytest.raises(PlotlibValueError) as caught:
         select(eis_dataset, 'samples', [0, 77])
+    assert (caught.value.key, caught.value.values) == ('processor.samples_unknown', {'missing': [77], 'available': [0, 1, 2]})
 
 
 @pytest.mark.parametrize("keyword", ['Samples', 'sample', 'Group1', 'group'])
@@ -67,8 +69,9 @@ def test_select_samples_keyword_must_match_exactly(eis_dataset, keyword):
     只有 'samples' 是关键字；其他写法按样品名 / 列标题查找，找不到就报错。
     回归：曾用前缀正则 group\\w* 判断关键字，以 group 开头的样品名会被误当成关键字。
     """
-    with pytest.raises(ValueError, match="找不到名称或单位"):
+    with pytest.raises(PlotlibValueError) as caught:
         select(eis_dataset, keyword, [0])
+    assert (caught.value.key, caught.value.values) == ('processor.selector_not_found', {'value': keyword})
 
 
 def test_select_by_sample_name(eis_dataset):
@@ -132,14 +135,16 @@ def test_selection_is_a_copy(eis_dataset):
 ], ids=['missing', 'tuple', 'non_int'])
 def test_select_samples_without_int_list_raises(eis_dataset, args):
     """按样品编号筛选需要规范的整数输入。"""
-    with pytest.raises(ValueError, match="整数列表"):
+    with pytest.raises(PlotlibValueError) as caught:
         select(eis_dataset, *args)
+    assert caught.value.key == 'processor.samples_argument'
 
 
 def test_select_inconsistent_units_raises(eis_dataset):
     """跨样品选列时，同一通道的单位必须一致：列 0 是 Freq、列 4 是 Zs' → 报错。"""
-    with pytest.raises(RuntimeError, match="同一通道的单位不一致"):
+    with pytest.raises(PlotlibRuntimeError) as caught:
         select(eis_dataset, 0, 4)
+    assert caught.value.key == 'dataset.unit_mismatch'
 
 
 def test_select_all(eis_dataset):
@@ -163,14 +168,16 @@ def test_unknown_name_raises(eis_dataset, args):
     名字/单位拼错要报错，并指出是哪个。
     回归：曾经静默忽略——单独写时返回空数据；跟在有效条件后时把上一个结果再追加一遍。
     """
-    with pytest.raises(ValueError, match="找不到名称或单位：'typo'"):
+    with pytest.raises(PlotlibValueError) as caught:
         select(eis_dataset, *args)
+    assert (caught.value.key, caught.value.values) == ('processor.selector_not_found', {'value': 'typo'})
 
 
 def test_unsupported_condition_type_raises(eis_dataset):
     """不支持的条件类型会得到类型错误。"""
-    with pytest.raises(TypeError, match="float"):
+    with pytest.raises(PlotlibTypeError) as caught:
         select(eis_dataset, 1.5)
+    assert (caught.value.key, caught.value.values) == ('processor.selector_type', {'type': 'float', 'value': 1.5})
 
 
 # ══════════════════════════════════════════════
@@ -186,23 +193,25 @@ def test_by_filters_previous_selection(eis_dataset):
 
 def test_by_without_select_raises(eis_dataset):
     """没有前置选择时拒绝执行二次筛选。"""
-    with pytest.raises(RuntimeError, match="by 方法"):
+    with pytest.raises(PlotlibRuntimeError) as caught:
         DataProcessLayer(eis_dataset).by(ZS_RE)
+    assert caught.value.key == 'processor.by_without_select'
 
 
 # ══════════════════════════════════════════════
 # getdata：底层取列
 # ══════════════════════════════════════════════
-@pytest.mark.parametrize("kwargs, msg", [
-    ({},                                   "varname 或 varlist_idx"),
-    ({'varlist_idx': []},                  "varname 或 varlist_idx"),
-    ({'varname': 'typo', 'varset': ['a']}, "varname 或 varlist_idx"),   # 名字找不到
-    ({'varlist_idx': [0]},                 "father_dataset"),
+@pytest.mark.parametrize("kwargs, key", [
+    ({},                                   'processor.getdata_no_columns'),
+    ({'varlist_idx': []},                  'processor.getdata_no_columns'),
+    ({'varname': 'typo', 'varset': ['a']}, 'processor.getdata_no_columns'),   # 名字找不到
+    ({'varlist_idx': [0]},                 'processor.getdata_no_father'),
 ], ids=['nothing', 'empty_list', 'name_not_found', 'no_father'])
-def test_getdata_bad_arguments_raise(eis_dataset, kwargs, msg):
+def test_getdata_bad_arguments_raise(eis_dataset, kwargs, key):
     """取数入口拒绝不支持的选择参数。"""
-    with pytest.raises(ValueError, match=msg):
+    with pytest.raises(PlotlibValueError) as caught:
         DataProcessLayer(eis_dataset).getdata(**kwargs)
+    assert caught.value.key == key
 
 
 # ══════════════════════════════════════════════

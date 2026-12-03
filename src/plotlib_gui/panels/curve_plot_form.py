@@ -11,10 +11,8 @@ from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
-    QFormLayout,
     QFrame,
     QHBoxLayout,
-    QLabel,
     QLineEdit,
     QListWidget,
     QPushButton,
@@ -30,7 +28,7 @@ from plotlib.style import COLORMAPS, COLOR_SCALES
 from plotlib_gui.i18n import ui_choices, ui_count, ui_text
 from plotlib_gui.panels.form_fields import ChoiceField, NumberField, blocked_signals
 from plotlib_gui.panels.plot_style_dialog import PlotStyleButton
-from plotlib_gui.theme.qt_theme import make_dialog_footer, make_label, make_panel, plain_tooltip
+from plotlib_gui.theme.qt_theme import FormGrid, make_dialog_footer, make_input_row, make_label, make_panel, plain_tooltip
 from plotlib_gui.view_types import (
     ChannelItem,
     ColorbarValues,
@@ -77,18 +75,14 @@ class _LayerEditor(QWidget):
         for check in (self._neg_x, self._neg_y):
             check.setToolTip(ui_text("layer.log_hint"))
 
-        axes = QFormLayout()
-        axes.setHorizontalSpacing(8)
-        axes.setVerticalSpacing(4)
-        axes.addRow(ui_text("layer.x_channel"), self._x)
-        axes.addRow(ui_text("layer.kind"), self._kind)
-        axes.addRow(self._neg_x)
-        y_axes = QFormLayout()
-        y_axes.setHorizontalSpacing(8)
-        y_axes.setVerticalSpacing(4)
-        y_axes.addRow(ui_text("layer.y_channel"), self._y)
-        y_axes.addRow(ui_text("layer.y_axis"), self._side)
-        y_axes.addRow(self._neg_y)
+        axes = FormGrid(horizontal_spacing=8)
+        axes.add_row(ui_text("layer.x_channel"), self._x)
+        axes.add_row(ui_text("layer.kind"), self._kind)
+        axes.add_span(self._neg_x)
+        y_axes = FormGrid(horizontal_spacing=8)
+        y_axes.add_row(ui_text("layer.y_channel"), self._y)
+        y_axes.add_row(ui_text("layer.y_axis"), self._side)
+        y_axes.add_span(self._neg_y)
         coordinates = QHBoxLayout()
         coordinates.setSpacing(16)
         coordinates.addLayout(axes, 1)
@@ -106,20 +100,13 @@ class _LayerEditor(QWidget):
         self._large = NumberField(format(_SIZE_DEFAULTS[1], "g"))
         self._small.setAccessibleName(ui_text("layer.size_min"))
         self._large.setAccessibleName(ui_text("layer.size_max"))
-        size_range = QHBoxLayout()
-        size_range.setSpacing(8)
-        size_range.addWidget(self._small, 1)
-        size_range.addWidget(QLabel(ui_text("common.to")))
-        size_range.addWidget(self._large, 1)
+        size_range = make_input_row((self._small, 1), (make_label(ui_text("common.to"), "label"), 0), (self._large, 1))
 
         self._mapping = QWidget()
-        mapping_form = QFormLayout(self._mapping)
-        mapping_form.setContentsMargins(0, 0, 0, 0)
-        mapping_form.setHorizontalSpacing(8)
-        mapping_form.setVerticalSpacing(4)
-        mapping_form.addRow(ui_text("layer.color_channel"), self._color)
-        mapping_form.addRow(ui_text("layer.size_channel"), self._size)
-        mapping_form.addRow(ui_text("layer.size_range"), size_range)
+        mapping_form = FormGrid(self._mapping, horizontal_spacing=8)
+        mapping_form.add_row(ui_text("layer.color_channel"), self._color)
+        mapping_form.add_row(ui_text("layer.size_channel"), self._size)
+        mapping_form.add_row(ui_text("layer.size_range"), size_range)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -375,11 +362,7 @@ class _ColorbarFields(QWidget):
         self._upper = NumberField(ui_text("common.auto"))
         self._lower.setAccessibleName(ui_text("curve.colorbar_min"))
         self._upper.setAccessibleName(ui_text("curve.colorbar_max"))
-        limits = QHBoxLayout()
-        limits.setSpacing(8)
-        limits.addWidget(self._lower, 1)
-        limits.addWidget(QLabel(ui_text("common.to")))
-        limits.addWidget(self._upper, 1)
+        limits = make_input_row((self._lower, 1), (make_label(ui_text("common.to"), "label"), 0), (self._upper, 1))
 
         self._title_mode = ChoiceField(ui_choices((
             ("common.auto", None), ("curve.colorbar_no_title", ""), ("common.custom", _CUSTOM),
@@ -388,15 +371,12 @@ class _ColorbarFields(QWidget):
         self._title.setPlaceholderText(ui_text("curve.colorbar_enter_title"))
         self._title.setAccessibleName(ui_text("curve.colorbar_custom_title"))
 
-        form = QFormLayout(self)
-        form.setContentsMargins(0, 0, 0, 0)
-        form.setHorizontalSpacing(12)
-        form.setVerticalSpacing(4)
-        form.addRow(ui_text("curve.colorbar_map"), self._cmap)
-        form.addRow(ui_text("common.range"), limits)
-        form.addRow(ui_text("curve.colorbar_scale"), self._scale)
-        form.addRow(ui_text("common.title"), self._title_mode)
-        form.addRow("", self._title)
+        form = FormGrid(self)
+        form.add_row(ui_text("curve.colorbar_map"), self._cmap)
+        form.add_row(ui_text("common.range"), limits)
+        form.add_row(ui_text("curve.colorbar_scale"), self._scale)
+        form.add_row(ui_text("common.title"), self._title_mode)
+        form.add_row(None, self._title)
         for choice in (self._cmap, self._scale, self._title_mode):
             choice.currentIndexChanged.connect(self._on_change)
         for edit in (self._lower, self._upper, self._title):
@@ -446,7 +426,7 @@ class CurvePlotForm(QDialog):
         self.setWindowTitle(ui_text("curve.title"))
         self.setObjectName("curvePlotForm")
         self.setProperty("role", "formDialog")
-        self.setMinimumWidth(800)
+        self.setMinimumWidth(848)
         self.resize(860, 690)
         self._datasets: list[DatasetOption] = []
         self._group_count = 0
@@ -455,16 +435,11 @@ class CurvePlotForm(QDialog):
         self._backend = ChoiceField(_BACKENDS)
         self._accumulate = QCheckBox(ui_text("curve.accumulate"))
         self._accumulate.setToolTip(ui_text("curve.accumulate_hint"))
-        dataset_form = QFormLayout()
-        dataset_form.setHorizontalSpacing(12)
-        dataset_form.addRow(ui_text("common.dataset"), self._dataset)
-        backend_controls = QHBoxLayout()
-        backend_controls.setSpacing(12)
-        backend_controls.addWidget(self._backend, 1)
-        backend_controls.addWidget(self._accumulate)
-        backend_form = QFormLayout()
-        backend_form.setHorizontalSpacing(12)
-        backend_form.addRow(ui_text("common.plot_backend"), backend_controls)
+        dataset_form = FormGrid()
+        dataset_form.add_row(ui_text("common.dataset"), self._dataset)
+        backend_controls = make_input_row((self._backend, 1), (self._accumulate, 0), spacing=12)
+        backend_form = FormGrid()
+        backend_form.add_row(ui_text("common.plot_backend"), backend_controls)
         top = QHBoxLayout()
         top.setSpacing(24)
         top.addLayout(dataset_form, 1)
@@ -482,14 +457,12 @@ class CurvePlotForm(QDialog):
         self._legend_title.setPlaceholderText(ui_text("curve.legend_placeholder"))
         self._legend_title.setAccessibleName(ui_text("common.legend_custom_title"))
 
-        plot_options = QFormLayout()
-        plot_options.setHorizontalSpacing(12)
-        plot_options.setVerticalSpacing(4)
-        plot_options.addRow(ui_text("curve.by"), self._by)
-        plot_options.addRow(self._merge_groups)
-        plot_options.addRow("", self._group_status)
-        plot_options.addRow(ui_text("common.legend_title"), self._legend_mode)
-        plot_options.addRow("", self._legend_title)
+        plot_options = FormGrid()
+        plot_options.add_row(ui_text("curve.by"), self._by)
+        plot_options.add_span(self._merge_groups)
+        plot_options.add_row(None, self._group_status)
+        plot_options.add_row(ui_text("common.legend_title"), self._legend_mode)
+        plot_options.add_row(None, self._legend_title)
 
         self._colorbar = _ColorbarFields()
         self._colorbar_status = make_label(ui_text("curve.scatter_color_hint"), "empty")
@@ -511,9 +484,9 @@ class CurvePlotForm(QDialog):
         body.setSpacing(12)
         column_divider = make_panel("curveColumnDivider")
         column_divider.setFixedWidth(1)
-        body.addWidget(self.layers, 3)
+        body.addWidget(self.layers, 2)
         body.addWidget(column_divider)
-        body.addLayout(settings, 2)
+        body.addLayout(settings, 1)
         scroll = QScrollArea()
         scroll.setObjectName("curveOptions")
         scroll.setFrameShape(QFrame.Shape.NoFrame)

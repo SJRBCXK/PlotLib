@@ -9,9 +9,10 @@ DataSet 的核心约定（各测试围绕它们展开）：
 """
 import numpy as np
 import pytest
-from conftest import xy_curves
+from conftest import raises_key, xy_curves
 
 from plotlib.dataset import DataSet
+from plotlib.errors import PlotlibRuntimeError, PlotlibTypeError, PlotlibValueError
 
 
 def make(data, names, units, sample_idx=0):
@@ -61,8 +62,9 @@ def test_metadata_length_mismatch_raises(capsys):
 
     同时检查标准输出为空，保证调用方能从异常本身获取诊断信息。
     """
-    with pytest.raises(RuntimeError, match=r"不匹配.*数据 2 列.*names 1"):
+    with raises_key(PlotlibRuntimeError, 'dataset.metadata_mismatch', columns=2) as caught:
         DataSet().form_array(np.ones((3, 2)), ['a'], ['x', 'y'], 0, repeat_times=2)
+    assert 'names 1' in str(caught.value.values['detail'])
     assert capsys.readouterr().out == ''
 
 
@@ -122,7 +124,7 @@ def test_unit_mismatch_between_samples_raises():
     """样品 1 的通道 1 单位和样品 0 不同 → 约定 2 被破坏。"""
     g0 = make([[1, 2]], ['a', 'b'], ['x', 'y'], 0)
     g1 = make([[1, 2]], ['c', 'd'], ['x', 'z'], 1)
-    with pytest.raises(RuntimeError, match="同一通道的单位不一致"):
+    with raises_key(PlotlibRuntimeError, 'dataset.unit_mismatch'):
         g0.expandata(g1)
 
 
@@ -167,7 +169,7 @@ def test_expandata_failure_keeps_status():
     """拼接失败回滚时状态也恢复：读进来的 'loaded' 不变成 'written'（1.0 发布前复审）。"""
     ds = make([[1, 2]], ['a', 'a'], ['x', 'y'], 0)
     ds.status = 'loaded'
-    with pytest.raises(RuntimeError, match="同一通道的单位不一致"):
+    with raises_key(PlotlibRuntimeError, 'dataset.unit_mismatch'):
         ds.expandata(make([[1, 2]], ['c', 'c'], ['x', 'z'], 1))
     assert ds.status == 'loaded'
 
@@ -178,7 +180,7 @@ def test_expandata_failure_leaves_dataset_unchanged():
     曾先改数据和元数据、后校验，报错时原对象已经多了这次的列。
     """
     ds = make([[1, 2]], ['a', 'a'], ['x', 'y'], 0)
-    with pytest.raises(RuntimeError, match="同一通道的单位不一致"):
+    with raises_key(PlotlibRuntimeError, 'dataset.unit_mismatch'):
         ds.expandata(make([[1, 2]], ['c', 'c'], ['x', 'z'], 1))
 
     assert ds.data.shape == (1, 2)
@@ -222,11 +224,11 @@ def test_column_unit_change_breaking_units_raises_and_rolls_back(eis_dataset):
     """
     逐列更新拒绝单位冲突，并保留原单位。统一修改该通道的单位可以通过校验。
     """
-    with pytest.raises(RuntimeError, match="同一通道的单位不一致"):
+    with raises_key(PlotlibRuntimeError, 'dataset.unit_mismatch'):
         eis_dataset.column[0].unit = 'Hz'
     assert eis_dataset.units[0] == 'Frequency(Hz)'
 
-    with pytest.raises(RuntimeError, match="同一通道的单位不一致"):
+    with raises_key(PlotlibRuntimeError, 'dataset.unit_mismatch'):
         eis_dataset.column[0]['unit'] = 'Hz'       # 字典式写法走同一个校验
     assert eis_dataset.units[0] == 'Frequency(Hz)'
 
@@ -253,7 +255,7 @@ def test_column_sample_change_breaking_units_raises_and_rolls_back(eis_dataset):
     把 S0 的频率列移走后，S0 的第 0 列变成 Zs'，而 S1/S2 的第 0 列仍是频率 → 违反约束 2。
     要报错，且回滚到原状态，不能留下半改的数据集。
     """
-    with pytest.raises(RuntimeError, match="同一通道的单位不一致"):
+    with raises_key(PlotlibRuntimeError, 'dataset.unit_mismatch'):
         eis_dataset.column[0].sample_idx = 7
     assert eis_dataset.sample_idx[0] == 0
     assert eis_dataset.num_samples == 3
@@ -281,8 +283,10 @@ def test_column_rejects_wrong_types_and_restores_on_any_error(monkeypatch):
         for assign in (lambda col: setattr(col, field, value), lambda col: col.__setitem__(field, value)):
             ds = fresh()
             before = state(ds)
-            with pytest.raises(TypeError, match=field):
+            key = 'dataset.sample_idx_type' if field == 'sample_idx' else 'dataset.field_not_str'
+            with pytest.raises(PlotlibTypeError) as caught:
                 assign(ds.column[0])
+            assert caught.value.key == key and caught.value.values['value'] == value, (field, value)
             assert state(ds) == before, (field, value)
 
     # 校验本身抛出 RuntimeError 以外的异常（这里模拟第一次校验出错）：恢复原值，异常原样抛出
@@ -363,7 +367,7 @@ def test_iter_by_units(eis_dataset):
 
 def test_iter_unknown_method_raises(eis_dataset):
     """按未知属性分组遍历时报告参数错误。"""
-    with pytest.raises(ValueError, match="不支持的遍历方式"):
+    with raises_key(PlotlibValueError, 'dataset.iter_method', method='colors'):
         next(eis_dataset.iter('colors'))
 
 
@@ -427,6 +431,8 @@ def test_columns_with_different_row_counts():
 
     拼接给短列补 NaN，逐行计算的 ValueError 列出实际行数，逐列汇总仍能计算。
     """
+    from plotlib.errors import PlotlibValueError
+    from plotlib.i18n import join, tr
     from plotlib.processor import DataTransformer
 
     two = make([1.0, 2.0], ['A'], ['u'], sample_idx=0)
@@ -438,9 +444,12 @@ def test_columns_with_different_row_counts():
         np.testing.assert_array_equal(built.data, [[1, 10], [2, 20], [np.nan, 30]])    # NaN 的位置也要对上
         assert (built.names, built.sample_idx) == (['A', 'B'], [0, 1])
 
+    rows = join([tr('processor.row_count_item', name='A', sample=0, unit='u', count=2),
+                 tr('processor.row_count_item', name='B', sample=1, unit='u', count=3)])
     for compute in (lambda t: t.apply(column=columns), lambda t: t.Norm(column=columns)):
-        with pytest.raises(ValueError, match=r"A.*2 行.*B.*3 行"):
+        with pytest.raises(PlotlibValueError) as caught:
             compute(DataTransformer(two))
+        assert (caught.value.key, caught.value.values) == ('processor.row_count_mismatch', {'rows': rows})
     assert DataTransformer(two).Reduce('mean', column=columns).data.tolist() == [[1.5, 20.0]]
 
 
@@ -545,7 +554,7 @@ def test_conflict_raises_at_every_entry_and_rollback(eis_dataset):
 
     eis_dataset.sample_idx[0] = 7                            # 频率列移走 → 样品 0 的通道 0 变成 Zs' → 冲突
     for use in entries:
-        with pytest.raises(RuntimeError, match="同一通道的单位不一致"):
+        with raises_key(PlotlibRuntimeError, 'dataset.unit_mismatch'):
             use(eis_dataset)
     eis_dataset.sample_idx[0] = 0
     assert dict(eis_dataset.column_positions) == original
@@ -580,6 +589,6 @@ def test_failed_check_keeps_index(eis_dataset):
     view = eis_dataset.column_positions
     before, channels = dict(view), list(eis_dataset.channel_idx)
     eis_dataset.sample_idx[0] = 1                   # S0 的频率列并进 S1：S1 的通道 1 变成频率
-    with pytest.raises(RuntimeError, match="单位不一致"):
+    with raises_key(PlotlibRuntimeError, 'dataset.unit_mismatch'):
         eis_dataset.update_attributes()
     assert (dict(view), eis_dataset.channel_idx) == (before, channels)

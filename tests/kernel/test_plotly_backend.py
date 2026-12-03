@@ -17,8 +17,9 @@ import pytest
 pytest.importorskip("plotly")
 import plotly.colors as plyc
 import plotly.graph_objects as go
-from conftest import xy_curves
+from conftest import raises_key, xy_curves
 
+from plotlib.errors import PlotlibNotImplementedError, PlotlibRuntimeError, PlotlibValueError
 from plotlib.group import Group
 from plotlib.plot_spec import Appearance, AxesFormatter, FigureSpec, Layer, LineSpec, LineStyle
 from plotlib.plotter import DataPlotter
@@ -352,14 +353,14 @@ def test_log_format_keeps_minor_labels_hidden(eis_dataset):
     for unchanged in (xaxis(ticks=TickStyle(minor_labels='full')), xaxis(AxisStyle(scale='linear', format='{x:.1f}')),
                       xaxis(AxisStyle(scale='log'))):
         assert 'dtick' not in unchanged
-    with pytest.raises(ValueError, match="minor_labels='short'"):
+    with raises_key(PlotlibValueError, 'backends.log_minor_format', axis='xaxis'):
         xaxis(ticks=TickStyle(minor_labels='short'))
 
 
 def test_empty_dataset_has_clear_error():
     """通过 Plotly 入口绘制空数据集时报告清楚的错误。"""
     from plotlib.dataset import DataSet
-    with pytest.raises(RuntimeError, match='数据集为空'):
+    with raises_key(PlotlibRuntimeError, 'plan.dataset_empty'):
         DataPlotter(DataSet(), backend='plotly').plot()
 
 
@@ -421,18 +422,18 @@ def test_slider_hides_crowded_labels():
 
 def test_slider_errors(eis_dataset):
     """未绘图、图中没有曲线、mode 写错（且不改动已有的图）、多张图、matplotlib 后端 → 明确报错。"""
-    with pytest.raises(RuntimeError, match='请先调用绘图方法'):
+    with raises_key(PlotlibRuntimeError, 'plotter.slider_before_plot'):
         plotly_plotter(eis_dataset).add_slider()
-    with pytest.raises(RuntimeError, match='图中没有曲线'):
+    with raises_key(PlotlibRuntimeError, 'backends.slider_no_curves'):
         plotly_backend().add_slider(go.Figure())
 
     plotter = plotly_plotter(eis_dataset).plot()
     before = cast(go.Figure, plotter.figures['main'].fig).to_json()
-    with pytest.raises(ValueError, match='不支持的 mode'):
+    with raises_key(PlotlibValueError, 'backends.slider_mode', value='typo'):
         plotter.add_slider('typo')
     assert cast(go.Figure, plotter.figures['main'].fig).to_json() == before
 
-    with pytest.raises(NotImplementedError, match='Plotly'):
+    with raises_key(PlotlibNotImplementedError, 'plotter.slider_backend', backend='matplotlib'):
         DataPlotter(eis_dataset).plot().add_slider()
 
 
@@ -582,15 +583,15 @@ def test_two_sliders_misuse(eis_dataset):
     两种滑块用错 → RuntimeError 并提示该用哪个：多页图上用 add_slider（曲线滑块），一页图上用 add_page_slider；
     未绘图 → RuntimeError；matplotlib → NotImplementedError；mode 写错 → ValueError（与 add_slider 相同）。
     """
-    with pytest.raises(ValueError, match='不支持的 mode'):
+    with raises_key(PlotlibValueError, 'backends.slider_mode', value='typo'):
         plotly_plotter(eis_dataset, overlap_config()).plot(
             by='group',
         ).add_page_slider('typo')  # pyright: ignore[reportArgumentType]
-    with pytest.raises(RuntimeError, match='add_page_slider'):
+    with raises_key(PlotlibRuntimeError, 'plotter.slider_pages'):
         plotly_plotter(eis_dataset, overlap_config()).plot(by='group').add_slider()
-    with pytest.raises(RuntimeError, match='add_slider'):
+    with raises_key(PlotlibRuntimeError, 'plotter.page_slider_single'):
         plotly_plotter(eis_dataset).plot().add_page_slider()
-    with pytest.raises(RuntimeError, match='请先调用绘图方法'):
+    with raises_key(PlotlibRuntimeError, 'plotter.slider_before_plot'):
         plotly_plotter(eis_dataset).add_page_slider()
-    with pytest.raises(NotImplementedError, match='Plotly'):
+    with raises_key(PlotlibNotImplementedError, 'plotter.slider_backend', backend='matplotlib'):
         DataPlotter(eis_dataset, groups=Group(eis_dataset, overlap_config())).plot(by='group').add_page_slider()

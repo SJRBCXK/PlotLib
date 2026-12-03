@@ -9,6 +9,7 @@
 import math
 from typing import Any, Literal, cast
 
+from ..errors import PlotlibValueError
 from ..plot_spec import Appearance, AxisStyle, FrameStyle, TickStyle
 from ..style import MINOR_LABELS, translate_axis_style, translate_frame, translate_ticks
 
@@ -82,7 +83,7 @@ def _convert_bounds(axis, convert) -> None:
 def _to_log(value: float) -> float:
     """数据值 → Plotly 对数轴的坐标（log10）；不大于 0 时报错。"""
     if value <= 0:
-        raise ValueError("对数轴边界必须大于 0")
+        raise PlotlibValueError('style.log_limits')
     return math.log10(value)
 
 
@@ -169,8 +170,7 @@ def apply_log_format(fig, axis: str) -> None:
         return
     labels = _effective(fig, axis, lambda a: a.minorloglabels)
     if labels == MINOR_LABELS['short']:
-        raise ValueError(f"Plotly 的对数轴 {axis} 写了刻度格式（tickformat）后，每个刻度都按格式写完整数值，"
-                         f"做不到次刻度写小号数字（minor_labels='short'）；请去掉格式，或改用 'none' / 'full'")
+        raise PlotlibValueError('backends.log_minor_format', axis=axis)
     if labels == MINOR_LABELS['none'] and current.dtick is None and current.tickmode is None:
         current.dtick = 1
 

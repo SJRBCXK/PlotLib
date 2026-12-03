@@ -7,6 +7,45 @@ API 参考
 
 .. currentmodule:: plotlib
 
+.. _library-language:
+
+语言与异常
+----------
+
+库默认用英文显示报错和提示。脚本可调用 :func:`set_language` 在英文（``en``）和简体中文（``zh-CN``）之间切换。
+简体中文翻译缺少某个键时，使用英文。桌面程序启动时将界面语言同步给库。
+
+使用 :class:`PlotlibError` 捕获库异常。用 ``error.key`` 判断具体出错情形，
+用 ``error.values`` 读取相关参数，用 ``str(error)`` 按当前语言生成供人阅读的消息。
+
+.. testcode:: library-errors
+
+   from plotlib import Dataloader, PlotlibError
+
+   try:
+       Dataloader(columns_per_sample=0)
+   except PlotlibError as error:
+       print(error.key, error.values["value"])
+       print(isinstance(error, ValueError))
+
+.. testoutput:: library-errors
+
+   dataloader.columns_per_sample 0
+   True
+
+需要捕获某一类错误时，现有的 ``except ValueError`` 等写法继续适用。
+``plotlib.errors`` 中的 ``PlotlibValueError``、``PlotlibTypeError``、``PlotlibRuntimeError``、
+``PlotlibIndexError``、``PlotlibKeyError``、``PlotlibNotImplementedError`` 和 ``PlotlibImportError``
+同时继承 :class:`PlotlibError` 和对应的 Python 内置异常。
+:class:`NoFileSelected` 也继承 :class:`PlotlibError`，可单独捕获取消文件选择的情形。
+
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   set_language
+   PlotlibError
+
 读取数据
 --------
 
@@ -69,6 +108,7 @@ API 参考
 
    DataPlotter
    plot_spec.DrawnFigure
+   available_fonts
 
 样式对象
 --------
@@ -123,6 +163,8 @@ API 参考
 ---------
 
 从 ``plotlib.html_export`` 导入下列函数。它们接收带固定像素尺寸的原生 Plotly Figure。
+省略 ``title`` 或传入 ``None`` 时，网页标题随 :ref:`库语言 <library-language>` 选择
+「Plotly figure」或「Plotly 图表」。显式传入的标题按原文显示。
 
 .. autosummary::
    :toctree: generated

@@ -57,14 +57,14 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 | `catalog.py` | 数据集、组、图形三个目录页 |
 | `data_views.py` | 数值预览、样品与通道表 |
 | `file_dialogs.py` | 导入与导出设置 |
-| `reorder.py` | 样品重排 `ReorderDialog`、批量编组 `GroupCreateDialog` |
+| `reorder.py` | 样品重排 `ReorderDialog`、统一编组工作台 `GroupWorkbenchDialog` |
 | `collect.py` | 原始文件收集向导 `CollectWizard` |
 | `feedback.py` | 状态栏与错误详情 |
 | `form_fields.py` | 下拉、数值、颜色字段与样式示例 |
 | `curve_plot_form.py` | 曲线设置、图层编辑、颜色条 |
 | `bar_plot_form.py` | 柱状图设置、通道顺序、系列样式 |
 | `plot_style_dialog.py` | 绘图外观、坐标轴设置和公共样式对话框 |
-| `group_editor.py`、`figure_window.py` | 分组编辑器、图窗外框 |
+| `figure_window.py` | 图窗外框 |
 
 组件画廊与演示数据在仓库根目录的 [gui_preview/gallery.py](../../gui_preview/gallery.py)。
 
@@ -111,7 +111,7 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
   - 分组：批量编组…；
   - 绘图：折线图…、散点图…、柱状图…：各打开对应的绘图设置窗口（3.6、3.13），折线图和散点图打开的是同一个曲线图设置，只是新图层的默认画法不同；
     设置窗口里的「绘制」按钮才真正提交；
-  - 视图：层叠窗口、平铺窗口、关闭全部窗口。
+  - 视图：层叠窗口、平铺窗口、关闭全部窗口。层叠按绘图区可用大小排布可见图窗，优先露出标题栏，保留最小化停靠区和活动图窗。后排图窗可点击标题栏激活。
 - **快捷栏**：菜单下方一行，与目录页签等高，提供导入数据、数据预览、批量编组、折线图、散点图和柱状图。按钮和菜单共用同一个 `QAction`，可用状态同步。
 - **左栏**：「数据集 / 组 / 图形」三个页签都是目录。数据集页按来源层级列出**数据集名称**（3.2），组页显示选中数据集上的分组（3.4），
   图形页显示绘图结果（3.9）。**支持多个数据集并存**（用户 11-27 定）：导入的数据和以后处理产生的子数据集都是独立的数据集，导入不会替换已有的。
@@ -151,24 +151,15 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
   `set_groups(dataset_id: int | None, groups: Sequence[GroupItem])`，组件记住这个编号。条目如 `{'name': 'A', 'num': [0, 3], 'color': '#1e40af', 'linestyle': 'dash'}`，默认样式可省略。
   传 `None` 表示目录里没有选中数据集，此时禁用分组按钮。
   刚由分组计算（`Group.apply`）等处理得到的子数据集没有分组，显示为空列表即可。
-- 按钮是「编辑」和「删除」。批量编组从数据集右键菜单、顶栏或分组主菜单进入。
-- 组件发出 `edit_requested(dataset_id, name: str)` 和 `delete_requested(dataset_id, name: str)`。
+- 单击后在目录下方显示固定摘要。标题条显示组名、成员数和样式小样，列表按保存顺序分列显示编号和样品名。长名称可悬停看全文，成员较多时用 8 px 滚动条。双击或回车编辑。右键提供查看数值、编辑和删除，行尾独立的方框 × 与 Delete 键也可删除。
+- 底部「＋ 新建分组」、数据集右键菜单、顶栏和分组主菜单共用编组入口。没有选中数据集时隐藏目录里的新建按钮。
+- 删除分组先确认，默认和 Esc 均为取消。确认只移除分组配置，样品留在当前数据集中。
 
-#### 3.5 分组编辑对话框 `GroupEditorDialog`
+#### 3.5 统一编组工作台 `GroupWorkbenchDialog`
 
-- 字段：组名；成员样品（**有顺序**：用可勾选、可上下移动的列表，顺序有意义，第一个样品决定合并图里的组首色）；
-  可选样式：颜色、线型、标记、纹理（都可以「默认」）。
-- 方法：`set_dataset(dataset_id: int)`（打开时绑定，之后不随目录里的选择变化）、`set_samples(samples)`（同 3.3，是这个数据集的样品）、
-  `set_values(name: str, options: dict)`（编辑时填入现有分组的完整配置）。
-- **编辑**：组名锁定，不可改（库的 `Group.set` 按组名找到分组、替换整份配置；改名以后另作一个动作）。
-  点「确定」后发出 `accepted_edit(dataset_id, name: str, changes: dict)`，`changes` **只放用户动过的字段**：改成新值的给新值，用户明确选了「默认」（重置）的给 `None`，
-  没动过的字段不出现。接线层在原配置的**副本**上应用：非空值覆盖，`None` **删除这个键**（库的 `Group.set` 收到 `color=None` 会报错，省略这个键才是恢复默认），
-  再把完整配置交给 `Group.set`，这样编辑器不认识的字段和写法都原样保留。
-- 原配置里可能有编辑器表示不了的写法：库还接受 CSS 颜色名（如 `'red'`）、RGB 三元组、自定义虚线（如 `(6, 2)`）。
-  遇到这种值，对应控件显示为「自定义（保持原样）」，用户不动它就不出现在 `changes` 里。
-- 点「取消」什么都不发。对话框里没点确定的修改只留在对话框里。
-
-批量新增使用 `GroupCreateDialog`。它复用重排界面的样品选择、两种切分、手动建组、组名校验和自动线型。样品顺序用于编组，保留原数据集的顺序与已有分组。默认组名从同一数据集已占用的最大序数继续，手动追加时按选中的新组名取自动线型。同一数据集重复打开时复用现有草稿。
+- 工作台载入同一数据集的全部分组，可新增、改名、调整成员及组序、删除和修改四项样式。成员顺序也用于确定合并绘图的组首色。
+- 样品可按名称自然排序、拖动换序、勾选后按组数或每组数量切分，也可手动建组。自动线型只用于新组，按当前草稿的组号续排。
+- 已有样式和自定义配置随草稿保留。样式选「默认」时从提交配置中省略该键。点击「保存分组」才提交，成功后回读并保留所选分组。草稿的绑定和保存接口见 [统一编组工作台 R6](#统一编组工作台-r6)。
 
 #### 3.6 曲线图设置 `CurvePlotForm`（从「绘图」菜单打开的设置窗口，表单类）
 
@@ -235,7 +226,7 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 
 | 分组 | 字段 |
 |---|---|
-| 整体 | 字体 `font_family`、字号 `font_size`（磅）、字重 `font_weight`、样品配色色带 `cmap`、图尺寸 `figsize`（宽、高，英寸，可空 = 按分图方式自动）、`dpi`、只画前 N 个点 `plotrange`（可空） |
+| 整体 | 西文字体、中文回退（共同填写 `font_family`）、字号 `font_size`（磅）、字重 `font_weight`、样品配色色带 `cmap`、图尺寸 `figsize`（宽、高，英寸，可空 = 按分图方式自动）、`dpi`、只画前 N 个点 `plotrange`（可空） |
 | 线条 `lines` | 曲线图可设线宽、线型、标记和标记大小。颜色按样品自动配，或在分组里指定。 |
 | 边框 `frame` | 线宽、上边框（三态）、右边框（三态） |
 | 图例 `legend` | 位置、字号、边框（三态）、可拖动（三态） |
@@ -281,10 +272,10 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 
 #### 3.16 数据预览 `DataPreview`（「数据 → 数据预览」）
 
-预览窗口绑定打开时选中的数据集。用样品和通道筛选可见列，两个筛选各自支持全部或单项。列标题包含样品、通道名称和单位，数值右对齐。空值与 NaN 显示为 `—`，悬停可查看表头或数值全文。
+预览窗口绑定打开时选中的数据集。样品和通道可分别多选，表格实时显示同时符合两项选择的列，保留原列顺序。筛选菜单可以在持续展开时连续勾选，并支持全选、清除勾选、反选及方向键和空格键操作。表头上行是样品名，下行是通道单位，分别省略，由竖线区分相邻样品。数值右对齐，缺失值用 `—`，悬停可查看表头或数值全文。
 
-- `set_dataset(dataset_id, title)` 绑定数据集。编号变化时清除上一个数据集的列和取数函数。
-- `set_columns(columns: list[dict])` 提供列元数据，如 `{'sample': 3, 'channel': 1, 'title': "S3 · Zs'(ohm)"}`。可用 `sample_name` 和 `unit` 提供筛选项名称。
+- `set_dataset(dataset_id, title)` 绑定数据集。编号变化时清除上一个数据集的列和取数函数，新数据集默认全选。
+- `set_columns(columns)` 接收 `PreviewColumnItem` 序列。可用 `sample_name` 和 `unit` 提供筛选项和表头名称，缺省时显示实际编号。同一数据集重填列时保留仍存在的选择，全选状态会包含新增项。
 - `set_source(row_count, read_value)` 提供行数和取数函数。模型仅在需要显示时调用 `read_value(row, sample_id, channel_id)`，行下标从 0 开始，缺失时返回 `None` 或 NaN。清空时可用 `set_source(0, None)`。
 
 #### 3.17 独立重排工具
@@ -327,13 +318,12 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 | `DatasetOption` | `id: int`、`name: str` | 两个绘图表单共用，对应 `DatasetEntry.id`、`.name`。 |
 | `DatasetItem` | 继承 `DatasetOption`，加 `parent: int \| None` 和可选的 `source: str` | `parent` 对导入条目为 `None`，对派生条目为来源编号，找不到父项时显示在顶层。`source` 是悬停时显示的来源。 |
 | `ChannelItem` | `id: int`、`unit: str` | 样品表、绘图表单、图层列表和通道排序共用。无单位用空字符串。 |
-| `SampleItem` | `id: int`、`name: str` | 样品表、柱图表单和组编辑器共用。编号可不连续，名称来自样品通道 0 对应列。 |
-| `GroupOptions` | `num: list[int]` 必填。可省 `color: ColorValue`、`linestyle: LineStyleValue`、`marker: str`、`hatch: str` | `GroupEditorDialog.set_values(name, options)` 需要成员和样式，来源是 `Group.sample_ids(name)` 加已知的 `Group.options(name)` 字段。成员次序原样传递。 |
+| `SampleItem` | `id: int`、`name: str` | 样品表、柱图表单和编组工作台共用。编号可不连续，名称来自样品通道 0 对应列。 |
+| `GroupOptions` | `num: list[int]` 必填。可省 `color: ColorValue`、`linestyle: LineStyleValue`、`marker: str`、`hatch: str` | 组目录读取成员和已知样式。工作台从完整分组配置回填，保留成员次序、自定义字段及样式原值。 |
 | `GroupItem` | 继承 `GroupOptions`，加 `name: str` | 组列表和表单共用。组列表读取成员和样式，柱图表单只读组名，曲线图表单只用条目数。 |
 | `GroupConfigValues` | `dict[str, GroupOptions]` | 重排和批量编组共用。组名键按预览行序排列，每组至少有 `num`，默认样式键省略。提交信号用 Qt 的 `object` 参数保留字典的插入顺序。 |
-| `GroupPlanner` | `planner(samples, *, groups=None, size=None, linestyles=True) -> GroupConfigValues` | 重排对话框的预览回调。`samples` 及返回的 `num` 按父数据集样品号计算。`groups` 与 `size` 恰填一个。输入错误以 `ValueError` 抛出，面板显示异常原文。 |
+| `GroupPlanner` | `planner(samples, *, groups=None, size=None, linestyles=True, names=None) -> GroupConfigValues` | `samples` 和返回的 `num` 使用实际样品号。`groups` 与 `size` 恰填一个。工作台传当前草稿的组名 `names: Sequence[str]` 以续号，旧调用省略此项。输入错误以 `ValueError` 抛出，面板显示异常原文。 |
 | `CollectValues` | `folder: str`、`file_type: str`、`skip_lines: int`、`channels: list[tuple[str, int]]`、`output: str` | 通道由标签和从 1 开始的源列号组成，顺序即输出列顺序。配置 JSON 对应 `file_type`、`skip_lines`、`channels` 三项。 |
-| `GroupChanges` | 可省 `num: list[int]`、`color: ColorValue \| None`、`linestyle: LineStyleValue \| None`、`marker: str \| None`、`hatch: str \| None` | 省略表示未改。只有样式值的 `None` 表示删键恢复默认。成员改动传完整、有序的编号列表，整组是否合法由库检查。未涉及的原配置由 `Session.edit_group` 保留。 |
 | `ResultItem` | `id: int`、`title: str`、`dataset: int`、`figures: list[ResultFigureItem]` | 对应批次编号、显示标题、`recipe.dataset_id` 与显示条目。 |
 | `ResultFigureItem` | `key: int \| str \| None`、`title: str`、`window_state: Literal["visible", "hidden", "closed"]`、`active: bool` | Matplotlib 使用真实图键，Plotly 每批一条「全部页」，GUI 用 `None` 标识。状态和激活标记由接线层提供，只有可见窗口可以激活。 |
 | `PreviewColumnItem` | `sample: int`、`channel: int`、`title: str`；可省 `sample_name: str`、`unit: str` | 对应 `DataSet` 中实际存在的列。表头读 `title`，筛选项缺标签时组件按编号显示。 |
@@ -343,10 +333,19 @@ G4.5b 定义窗口状态三态，G4.5f 接入隐藏窗口及其目录显示。�
 
 **重排与收集**
 
-- `GroupCreateDialog` 复用重排的样品、排序、编组和预览回填方法，另用 `set_existing_group_names(names)` 更新冲突检查。接线提供能续号的 `GroupPlanner`。`create_requested(dataset_id, groups)` 声明为 `Signal(int, object)`，成员按目标数据集的样品号提交，经 `Session.add_group()` 整批追加。成功后关闭并刷新组页，失败时保留草稿。
 - `DataSetList.reorder_requested(dataset_id)` 按右键条目的编号发出。`ReorderDialog` 接收 `set_dataset(dataset_id, name)`、`set_samples(samples)`、`set_natural_order(order)` 和 `set_group_planner(planner)`。`submit_requested(dataset_id, samples, groups)` 声明为 `Signal(int, list, object)`，样品顺序与分组成员均使用父数据集样品号。接线可用 `set_preview_source(columns, row_count, read_value)` 传入数值预览的列和读取回调。
 - `MainWindow.collect_requested()` 打开 `CollectWizard`。向导发出 `submit_requested(values)`、`save_config_requested(path, values)` 和 `load_config_requested(path)`。接线读取配置后调用 `set_config_values(file_type, skip_lines, channels)`，保留向导中的目录和输出路径。
 - 接线收到提交后执行操作，成功才调用 `accept()`。失败时保留当前窗口和草稿。 [接口确认](../collab/threads/2026-12-02.md#2026-12-02--预处理工具整合--前端--确认第-3-期接口)
+
+### 统一编组工作台 R6
+
+- `GroupWorkbenchDialog` 复用重排组件的候选顺序、批量划分和样品数值预览。接线层依次设置目标数据集、样品、自然顺序、编组回调和预览数据，再用 `set_groups(config: GroupConfigValues)` 回填该数据集的有序完整配置。工作台保留自定义键和已有组样式。重新载入后清除草稿修改状态，优先保留当前选中的组。
+- `select_group(name: str | None)` 定位已有组并勾选它的成员。传 `None` 时进入新建，聚焦候选列表并勾选未分组样品。同一工作台载入时切组保留整份草稿。
+- 定位已有组、进入新建或选择「仅勾选未分组」后，列表滚动到首个勾选样品并高亮。工作台的「查看数值…」默认查看全部勾选样品和通道，清除勾选后回退至当前高亮样品。可以在打开的数值窗口中继续选择其他样品。
+- `has_changes() -> bool` 检查有序分组配置是否变动。`confirm_discard() -> bool` 在有改动时询问是否放弃，调用方负责换绑。用户关窗或按 Esc 时也沿用这一确认。绑定的数据集被删时，接线层先调用 `set_dataset(None, "")` 清空绑定，再关闭窗口。
+- `save_requested(dataset_id, config)` 采用 `Signal(int, object)`，发送按表格行序排列的完整配置。工作台等待接线层回读，保存失败时保留草稿。成功后接线层用新配置调用 `set_groups` 并更新底稿。
+- `GroupList.set_samples(samples: Sequence[SampleItem])` 在 `set_groups(dataset_id, groups)` 之后调用，给固定摘要补全当前数据集的样品名。右键「查看该组数值」发出 `values_requested(dataset_id, name)`，双击和回车沿用 `edit_requested`。底部「＋ 新建分组」发出 `new_group_requested(dataset_id)`，与数据集目录的新建信号走同一入口。
+- `DataPreview.set_selected_samples(ids: Iterable[int])` 在列元数据回填后使用，勾选指定样品及全部通道。样品编号按当前数据集中的可用项过滤。
 
 **绘图表单与嵌套样式**
 
@@ -364,7 +363,7 @@ G4.5b 定义窗口状态三态，G4.5f 接入隐藏窗口及其目录显示。�
 | `FrameValues` | 可省 `width: float \| None`、`top: bool \| None`、`right: bool \| None` | 对应 `FrameStyle`。 |
 | `LegendValues` | 可省 `position: str \| None`、`font_size: float \| None`、`frame: bool \| None`、`draggable: bool \| None` | 对应 `LegendStyle`。 |
 | `TickValues` | 可省 `direction`、`label_font`、`minor_labels`、`minor_label_font`（`str \| None`），`minor`（`bool \| None`），`length`、`width`、`minor_length`、`minor_width`、`label_size`、`label_pad`、`minor_label_size`、`minor_label_pad`（`float \| None`） | 对应 `TickStyle`。 |
-| `AppearanceValues` | 可省 `font_family`、`font_weight`、`cmap`（`str \| None`），`font_size`、`plotrange`（`int \| None`），`dpi: float \| None`、`figsize: list[float \| None] \| None`、`lines: LineValues`、`frame: FrameValues`、`legend: LegendValues`、`ticks: TickValues` | 对应 `PlotAppearanceSettings`。字体、字号、字重和 DPI 留空时取库默认；`figsize` 非空须为完整的宽高两值才可应用。 |
+| `AppearanceValues` | 可省 `font_family: str \| list[str] \| None`、`font_weight`、`cmap`（`str \| None`），`font_size`、`plotrange`（`int \| None`），`dpi: float \| None`、`figsize: list[float \| None] \| None`、`lines: LineValues`、`frame: FrameValues`、`legend: LegendValues`、`ticks: TickValues` | 对应 `PlotAppearanceSettings`。字体留空由库选择默认字体与回退，单字体可用字符串，多字体按回退顺序给列表。字号、字重和 DPI 留空时取库默认。`figsize` 非空须为完整的宽高两值才可应用。 |
 | `PlotStyleValues` | `plot_appearance: AppearanceValues`、`y_axis: AxisValues` | 柱图外观与坐标轴。 |
 | `CurvePlotStyleValues` | 继承 `PlotStyleValues`，加 `x_axis: AxisValues`、`y2_axis: AxisValues` | 曲线图外观与坐标轴。无右轴图层时仍随请求提交当前后端可用的右轴设置，绘图翻译在右轴存在时应用。 |
 | `CurveFormValues` | 继承 `CurvePlotStyleValues`，加 `dataset: int \| None`、`backend: str`、`legend_title: str \| None`、`by: str`、`merge_groups: bool`、`layers: list[LayerValues]`、`colorbar: ColorbarValues`，可省 `accumulate: bool` | `dataset` 转 `dataset_id`，`None` 表示界面尚未选择，不能转成已提交请求。分图方式为按组时才提交合并。图例用 `"auto"`、`None` 和自定义文字区分。`accumulate` 缺省按 `False`，仅在 Plotly 曲线结果应用，随配方保存。 [Plotly 滑块累积](gui_plan.md#plotly-滑块累积已交付) |
@@ -412,7 +411,7 @@ G4.5b 定义窗口状态三态，G4.5f 接入隐藏窗口及其目录显示。�
 
 ### 启动与预览
 
-- `plotlib-gui` 默认启动简体中文界面。使用 `plotlib-gui --language en` 启动英文界面，模块入口 `python -m plotlib_gui` 接受相同参数。
+- `plotlib-gui` 默认启动简体中文界面。使用 `plotlib-gui --language en` 启动英文界面，模块入口 `python -m plotlib_gui` 接受相同参数。两个入口在创建界面前把所选语言同步给 `plotlib.set_language()`，使已经接入翻译的库报错与界面使用同一语言。
 - `python -m gui_preview.gallery --state curve-scatter --language en` 可单独预览英文散点设置。
 - `python -m gui_preview._preview_all_windows --language en --compact` 在最小工作台尺寸生成英文总预览。省略 `--compact` 可检查正常尺寸，省略 `--language en` 可检查中文。预览输出目录带相应后缀。
 

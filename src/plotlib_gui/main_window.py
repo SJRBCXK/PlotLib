@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 from plotlib_gui.i18n import ui_text
 from plotlib_gui.panels.catalog import DataSetList, GroupList, ResultTree
 from plotlib_gui.panels.feedback import ErrorDialog, StatusStrip
+from plotlib_gui.panels.figure_window import cascade_subwindows
 from plotlib_gui.panels.file_dialogs import ImportDialog
 from plotlib_gui.theme.qt_theme import apply_theme, make_label, make_panel
 
@@ -51,6 +52,7 @@ class MainWindow(QMainWindow):
         self.status_strip.error_details_requested.connect(self._show_error_details)
         self.dataset_list = DataSetList()
         self.group_list = GroupList()
+        self.group_list.new_group_requested.connect(self.dataset_list.new_group_requested.emit)
         self.result_tree = ResultTree()
         self.import_dialog = ImportDialog(self)
         self.import_requested.connect(self.import_dialog.open)
@@ -121,7 +123,8 @@ class MainWindow(QMainWindow):
         )
 
         view_menu = menu_bar.addMenu(ui_text("workspace.menu.view"))
-        self._add_action(view_menu, "cascade_windows", ui_text("workspace.cascade_windows"), self.mdi_area.cascadeSubWindows)
+        self._add_action(view_menu, "cascade_windows", ui_text("workspace.cascade_windows"),
+                         lambda: cascade_subwindows(self.mdi_area))
         self._add_action(view_menu, "tile_windows", ui_text("workspace.tile_windows"), self.mdi_area.tileSubWindows)
         view_menu.addSeparator()
         self._add_action(

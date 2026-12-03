@@ -4,38 +4,46 @@
 """
 
 from cmath import isnan
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from numbers import Integral
 
 from PySide6.QtCore import (
+    QAbstractItemModel,
     QAbstractTableModel,
+    QEvent,
     QItemSelection,
     QItemSelectionModel,
     QModelIndex,
     QPersistentModelIndex,
+    QRect,
     QSignalBlocker,
+    QTimer,
     Qt,
     Signal,
 )
-from PySide6.QtGui import QColor, QPalette, QShowEvent
+from PySide6.QtGui import QColor, QFont, QMouseEvent, QPainter, QPalette, QResizeEvent, QShowEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QDialog,
-    QFormLayout,
     QHBoxLayout,
     QHeaderView,
+    QListWidget,
+    QListWidgetItem,
+    QMenu,
     QPushButton,
+    QSizePolicy,
     QStackedWidget,
     QStyledItemDelegate,
     QStyleOptionViewItem,
     QTableView,
     QVBoxLayout,
     QWidget,
+    QWidgetAction,
 )
 
 from plotlib_gui.i18n import ui_count, ui_text
-from plotlib_gui.panels.form_fields import ChoiceField
-from plotlib_gui.theme.qt_theme import ElidedLabel, make_dialog_footer, make_label, plain_tooltip
+from plotlib_gui.panels.form_fields import MenuFieldButton
+from plotlib_gui.theme.qt_theme import ElidedLabel, FormGrid, make_action_button, make_dialog_footer, make_label, plain_tooltip
 from plotlib_gui.view_types import ChannelItem, PreviewColumnItem, SampleItem
 
 
@@ -43,6 +51,9 @@ from plotlib_gui.view_types import ChannelItem, PreviewColumnItem, SampleItem
 
 type CellReader = Callable[[int, int, int], float | int | complex | None]
 _ROOT_INDEX = QModelIndex()
+_SAMPLE_ID_ROLE = Qt.ItemDataRole.UserRole.value
+_SAMPLE_NAME_ROLE = _SAMPLE_ID_ROLE + 1
+_CHANNEL_UNIT_ROLE = _SAMPLE_ID_ROLE + 2
 
 
 class _ValueModel(QAbstractTableModel):
@@ -86,14 +97,209 @@ class _ValueModel(QAbstractTableModel):
         return f"{value:.12g}"
 
     def headerData(self, section: int, orientation: Qt.Orientation, role: int = Qt.ItemDataRole.DisplayRole):
-        if role not in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.ToolTipRole):
-            return None
         if orientation == Qt.Orientation.Horizontal and 0 <= section < len(self._columns):
-            title = self._columns[section]["title"]
-            return plain_tooltip(title) if role == Qt.ItemDataRole.ToolTipRole else title
-        if orientation == Qt.Orientation.Vertical and 0 <= section < self._rows:
+            column = self._columns[section]
+            if role == Qt.ItemDataRole.DisplayRole:
+                return column["title"]
+            if role == _SAMPLE_ID_ROLE:
+                return column["sample"]
+            if role == _SAMPLE_NAME_ROLE:
+                return column.get("sample_name") or ui_text("common.sample_no", sample=column["sample"])
+            if role == _CHANNEL_UNIT_ROLE:
+                return column.get("unit") or ui_text("common.channel_no", channel=column["channel"])
+            if role == Qt.ItemDataRole.ToolTipRole:
+                sample = ui_text("common.sample_no", sample=column["sample"])
+                channel = ui_text("common.channel_no", channel=column["channel"])
+                name, unit = column.get("sample_name"), column.get("unit")
+                sample_info = f"{sample} · {name}" if name else sample
+                channel_info = f"{channel} · {unit}" if unit else channel
+                return plain_tooltip(f"{sample_info}\n{channel_info}")
+        if orientation == Qt.Orientation.Vertical and role == Qt.ItemDataRole.DisplayRole and 0 <= section < self._rows:
             return str(section + 1)
         return None
+
+
+class _PreviewHeader(QHeaderView):
+    """每列独立显示样品与单位，缩窄列宽时各自省略。"""
+
+    def __init__(self, parent: QWidget):
+        super().__init__(Qt.Orientation.Horizontal, parent)
+        self.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        self.setDefaultSectionSize(156)
+        self.setFixedHeight(52)
+
+    def paintSection(self, painter: QPainter, rect: QRect, logical_index: int):
+        model = self.model()
+        if model is None or not rect.isValid():
+            return
+        orientation = Qt.Orientation.Horizontal
+        previous = self.visualIndex(logical_index) - 1
+        previous_sample = model.headerData(self.logicalIndex(previous), orientation, _SAMPLE_ID_ROLE) if previous >= 0 else None
+        sample = model.headerData(logical_index, orientation, _SAMPLE_ID_ROLE)
+        split_y = rect.top() + 24
+
+        painter.save()
+        painter.setClipRect(rect, Qt.ClipOperation.IntersectClip)
+        painter.fillRect(rect, QColor("#f1f5f9"))
+        painter.setPen(QColor("#e5e7eb"))
+        painter.drawLine(rect.left(), split_y, rect.right(), split_y)
+        painter.drawLine(rect.right(), rect.top(), rect.right(), rect.bottom())
+        painter.setPen(QColor("#cbd5e1"))
+        painter.drawLine(rect.left(), rect.bottom(), rect.right(), rect.bottom())
+        if previous_sample is not None and sample != previous_sample:
+            painter.fillRect(QRect(rect.left(), rect.top(), 2, rect.height()), QColor("#94a3b8"))
+
+        text_width = max(0, rect.width() - 16)
+        font = QFont(self.font())
+        for role, y, height, size, weight, color in (
+            (_SAMPLE_NAME_ROLE, rect.top(), 24, 12, QFont.Weight.Medium, "#475569"),
+            (_CHANNEL_UNIT_ROLE, split_y + 1, 26, 13, QFont.Weight.DemiBold, "#0f172a"),
+        ):
+            font.setPixelSize(size)
+            font.setWeight(weight)
+            painter.setFont(font)
+            painter.setPen(QColor(color))
+            label = model.headerData(logical_index, orientation, role) or ""
+            shown = painter.fontMetrics().elidedText(label, Qt.TextElideMode.ElideRight, text_width)
+            painter.drawText(QRect(rect.left() + 8, y, text_width, height),
+                             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, shown)
+        painter.restore()
+
+
+class _CheckDelegate(QStyledItemDelegate):
+    def editorEvent(self, event: QEvent, model: QAbstractItemModel, option: QStyleOptionViewItem,
+                    index: QModelIndex | QPersistentModelIndex) -> bool:
+        if (event.type() == QEvent.Type.MouseButtonRelease and isinstance(event, QMouseEvent)
+                and event.button() == Qt.MouseButton.LeftButton and option.rect.contains(event.position().toPoint())
+                and index.flags() & Qt.ItemFlag.ItemIsUserCheckable):
+            checked = index.data(Qt.ItemDataRole.CheckStateRole) == Qt.CheckState.Checked.value
+            state = Qt.CheckState.Unchecked if checked else Qt.CheckState.Checked
+            return model.setData(index, state.value, Qt.ItemDataRole.CheckStateRole)
+        return super().editorEvent(event, model, option, index)
+
+
+class _CheckFilterButton(MenuFieldButton):
+    """在同一个菜单内连续勾选数据编号，并汇报所选范围。"""
+
+    selection_changed = Signal()
+
+    def __init__(self, all_label: str, empty_key: str, accessible_name: str):
+        super().__init__()
+        self.setProperty("role", "filterField")
+        self.setAccessibleName(accessible_name)
+        self.setAutoDefault(False)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.setMinimumWidth(112)
+        self._all_label = all_label
+        self._empty_key = empty_key
+        self._caption = ""
+        self._all_selected = True
+        self._items: dict[int, QListWidgetItem] = {}
+
+        self._menu = QMenu(self)
+        self._menu.setObjectName("filterPopup")
+        self._list = QListWidget()
+        self._list.setProperty("role", "filterChecklist")
+        self._list.setAccessibleName(accessible_name)
+        self._list.setItemDelegate(_CheckDelegate(self._list))
+        self._list.setUniformItemSizes(True)
+        self._list.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self._list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._list.setMaximumHeight(260)
+
+        actions = QHBoxLayout()
+        actions.setSpacing(6)
+        for key, handler in (
+            ("reorder.select_all", lambda: self.set_selected(self._items)),
+            ("reorder.clear", lambda: self.set_selected(())),
+            ("reorder.invert", lambda: self.set_selected(self._items.keys() - self.selected())),
+        ):
+            button = make_action_button(ui_text(key), compact=True)
+            button.clicked.connect(handler)
+            actions.addWidget(button)
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(8)
+        layout.addLayout(actions)
+        layout.addWidget(self._list)
+        action = QWidgetAction(self._menu)
+        action.setDefaultWidget(panel)
+        self._menu.addAction(action)
+        self._menu.aboutToShow.connect(self._prepare_popup)
+        self._list.itemChanged.connect(self._selection_updated)
+        self.setMenu(self._menu)
+        self.set_options({}, reset=True)
+
+    def set_options(self, choices: dict[int, str], *, reset: bool = False):
+        if not reset and list(choices.items()) == [(key, item.text()) for key, item in self._items.items()]:
+            return
+        self._all_selected = self._all_selected or reset
+        selected = set(choices) if self._all_selected else self.selected()
+        with QSignalBlocker(self._list):
+            self._items.clear()
+            self._list.clear()
+            for key, label in choices.items():
+                item = QListWidgetItem(label)
+                item.setToolTip(plain_tooltip(label))
+                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                item.setCheckState(Qt.CheckState.Checked if key in selected else Qt.CheckState.Unchecked)
+                self._list.addItem(item)
+                self._items[key] = item
+        self.setEnabled(bool(choices))
+        self._sync_label()
+
+    def selected(self) -> set[int]:
+        return {key for key, item in self._items.items() if item.checkState() == Qt.CheckState.Checked}
+
+    def set_selected(self, keys: Iterable[int]):
+        """按原编号设置选中项，一次批量变更只发送一次信号。"""
+        selected = self._items.keys() & set(keys)
+        if selected == self.selected():
+            return
+        with QSignalBlocker(self._list):
+            for key, item in self._items.items():
+                item.setCheckState(Qt.CheckState.Checked if key in selected else Qt.CheckState.Unchecked)
+        self._selection_updated()
+
+    def _selection_updated(self):
+        self._sync_label()
+        self.selection_changed.emit()
+
+    def _sync_label(self):
+        labels = [item.text() for item in self._items.values() if item.checkState() == Qt.CheckState.Checked]
+        total = len(self._items)
+        if total:
+            self._all_selected = len(labels) == total
+        if not total:
+            self._caption = self._all_label
+        elif self._all_selected:
+            self._caption = ui_text("data_preview.filter_all", label=self._all_label, total=total)
+        elif len(labels) == 1:
+            self._caption = labels[0]
+        elif labels:
+            self._caption = ui_text("data_preview.filter_count", selected=len(labels), total=total)
+        else:
+            self._caption = ui_text(self._empty_key, total=total)
+        self.setAccessibleDescription(self._caption)
+        self.setToolTip(plain_tooltip("\n".join(labels)))
+        self._elide_caption()
+
+    def _elide_caption(self):
+        self.setText(self.fontMetrics().elidedText(self._caption, Qt.TextElideMode.ElideRight, max(0, self.width() - 36)))
+
+    def resizeEvent(self, event: QResizeEvent):
+        super().resizeEvent(event)
+        self._elide_caption()
+
+    def _prepare_popup(self):
+        self._menu.setMinimumWidth(max(260, self.width()))
+        row_height = self._list.sizeHintForRow(0)
+        viewport = max(1, self._list.count()) * max(28, row_height)
+        self._list.setFixedHeight(min(260, viewport + 2))
+        if self._list.currentRow() < 0:
+            self._list.setCurrentRow(0)
+        QTimer.singleShot(0, self._list, self._list.setFocus)
 
 
 class _ValueDelegate(QStyledItemDelegate):
@@ -126,14 +332,14 @@ class DataPreview(QDialog):
         heading.addWidget(make_label(ui_text("common.data_preview"), "heading"))
         heading.addWidget(self._dataset_name, 1)
 
-        self._sample = ChoiceField([(ui_text("data_preview.all_samples"), None)])
-        self._channel = ChoiceField([(ui_text("data_preview.all_channels"), None)])
-        samples = QFormLayout()
-        samples.setHorizontalSpacing(12)
-        samples.addRow(ui_text("common.sample"), self._sample)
-        channels = QFormLayout()
-        channels.setHorizontalSpacing(12)
-        channels.addRow(ui_text("common.channel"), self._channel)
+        self._sample = _CheckFilterButton(ui_text("data_preview.all_samples"), "data_preview.filter_none_samples",
+                                          ui_text("common.sample"))
+        self._channel = _CheckFilterButton(ui_text("data_preview.all_channels"), "data_preview.filter_none_channels",
+                                           ui_text("common.channel"))
+        samples = FormGrid()
+        samples.add_row(ui_text("common.sample"), self._sample)
+        channels = FormGrid()
+        channels.add_row(ui_text("common.channel"), self._channel)
         filters = QHBoxLayout()
         filters.setSpacing(24)
         filters.addLayout(samples, 1)
@@ -143,6 +349,7 @@ class DataPreview(QDialog):
         self._table = QTableView()
         self._table.setObjectName("dataPreviewTable")
         self._table.setAccessibleName(ui_text("data_preview.values"))
+        self._table.setHorizontalHeader(_PreviewHeader(self._table))
         self._table.setModel(self._model)
         self._table.setItemDelegate(_ValueDelegate(self._table))
         self._table.setAlternatingRowColors(True)
@@ -150,12 +357,6 @@ class DataPreview(QDialog):
         self._table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self._table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerItem)
         self._table.setWordWrap(False)
-        header = self._table.horizontalHeader()
-        header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-        header.setTextElideMode(Qt.TextElideMode.ElideRight)
-        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        header.setDefaultSectionSize(184)
-        header.setFixedHeight(32)
         row_header = self._table.verticalHeader()
         row_header.setDefaultAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         row_header.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
@@ -184,8 +385,8 @@ class DataPreview(QDialog):
         layout.addLayout(filters)
         layout.addWidget(self._content, 1)
         layout.addWidget(footer)
-        self._sample.currentIndexChanged.connect(self._refresh_table)
-        self._channel.currentIndexChanged.connect(self._refresh_table)
+        self._sample.selection_changed.connect(self._refresh_table)
+        self._channel.selection_changed.connect(self._refresh_table)
         self._refresh_table()
 
     def set_dataset(self, dataset_id: int | None, title: str = ""):
@@ -194,7 +395,10 @@ class DataPreview(QDialog):
             self._dataset_id = dataset_id
             self._rows = 0
             self._reader = None
-            self.set_columns([])
+            self._columns = []
+            self._sample.set_options({}, reset=True)
+            self._channel.set_options({}, reset=True)
+            self._refresh_table()
         self._dataset_name.set_full_text(title if dataset_id is not None else "")
 
     def set_columns(self, columns: Sequence[PreviewColumnItem]):
@@ -209,13 +413,8 @@ class DataPreview(QDialog):
             unit = column.get("unit")
             samples.setdefault(sample, f"{sample} · {sample_name}" if sample_name else ui_text("common.sample_no", sample=sample))
             channels.setdefault(channel, f"{channel} · {unit}" if unit else ui_text("common.channel_no", channel=channel))
-        for combo, choices, all_label in (
-            (self._sample, samples, ui_text("data_preview.all_samples")), (self._channel, channels, ui_text("data_preview.all_channels")),
-        ):
-            selected = combo.currentData()
-            value = selected if selected in choices else None
-            combo.set_choices([(all_label, None), *((label, key) for key, label in choices.items())], value)
-            combo.setEnabled(bool(choices))
+        self._sample.set_options(samples)
+        self._channel.set_options(channels)
         self._refresh_table()
 
     def set_source(self, row_count: int, read_value: CellReader | None):
@@ -224,12 +423,19 @@ class DataPreview(QDialog):
         self._reader = read_value
         self._refresh_table()
 
+    def set_selected_samples(self, ids: Iterable[int]):
+        """按样品号预选数值列，并选中全部可用通道。"""
+        with QSignalBlocker(self._sample), QSignalBlocker(self._channel):
+            self._sample.set_selected(ids)
+            self._channel.set_selected(column["channel"] for column in self._columns)
+        self._refresh_table()
+
     def _refresh_table(self):
-        sample = self._sample.currentData()
-        channel = self._channel.currentData()
+        samples = self._sample.selected()
+        channels = self._channel.selected()
         columns = [
             column for column in self._columns
-            if (sample is None or column["sample"] == sample) and (channel is None or column["channel"] == channel)
+            if column["sample"] in samples and column["channel"] in channels
         ]
         previous_row = self._table.rowAt(0)
         self._model.replace(self._rows, columns, self._reader)

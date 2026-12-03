@@ -24,7 +24,7 @@ Notes
 """
 import math
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from numbers import Integral, Real
 from typing import Any, Literal, overload
 
@@ -33,6 +33,8 @@ import numpy as np
 from matplotlib.colors import CSS4_COLORS, LogNorm, Normalize
 from matplotlib.markers import MarkerStyle
 
+from .errors import PlotlibTypeError, PlotlibValueError
+from .i18n import join
 from .plot_spec import (AxisStyle, BarStyle, ColorbarStyle, FrameStyle, LegendStyle, LineStyle, ScatterStyle,
                         TickStyle)
 
@@ -97,12 +99,12 @@ def check_backend(backend) -> None:
         *backend* 不是 ``'matplotlib'`` 或 ``'plotly'``。
     """
     if backend not in ("matplotlib", "plotly"):
-        raise ValueError(f"不支持的 backend: {backend!r}，可用 'matplotlib'、'plotly'")
+        raise PlotlibValueError('style.backend_unsupported', value=backend)
 
 
 def _words(table) -> str:
-    """把可用的词列成报错信息里的一串：``'solid'、'dash'``。"""
-    return '、'.join(f"'{word}'" for word in table)
+    """把可用的词列成报错信息里的一串，按当前语言分隔：``'solid'、'dash'`` 或 ``'solid', 'dash'``。"""
+    return join(f"'{word}'" for word in table)
 
 
 def _is_number(x) -> bool:
@@ -128,21 +130,19 @@ def check_linestyle(value) -> None:
     """
     if isinstance(value, str):
         if value not in LINESTYLES:
-            raise ValueError(f"不支持的线型 {value!r}，可用 {_words(LINESTYLES)}，"
-                             f"或自定义虚线 (实线长, 空白长, ...)")
+            raise PlotlibValueError('style.linestyle_unknown', value=value, choices=_words(LINESTYLES))
         return
     if isinstance(value, _SEQUENCES):
         if not all(_is_number(x) for x in value):
-            raise TypeError(f"自定义虚线 {value!r} 的元素必须是数字，如 (3, 5)")
+            raise PlotlibTypeError('style.dash_not_numbers', value=value)
         if len(value) == 0 or len(value) % 2 != 0:
-            raise ValueError(f"自定义虚线 {value!r} 必须是成对的 (实线长, 空白长, ...)，个数为正偶数")
+            raise PlotlibValueError('style.dash_not_pairs', value=value)
         if not all(math.isfinite(x) for x in value):   # inf 大于 0、nan 比较都是 False，下面的检查拦不住
-            raise ValueError(f"自定义虚线 {value!r} 的每段长度必须是有限的数字")
+            raise PlotlibValueError('style.dash_not_finite', value=value)
         if not all(x > 0 for x in value):
-            raise ValueError(f"自定义虚线 {value!r} 的每段长度必须大于 0")
+            raise PlotlibValueError('style.dash_not_positive', value=value)
         return
-    raise TypeError(f"线型 {value!r} 的类型不支持：应为 {_words(LINESTYLES)} 之一，"
-                    f"或自定义虚线 (实线长, 空白长, ...)")
+    raise PlotlibTypeError('style.linestyle_type', value=value, choices=_words(LINESTYLES))
 
 
 def check_marker(value) -> None:
@@ -157,9 +157,9 @@ def check_marker(value) -> None:
         不认识的标记词。
     """
     if not isinstance(value, str):
-        raise TypeError(f"标记 {value!r} 的类型不支持：应为 {_words(MARKERS)} 之一")
+        raise PlotlibTypeError('style.marker_type', value=value, choices=_words(MARKERS))
     if value not in MARKERS:
-        raise ValueError(f"不支持的标记 {value!r}，可用 {_words(MARKERS)}")
+        raise PlotlibValueError('style.marker_unknown', value=value, choices=_words(MARKERS))
 
 
 def check_color(value) -> None:
@@ -176,17 +176,16 @@ def check_color(value) -> None:
     if isinstance(value, str):
         if _HEX_COLOR.fullmatch(value) or value.lower() in CSS4_COLORS:
             return
-        raise ValueError(f"不支持的颜色 {value!r}：应为 CSS 颜色名（如 'red'）、"
-                         f"六位色号 '#rrggbb'，或 RGB 三个 0~255 的整数")
+        raise PlotlibValueError('style.color_unknown', value=value)
     if isinstance(value, _SEQUENCES):
         if len(value) != 3:
-            raise ValueError(f"RGB 颜色 {value!r} 必须正好三个整数")
+            raise PlotlibValueError('style.rgb_length', value=value)
         if not all(_is_number(x) and isinstance(x, Integral) for x in value):
-            raise TypeError(f"RGB 颜色 {value!r} 的元素必须是 0~255 的整数")
+            raise PlotlibTypeError('style.rgb_not_integers', value=value)
         if not all(0 <= x <= 255 for x in value):
-            raise ValueError(f"RGB 颜色 {value!r} 的元素必须在 0~255 之间")
+            raise PlotlibValueError('style.rgb_range', value=value)
         return
-    raise TypeError(f"颜色 {value!r} 的类型不支持：应为 CSS 颜色名、'#rrggbb' 或 RGB 元组")
+    raise PlotlibTypeError('style.color_type', value=value)
 
 
 def check_hatch(value) -> None:
@@ -201,10 +200,9 @@ def check_hatch(value) -> None:
         不认识的纹理词。
     """
     if not isinstance(value, str):
-        raise TypeError(f"纹理 {value!r} 的类型不支持：应为 {_words(HATCHES)} 之一")
+        raise PlotlibTypeError('style.hatch_type', value=value, choices=_words(HATCHES))
     if value not in HATCHES:
-        raise ValueError(f"不支持的纹理 {value!r}，可用 {_words(HATCHES)}"
-                         f"（后端写法如 '/'、'///' 请改用标准词，疏密用后端默认）")
+        raise PlotlibValueError('style.hatch_unknown', value=value, choices=_words(HATCHES))
 
 
 def check_colormap(value) -> None:
@@ -219,10 +217,9 @@ def check_colormap(value) -> None:
         不认识的色带（含后端原生名，如 Plotly 的 ``'Viridis'``）。
     """
     if not isinstance(value, str):
-        raise TypeError(f"色带 {value!r} 的类型不支持：应为 {_words(COLORMAPS)} 之一")
+        raise PlotlibTypeError('style.colormap_type', value=value, choices=_words(COLORMAPS))
     if value not in COLORMAPS:
-        raise ValueError(f"不支持的色带 {value!r}，可用 {_words(COLORMAPS)}"
-                         f"（只收两个后端定义相同的色带；后端原生名请改用小写标准词）")
+        raise PlotlibValueError('style.colormap_unknown', value=value, choices=_words(COLORMAPS))
 
 
 # ══════════════════════════════════════════════
@@ -296,17 +293,19 @@ def _check_positive(name: str, value, allow_zero: bool = False) -> None:
     if value is None:
         return
     if not _is_number(value):
-        raise TypeError(f"{name} 要写数字（磅），实际是 {value!r}")
+        raise PlotlibTypeError('style.points_type', name=name, value=value)
     if not math.isfinite(value):        # NaN 和任何数比较都是 False，不单独查会漏过去
-        raise ValueError(f"{name} 要写有限的数字，实际是 {value!r}")
-    if value < 0 or (value == 0 and not allow_zero):
-        raise ValueError(f"{name} 要大于 0{'（可以为 0）' if allow_zero else ''}，实际是 {value!r}")
+        raise PlotlibValueError('style.points_not_finite', name=name, value=value)
+    if value < 0 and allow_zero:
+        raise PlotlibValueError('style.points_negative', name=name, value=value)
+    if value <= 0 and not allow_zero:
+        raise PlotlibValueError('style.points_not_positive', name=name, value=value)
 
 
 def _check_switch(name: str, value) -> None:
     """校验布尔选项。True 和 False 分别启用和关闭，None 保留当前设置。"""
     if value is not None and not isinstance(value, bool):
-        raise TypeError(f"{name} 是开关，要写 True / False，实际是 {value!r}")
+        raise PlotlibTypeError('style.switch_type', name=name, value=value)
 
 
 # ══════════════════════════════════════════════
@@ -373,7 +372,7 @@ def translate_line_style(style: LineStyle, backend: Backend, dpi: float | None =
         return {key: value for key, value in native.items() if value is not None}
 
     if dpi is None:
-        raise ValueError("Plotly 的线宽、标记大小要按 dpi 把磅换成像素，请传入 dpi")
+        raise PlotlibValueError('style.dpi_required')
     width = None if style.width is None else translate_points(style.width, dpi, backend)
     color = None if style.color is None else translate_color(style.color, backend)
     native = {
@@ -407,9 +406,9 @@ def check_scatter_style(style: ScatterStyle) -> None:
         check_marker(style.marker)
     if style.alpha is not None:
         if not _is_number(style.alpha):
-            raise TypeError(f"alpha 要写 0 ~ 1 的数字，实际是 {style.alpha!r}")
+            raise PlotlibTypeError('style.alpha_type', value=style.alpha)
         if not 0 <= style.alpha <= 1:       # NaN 也不满足
-            raise ValueError(f"alpha 要在 0 ~ 1 之间，实际是 {style.alpha!r}")
+            raise PlotlibValueError('style.alpha_range', value=style.alpha)
 
 
 def check_bar_style(style: BarStyle) -> None:
@@ -443,25 +442,25 @@ def check_colorbar_style(style: ColorbarStyle) -> None:
     if style.cmap is not None:
         check_colormap(style.cmap)
     if style.scale is not None and style.scale not in COLOR_SCALES:
-        raise ValueError(f"颜色条的 scale 只能是 {_words(COLOR_SCALES)}，实际是 {style.scale!r}")
+        raise PlotlibValueError('style.colorbar_scale', choices=_words(COLOR_SCALES), value=style.scale)
     if style.title is not None and not isinstance(style.title, str):
-        raise TypeError(f"颜色条的 title 要写字符串，实际是 {style.title!r}")
+        raise PlotlibTypeError('style.colorbar_title_type', value=style.title)
     if style.limits is None:
         return
     if not isinstance(style.limits, _SEQUENCES) or len(style.limits) != 2:
-        raise ValueError(f"颜色条的 limits 要写 (下, 上) 两个值，某端可写 None，实际是 {style.limits!r}")
+        raise PlotlibValueError('style.colorbar_limits_shape', value=style.limits)
     for end in style.limits:
         if end is None:
             continue
         if not _is_number(end):
-            raise TypeError(f"颜色条的 limits 要写数字或 None，实际是 {style.limits!r}")
+            raise PlotlibTypeError('style.colorbar_limits_type', value=style.limits)
         if not math.isfinite(end):
-            raise ValueError(f"颜色条的 limits 要写有限的数字，实际是 {style.limits!r}")
+            raise PlotlibValueError('style.colorbar_limits_not_finite', value=style.limits)
         if style.scale == 'log' and end <= 0:
-            raise ValueError(f"对数色标的 limits 要为正，实际是 {style.limits!r}")
+            raise PlotlibValueError('style.colorbar_limits_log', value=style.limits)
     low, high = style.limits
     if low is not None and high is not None and not low < high:
-        raise ValueError(f"颜色条的 limits 下限要小于上限，实际是 {style.limits!r}")
+        raise PlotlibValueError('style.colorbar_limits_order', value=style.limits)
 
 
 def translate_bar_style(style: BarStyle, backend: Backend, dpi: float | None = None) -> dict:
@@ -507,7 +506,7 @@ def translate_bar_style(style: BarStyle, backend: Backend, dpi: float | None = N
         return {key: value for key, value in native.items() if value is not None}
 
     if dpi is None:
-        raise ValueError("Plotly 的描边、误差棒宽度要按 dpi 把磅换成像素，请传入 dpi")
+        raise PlotlibValueError('style.dpi_required')
 
     def px(points):
         return None if points is None else translate_points(points, dpi, backend)
@@ -569,7 +568,7 @@ def translate_scatter_style(style: ScatterStyle, backend: Backend, dpi: float | 
                   'linewidths': style.edge_width, 'alpha': style.alpha}
     else:
         if dpi is None:
-            raise ValueError("Plotly 的标记大小要按 dpi 把磅换成像素，请传入 dpi")
+            raise PlotlibValueError('style.dpi_required')
         px = lambda points: None if points is None else translate_points(points, dpi, backend)   # noqa: E731
         native = {'marker_color': fill, 'marker_line_color': edge, 'marker_symbol': marker,
                   'marker_size': px(style.size), 'marker_line_width': px(style.edge_width),
@@ -630,7 +629,7 @@ def translate_colorbar(style: ColorbarStyle, backend: Backend) -> dict:
     check_colorbar_style(style)
     low, high = style.limits if style.limits is not None else (None, None)
     if low is None or high is None or style.cmap is None or style.scale is None or style.title is None:
-        raise ValueError(f"颜色条还没算好范围和标题：{style!r}（应先经过绘图计划）")
+        raise PlotlibValueError('style.colorbar_not_resolved', value=style)
     cmap = translate_colormap(style.cmap, backend)
     if backend == 'matplotlib':
         # 归一化前截断范围外的数据，避免极值溢出并保留端点颜色。
@@ -710,9 +709,7 @@ def check_mapped_style(style: ScatterStyle, artist) -> None:
     if 'size' in mapped and style.size is not None:
         blocked.append(f"size={style.size!r}")
     if blocked:
-        what = '、'.join(word for name, word in (('color', '颜色'), ('size', '大小')) if name in mapped)
-        raise ValueError(f"这一层散点的{what}由 ScatterMap 映射决定，散点回调不能写 {', '.join(blocked)}"
-                         f"（其余字段如 edge_color、marker、alpha 可以写）")
+        raise PlotlibValueError('style.scatter_mapped', fields=', '.join(blocked))
 
 
 # ══════════════════════════════════════════════
@@ -775,7 +772,7 @@ def translate_legend(position: str, backend: Backend) -> dict:
     """
     check_backend(backend)
     if position not in LEGEND_POSITIONS:
-        raise ValueError(f"不支持的图例位置 {position!r}，可用 {_words(LEGEND_POSITIONS)}")
+        raise PlotlibValueError('style.legend_position', value=position, choices=_words(LEGEND_POSITIONS))
     return dict(LEGEND_POSITIONS[position][backend])
 
 
@@ -807,17 +804,17 @@ def translate_tick_format(fmt: str, backend: Backend) -> Callable[[Any, Any], st
     """
     check_backend(backend)
     if (match := _TICK_FORMAT.search(fmt)) is None:
-        raise ValueError(f"刻度格式 {fmt!r} 里要有 {{x:...}} 或 {{y:...}}，如 '{{x:.2f}}'")
+        raise PlotlibValueError('style.tick_format_placeholder', value=fmt)
     if backend == 'matplotlib':
         key = match.group(1)
         try:
             # 在创建格式器时试格式化，避免无效格式在绘制或保存时才报错。
             fmt.format(**{key: 1.0})
         except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
-            raise ValueError(f"刻度格式 {fmt!r} 写错了：{exc}") from exc
+            raise PlotlibValueError('style.tick_format_invalid', value=fmt, detail=exc) from exc
         return lambda value, _pos: fmt.format(**{key: value})
     if (plotly_match := _PLOTLY_TICK_FORMAT.fullmatch(fmt)) is None:
-        raise ValueError(f"Plotly 暂不支持此刻度格式: {fmt!r}")
+        raise PlotlibValueError('style.tick_format_plotly', value=fmt)
     return plotly_match.group(1)
 
 
@@ -842,30 +839,30 @@ def check_axis_style(style: AxisStyle, backend: Backend) -> None:
     """
     check_backend(backend)
     if style.scale is not None and style.scale not in _SCALES:
-        raise ValueError(f"不支持的刻度类型 {style.scale!r}，可用 {_words(_SCALES)}")
+        raise PlotlibValueError('style.scale_unknown', value=style.scale, choices=_words(_SCALES))
     if style.limits is not None:
         if not (isinstance(style.limits, _SEQUENCES) and len(style.limits) == 2):
-            raise TypeError(f"limits 要写 (下限, 上限)，某一侧不限写 None，实际是 {style.limits!r}")
+            raise PlotlibTypeError('style.limits_shape', value=style.limits)
         for value in style.limits:
             if value is not None and not _is_number(value):
-                raise TypeError(f"limits 里要写数字或 None，实际是 {value!r}")
+                raise PlotlibTypeError('style.limits_item_type', value=value)
             if value is not None and not math.isfinite(value):
-                raise ValueError(f"limits 要写有限的数字，某一侧不限写 None，实际是 {style.limits!r}")
+                raise PlotlibValueError('style.limits_not_finite', value=style.limits)
         if style.scale == 'log' and any(v is not None and v <= 0 for v in style.limits):
-            raise ValueError("对数轴边界必须大于 0")
+            raise PlotlibValueError('style.log_limits')
     if style.format is not None:
         translate_tick_format(style.format, 'matplotlib')
     if style.scaler is not None and not _is_number(style.scaler):
-        raise TypeError(f"scaler 要写数字，实际是 {style.scaler!r}")
+        raise PlotlibTypeError('style.scaler_type', value=style.scaler)
     if style.scaler is not None and not math.isfinite(style.scaler):
-        raise ValueError(f"scaler 要写有限的数字，实际是 {style.scaler!r}")
+        raise PlotlibValueError('style.scaler_not_finite', value=style.scaler)
     if style.color is not None:
         check_color(style.color)
     if backend == 'plotly':
         if style.scale is not None and style.scale not in _PLOTLY_SCALES:
-            raise ValueError(f"Plotly 的刻度类型只支持 {_words(_PLOTLY_SCALES)}，实际是 {style.scale!r}")
+            raise PlotlibValueError('style.plotly_scale', choices=_words(_PLOTLY_SCALES), value=style.scale)
         if style.scaler is not None and style.scaler != 1:
-            raise ValueError("Plotly 暂不支持显示值缩放 scaler；不会修改原始数据替代")
+            raise PlotlibValueError('style.plotly_scaler')
         if style.format is not None:
             translate_tick_format(style.format, 'plotly')
 
@@ -918,7 +915,7 @@ def translate_axis_style(style: AxisStyle, backend: Backend, letter: Literal['x'
         # 公共输入用数据值；Plotly 对数轴的边界用 log10
         log = style.scale == 'log' if log is None else log
         if log and any(v is not None and v <= 0 for v in style.limits):
-            raise ValueError("对数轴边界必须大于 0")
+            raise PlotlibValueError('style.log_limits')
         low, high = (math.log10(v) if log and v is not None else v for v in style.limits)
         if low is not None and high is not None:
             native.update(range=[low, high], autorange=False)
@@ -957,7 +954,7 @@ def translate_frame(frame: FrameStyle, backend: Backend, dpi: float | None = Non
         native['linewidth'] = frame.width
     elif frame.width is not None:
         if dpi is None:
-            raise ValueError("Plotly 的轴线宽要按 dpi 把磅换成像素，请传入 dpi")
+            raise PlotlibValueError('style.dpi_required')
         native['linewidth'] = translate_points(frame.width, dpi, backend)
     return {key: value for key, value in native.items() if value is not None}
 
@@ -971,7 +968,7 @@ def check_legend_style(legend: LegendStyle, backend: Backend) -> None:
     """
     check_backend(backend)
     if legend.position is not None and legend.position not in LEGEND_POSITIONS:
-        raise ValueError(f"不支持的图例位置 {legend.position!r}，可用 {_words(LEGEND_POSITIONS)}")
+        raise PlotlibValueError('style.legend_position', value=legend.position, choices=_words(LEGEND_POSITIONS))
     _check_positive('font_size', legend.font_size)
     _check_switch('frame', legend.frame)
     _check_switch('draggable', legend.draggable)
@@ -1007,7 +1004,7 @@ def translate_legend_style(legend: LegendStyle, backend: Backend, dpi: float | N
         return native
     if legend.font_size is not None:
         if dpi is None:
-            raise ValueError("Plotly 的图例字号要按 dpi 把磅换成像素，请传入 dpi")
+            raise PlotlibValueError('style.dpi_required')
         native['font'] = {'size': translate_points(legend.font_size, dpi, backend)}
     if legend.frame is not None:
         native.update(borderwidth=1 if legend.frame else 0, bordercolor='black',
@@ -1063,6 +1060,45 @@ _TICK_FONTS = ('label_font', 'minor_label_font')
 _MATPLOTLIB_ONLY_TICKS = ('minor_label_font', 'minor_label_size', 'minor_label_pad')
 
 
+def font_names(field: str, value: object) -> tuple[str, ...]:
+    """
+    校验字体的写法，统一成字体名元组。
+
+    字体可以写一个字体名，也可以写字体名的列表或元组（按顺序逐字回退）。
+
+    Raises
+    ------
+    TypeError
+        不是字符串，也不是字符串组成的列表或元组。
+    ValueError
+        列表为空，或含空白的字体名。
+    """
+    if isinstance(value, str):
+        names: tuple = (value,)
+    elif isinstance(value, (list, tuple)):
+        names = tuple(value)
+    else:
+        raise PlotlibTypeError('style.font_type', field=field, value=value)
+    if not names:
+        raise PlotlibValueError('style.font_empty', field=field)
+    for name in names:
+        if not isinstance(name, str):
+            raise PlotlibTypeError('style.font_name_type', field=field, value=name)
+        if not name.strip():
+            raise PlotlibValueError('style.font_name_blank', field=field, value=value)
+    return names
+
+
+def _matplotlib_fonts(value: str | Sequence[str] | None) -> str | list[str] | None:
+    """Matplotlib 的字体参数：一个名字原样给，列表给 list（按顺序逐字回退）。"""
+    return value if value is None or isinstance(value, str) else list(value)
+
+
+def css_font_family(value: str | Sequence[str]) -> str:
+    """Plotly 的字体参数：字体名用逗号连成 CSS 字体串，浏览器按顺序逐字回退。"""
+    return value if isinstance(value, str) else ', '.join(value)
+
+
 def check_ticks(ticks: TickStyle, backend: Backend) -> None:
     """
     校验 `TickStyle` 的字段类型、取值和后端支持情况。
@@ -1077,22 +1113,21 @@ def check_ticks(ticks: TickStyle, backend: Backend) -> None:
     """
     check_backend(backend)
     if ticks.direction is not None and ticks.direction not in TICK_DIRECTIONS:
-        raise ValueError(f"不支持的刻度朝向 {ticks.direction!r}，可用 {_words(TICK_DIRECTIONS)}")
+        raise PlotlibValueError('style.tick_direction', value=ticks.direction, choices=_words(TICK_DIRECTIONS))
     if ticks.minor_labels is not None and ticks.minor_labels not in MINOR_LABELS:
-        raise ValueError(f"不支持的次刻度文字写法 {ticks.minor_labels!r}，可用 {_words(MINOR_LABELS)}")
+        raise PlotlibValueError('style.minor_labels', value=ticks.minor_labels, choices=_words(MINOR_LABELS))
     _check_switch('minor', ticks.minor)
     for name in _TICK_SIZES:
         _check_positive(name, getattr(ticks, name))
     for name in _TICK_PADS:
         _check_positive(name, getattr(ticks, name), allow_zero=True)
     for name in _TICK_FONTS:
-        if (value := getattr(ticks, name)) is not None and not isinstance(value, str):
-            raise TypeError(f"{name} 要写字体名，实际是 {value!r}")
+        if (value := getattr(ticks, name)) is not None:
+            font_names(name, value)
     if backend == 'plotly':
         unsupported = [name for name in _MATPLOTLIB_ONLY_TICKS if getattr(ticks, name) is not None]
         if unsupported:
-            raise ValueError(f"Plotly 的次刻度没有文字属性，不能单独设置 {'、'.join(unsupported)}；"
-                             f"次刻度文字与主刻度文字相同（对数轴的 'short' 由 Plotly 自动画小一号）")
+            raise PlotlibValueError('style.plotly_minor_ticks', fields=join(unsupported))
 
 
 def translate_ticks(ticks: TickStyle, backend: Backend, dpi: float | None = None) -> dict:
@@ -1132,9 +1167,10 @@ def translate_ticks(ticks: TickStyle, backend: Backend, dpi: float | None = None
 
         native: dict = {
             'major': written(direction=direction, length=ticks.length, width=ticks.width,
-                             labelfontfamily=ticks.label_font, labelsize=ticks.label_size, pad=ticks.label_pad),
+                             labelfontfamily=_matplotlib_fonts(ticks.label_font), labelsize=ticks.label_size,
+                             pad=ticks.label_pad),
             'minor': written(direction=direction, length=ticks.minor_length, width=ticks.minor_width,
-                             labelfontfamily=ticks.minor_label_font or ticks.label_font,
+                             labelfontfamily=_matplotlib_fonts(ticks.minor_label_font or ticks.label_font),
                              labelsize=ticks.minor_label_size or ticks.label_size,
                              pad=ticks.minor_label_pad if ticks.minor_label_pad is not None else ticks.label_pad),
             'minor_visible': ticks.minor,
@@ -1143,7 +1179,7 @@ def translate_ticks(ticks: TickStyle, backend: Backend, dpi: float | None = None
         return {key: value for key, value in native.items() if value not in (None, {})}
 
     if dpi is None:
-        raise ValueError("Plotly 的刻度要按 dpi 把磅换成像素，请传入 dpi")
+        raise PlotlibValueError('style.dpi_required')
     px = lambda points: translate_points(points, dpi, 'plotly')     # noqa: E731  磅 → 像素
     native = {}
     if direction is not None:
@@ -1167,7 +1203,7 @@ def translate_ticks(ticks: TickStyle, backend: Backend, dpi: float | None = None
 
     font = {}
     if ticks.label_font is not None:
-        font['family'] = ticks.label_font
+        font['family'] = css_font_family(ticks.label_font)
     if ticks.label_size is not None:
         font['size'] = px(ticks.label_size)
     if font:

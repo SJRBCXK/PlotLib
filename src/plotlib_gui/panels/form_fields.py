@@ -12,12 +12,13 @@ from PySide6.QtGui import (
     QColor,
     QDoubleValidator,
     QIcon,
+    QPaintEvent,
     QPainter,
     QPen,
     QRegularExpressionValidator,
     QStandardItemModel,
 )
-from PySide6.QtWidgets import QColorDialog, QComboBox, QLineEdit, QMenu, QPushButton
+from PySide6.QtWidgets import QColorDialog, QComboBox, QLineEdit, QMenu, QPushButton, QStyle, QStyleOptionButton
 
 from plotlib_gui.i18n import ui_text
 from plotlib_gui.theme.qt_theme import plain_tooltip, render_hidpi_icon
@@ -190,7 +191,23 @@ def style_icon(field: str, value) -> QIcon:
 
 # Color field
 
-class ColorField(QPushButton):
+class MenuFieldButton(QPushButton):
+    """让带菜单的输入按钮与同排下拉框对齐。"""
+
+    def paintEvent(self, event: QPaintEvent):
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        style = self.style()
+        with QPainter(self) as painter:
+            style.drawControl(QStyle.ControlElement.CE_PushButtonBevel, option, painter, self)
+            # Qt 会忽略菜单按钮标签的左内距。保留外框和箭头，单独定位标签。
+            option.features &= ~QStyleOptionButton.ButtonFeature.HasMenu
+            option.rect = self.rect().adjusted(8, 5, -28, -5)
+            option.text = option.text.replace("&", "&&")
+            style.drawControl(QStyle.ControlElement.CE_PushButtonLabel, option, painter, self)
+
+
+class ColorField(MenuFieldButton):
     """保存可选颜色，并用按钮展示当前样式小样。"""
     changed = Signal(object)
 

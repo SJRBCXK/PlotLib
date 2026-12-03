@@ -4,7 +4,7 @@
 """
 
 import inspect
-from dataclasses import fields
+from dataclasses import fields, replace
 
 import numpy as np
 import pytest
@@ -45,6 +45,9 @@ def test_requests_round_trip_through_form_values():
         CurveRequest(dataset_id=3, layers=(Layer(None, None),),                 # 通道用全局默认
                      colorbar=ColorbarStyle(title=None),                          # 标题 None：用列标题
                      y2_axis=AxisStyle(scale='log')),                             # 没有右侧图层也保留右轴设置
+        CurveRequest(dataset_id=4, plot_appearance=replace(                       # 字体回退列表：请求里是元组
+            FULL_APPEARANCE, font_family=('Times New Roman', 'SimSun'),
+            ticks=TickStyle(label_font=('Arial', 'Microsoft YaHei')))),
     ]
     bars = [
         BarRequest(dataset_id=1, reduce='mean'),

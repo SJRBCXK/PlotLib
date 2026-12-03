@@ -20,7 +20,9 @@ from plotlib.group import Group
 from plotlib.plot_spec import AxesFormatter, AxisStyle, BarStyle, Layer, LegendStyle, LineStyle, ScatterStyle
 from plotlib.plotter import DataPlotter
 
-from conftest import EIS_UNITS
+from conftest import EIS_UNITS, raises_key
+
+from plotlib.errors import PlotlibValueError
 
 BACKENDS = pytest.mark.parametrize("backend", ['matplotlib', 'plotly'])
 FREQ, ZS_RE, ZS_IM = 0, 1, 2
@@ -166,10 +168,10 @@ def test_formatters_checked_before_drawing(eis_dataset, backend):
     single, dual = [Layer(0, 1)], [Layer(0, 1), Layer(FREQ, ZS_IM, side='right')]
     other = 'plotly' if backend == 'matplotlib' else 'matplotlib'
     cases = [
-        (single, {'left': left, 'rigth': AxesFormatter()}, "'left'、'right'"),
-        (single, {'left': left, 'right': AxesFormatter(axes=lambda *_args: None)}, '右侧图层'),
+        (single, {'left': left, 'rigth': AxesFormatter()}, 'plotter.formatter_sides', {'unknown': ['rigth']}),
+        (single, {'left': left, 'right': AxesFormatter(axes=lambda *_args: None)}, 'plotter.right_without_layer', {}),
         (dual, {'left': left, 'right': AxesFormatter(legend=make_legend_formatter(LegendStyle(font_size=8),
-                                                                                  backend=backend))}, '左侧'),
+                                                                                  backend=backend))}, 'layouts.no_legend', {}),
     ]
     mismatched = [   # 另一个后端的工厂造的回调
         AxesFormatter(axes=make_axes_formatter(x=AxisStyle(scale='log'), backend=other)),
@@ -179,13 +181,14 @@ def test_formatters_checked_before_drawing(eis_dataset, backend):
         AxesFormatter(axes=combine_formatters(make_axes_formatter(x=AxisStyle(scale='log'), backend=other),
                                               lambda *_args: calls.append('custom'))),
     ]
-    cases += [(single, {'left': fm}, f"'{other}'.*'{backend}'.*后端不一致") for fm in mismatched]
+    cases += [(single, {'left': fm}, 'plotter.formatter_backend', {'made_for': other, 'backend': backend})
+              for fm in mismatched]
     before = plt.get_fignums()
-    for layers, formatters, message in cases:
-        with pytest.raises(ValueError, match=message):
+    for layers, formatters, key, values in cases:
+        with raises_key(PlotlibValueError, key, **values):
             DataPlotter(eis_dataset, backend=backend).plot(layers, by='sample', formatters=formatters)
     bars = AxesFormatter(bars=make_bar_formatter(BarStyle(color='red'), backend=other))
-    with pytest.raises(ValueError, match='后端不一致'):
+    with raises_key(PlotlibValueError, 'plotter.formatter_backend', name='bars', made_for=other, backend=backend):
         DataPlotter(eis_dataset, backend=backend).plot_bars([1], reduce='mean', formatters=bars)
     assert calls == [] and plt.get_fignums() == before
 
@@ -627,9 +630,9 @@ def test_backend_rejects_unknown_layout_and_kind(backend):
     line = LineSpec(sample_idx=0, x=np.array([0, 1]), y=np.array([0, 1]), label='S0',
                     group_name=None, color_position=None)
 
-    with pytest.raises(ValueError, match='版式'):
+    with raises_key(PlotlibValueError, 'backends.layout_unknown', value='pie'):
         drawer.draw(FigureSpec(key='k', x_unit='', y_unit='', curves=[line],
                                layout='pie'), figsize=(4, 3))  # pyright: ignore[reportArgumentType]  故意写错
-    with pytest.raises(ValueError, match='画法'):                # 不认识的 spec 类型
+    with raises_key(PlotlibValueError, 'backends.curve_unknown', type='CurveBase'):    # 不认识的 spec 类型
         unknown = CurveBase(label='S0', group_name=None, color_position=None)
         drawer.draw(FigureSpec(key='k', x_unit='', y_unit='', curves=[unknown]), figsize=(4, 3))  # pyright: ignore[reportArgumentType]  故意传基类

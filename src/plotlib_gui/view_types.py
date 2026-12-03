@@ -3,6 +3,7 @@
 类型描述数据集、分组、结果目录与表单设置。信号仍传递普通 Python 数据，字段省略的语义由相应字典约定。
 """
 
+from collections.abc import Sequence
 from typing import Literal, NotRequired, Protocol, TypedDict
 
 type ColorValue = str | list[int] | tuple[int, int, int]
@@ -59,7 +60,7 @@ class GroupPlanner(Protocol):
 
     def __call__(
         self, samples: list[int], /, *, groups: int | None = None, size: int | None = None,
-        linestyles: bool = True,
+        linestyles: bool = True, names: Sequence[str] | None = None,
     ) -> GroupConfigValues: ...
 
 
@@ -70,16 +71,6 @@ class CollectValues(TypedDict):
     skip_lines: int
     channels: list[tuple[str, int]]  # 通道标签和从 1 开始的源列号。
     output: str
-
-
-class GroupChanges(TypedDict, total=False):
-    """省略字段表示保持原值。样式值为 None 表示清除覆盖。"""
-
-    num: list[int]
-    color: ColorValue | None
-    linestyle: LineStyleValue | None
-    marker: str | None
-    hatch: str | None
 
 
 class ResultFigureItem(TypedDict):
@@ -194,7 +185,7 @@ class AppearanceValues(TypedDict, total=False):
     """字段省略或为 None 时采用对应的绘图默认值。"""
 
     cmap: str | None
-    font_family: str | None
+    font_family: str | list[str] | None
     font_size: int | None
     font_weight: str | None
     lines: LineValues

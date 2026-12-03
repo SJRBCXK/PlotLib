@@ -15,13 +15,14 @@ from matplotlib.backends.backend_agg import RendererAgg
 from matplotlib.ticker import Formatter, NullFormatter, NullLocator
 from matplotlib.transforms import Bbox
 
-from ..layouts import LAYOUTS, NO_LEGEND_MESSAGE, LayoutPreset, resolve_frame, resolve_legend
+from ..errors import PlotlibValueError
+from ..layouts import LAYOUTS, LayoutPreset, resolve_frame, resolve_legend
 from ..plot_spec import (DEFAULT_BARS, DEFAULT_FRAME, DEFAULT_LEGEND, DEFAULT_LINES, DEFAULT_SCATTER, DEFAULT_TICKS,
                          Appearance, AxesFormatter, BarSpec,
                          CurveBase, DrawnFigure, FigureSpec, LineSpec, ScatterSpec)
-from ..style import (is_line_marker, mark_mapped, remember_fill, translate_axis_style, translate_bar_style,
-                     translate_color, translate_colorbar, translate_frame, translate_legend_style, translate_line_style,
-                     translate_scatter_style, translate_ticks)
+from ..style import (font_names, is_line_marker, mark_mapped, remember_fill, translate_axis_style,
+                     translate_bar_style, translate_color, translate_colorbar, translate_frame, translate_legend_style,
+                     translate_line_style, translate_scatter_style, translate_ticks)
 from .bar_layout import stack_bottoms
 from .matplotlib_styles import apply_axis, apply_frame, apply_minor, apply_tick_params, legend_kwargs
 
@@ -63,7 +64,7 @@ class MatplotlibBackend:
         lines = DEFAULT_LINES.updated(appearance.lines)
         legend = DEFAULT_LEGEND.updated(appearance.legend)
         self.rc_params = {
-            'font.family': appearance.font_family,
+            'font.family': list(font_names('font_family', appearance.font_family)),    # 列表：按顺序逐字回退
             'font.size': appearance.font_size,
             'font.weight': appearance.font_weight,
             'axes.labelweight': appearance.font_weight,
@@ -118,7 +119,7 @@ class MatplotlibBackend:
         """
         formatters = formatters or {}       # 为本次调用初始化回调映射。
         if spec.layout not in LAYOUTS:
-            raise ValueError(f"不支持的绘图版式: '{spec.layout}'，可选：{', '.join(LAYOUTS)}")
+            raise PlotlibValueError('backends.layout_unknown', value=spec.layout, choices=', '.join(LAYOUTS))
 
         with plt.rc_context(self.rc_params):
             return self._draw(spec, figsize, formatters, figure_formatter)
@@ -315,7 +316,7 @@ class MatplotlibBackend:
             case BarSpec():
                 return self._draw_bars(ax, curve, preset, bottom)
             case _:
-                raise ValueError(f"不支持的画法：{type(curve).__name__}（可用 LineSpec、ScatterSpec、BarSpec）")
+                raise PlotlibValueError('backends.curve_unknown', type=type(curve).__name__)
 
     def _draw_bars(self, ax, bar: BarSpec, preset: LayoutPreset, bottom: np.ndarray | None):
         """
@@ -419,7 +420,7 @@ class MatplotlibBackend:
             case 'y2':
                 return axes['right'], 'y'
             case _:
-                raise ValueError(f"排版预设里不支持的轴名: '{axis_name}'，可选：'x'、'y'、'y2'")
+                raise PlotlibValueError('backends.preset_axis', value=axis_name)
 
     # ========================================================================
     # 渲染：用户 formatter & 负对数刻度
@@ -460,7 +461,7 @@ class MatplotlibBackend:
             if fm.legend is not None:
                 made = axes[axis].get_legend()
                 if made is None:
-                    raise ValueError(NO_LEGEND_MESSAGE)
+                    raise PlotlibValueError('layouts.no_legend')
                 fm.legend([made])
 
     @staticmethod

@@ -10,8 +10,8 @@ from html import escape
 from pathlib import Path
 
 from PySide6.QtCore import QDir, QEvent, Qt
-from PySide6.QtGui import QFont, QFontDatabase, QIcon, QPainter, QPixmap, QResizeEvent
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QPainter, QPalette, QPixmap, QResizeEvent
+from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QPushButton, QSizePolicy, QWidget
 
 THEME_DIR = Path(__file__).resolve().parent
 FONT_DIR = THEME_DIR / "fonts"
@@ -85,6 +85,12 @@ def configure_fonts(app):
 
     font = app.font()
     available = set(QFontDatabase.families())
+    windows_dir = os.environ.get("WINDIR")
+    if sys.platform == "win32" and windows_dir and "Consolas" not in available:
+        # Windows 的离屏 Qt 平台有时不枚举系统字体，直接注册本机等宽字体。
+        consolas = Path(windows_dir) / "Fonts" / "consola.ttf"
+        if consolas.is_file():
+            QFontDatabase.addApplicationFont(str(consolas))
     latin_candidates = ["SF Pro", "SF Pro Text", "SF Pro Display", "San Francisco"]
     if sys.platform != "darwin":
         latin_candidates.extend(["Inter", "Segoe UI", "Arial"])
@@ -104,6 +110,9 @@ def configure_fonts(app):
 def apply_theme(window):
     """注册主题资源路径并读取应用共享的 Qt 样式表。"""
     QDir.setSearchPaths("plotlibtheme", [str(THEME_DIR)])
+    palette = window.palette()
+    palette.setColor(QPalette.ColorRole.PlaceholderText, QColor("#94a3b8"))
+    window.setPalette(palette)
     window.setStyleSheet((THEME_DIR / "plotlib.qss").read_text(encoding="utf-8"))
 
 
@@ -162,3 +171,48 @@ def make_label(text, role):
         font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, -1.28)
         label.setFont(font)
     return label
+
+
+class FormGrid(QGridLayout):
+    """让两列表单的标签与输入控件对齐底边，控件列可横向伸缩。"""
+
+    def __init__(
+        self, parent: QWidget | None = None, *, horizontal_spacing: int = 12, vertical_spacing: int = 8,
+    ):
+        super().__init__(parent)
+        self.setContentsMargins(0, 0, 0, 0)
+        self.setHorizontalSpacing(horizontal_spacing)
+        self.setVerticalSpacing(vertical_spacing)
+        self.setColumnStretch(1, 1)
+        self._next_row = 0
+
+    def add_row(self, label: str | QLabel | None, field: QWidget | QLayout, *, stretch_field: bool = True):
+        """添加一行，可将条件显示的控件独立放在输入列。"""
+        row = self._next_row
+        self._next_row += 1
+        bottom = Qt.AlignmentFlag.AlignBottom
+        if isinstance(label, str):
+            label = make_label(label, "label") if label else None
+        if label is not None:
+            label.setProperty("role", "label")
+            if isinstance(field, QWidget):
+                label.setBuddy(field)
+            self.addWidget(label, row, 0, Qt.AlignmentFlag.AlignLeft | bottom)
+        if isinstance(field, QLayout):
+            self.addLayout(field, row, 1)
+        else:
+            self.addWidget(field, row, 1, bottom if stretch_field else Qt.AlignmentFlag.AlignLeft | bottom)
+
+    def add_span(self, widget: QWidget):
+        """添加跨越两列的小节标题、提示或复选框。"""
+        self.addWidget(widget, self._next_row, 0, 1, 2)
+        self._next_row += 1
+
+
+def make_input_row(*fields: tuple[QWidget, int], spacing: int = 8) -> QHBoxLayout:
+    """按给定伸缩比例排布同一行中的输入、标签与按钮。"""
+    layout = QHBoxLayout()
+    layout.setSpacing(spacing)
+    for field, stretch in fields:
+        layout.addWidget(field, stretch, Qt.AlignmentFlag.AlignBottom)
+    return layout

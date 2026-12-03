@@ -1,6 +1,7 @@
 """验证重排与收集对话框提交的载荷、草稿和菜单目标。"""
 
 import os
+from typing import cast
 
 import pytest
 
@@ -9,14 +10,13 @@ pytest.importorskip("PySide6")
 
 from PySide6.QtCore import QEvent, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QMenu, QMessageBox
+from PySide6.QtWidgets import QApplication, QLineEdit, QMenu, QMessageBox
 
-from plotlib import Group
 from plotlib_gui.i18n import ui_text
 from plotlib_gui.main_window import MainWindow
 from plotlib_gui.panels.collect import CollectWizard
 from plotlib_gui.panels.data_views import DataPreview
-from plotlib_gui.panels.reorder import GroupCreateDialog, ReorderDialog
+from plotlib_gui.panels.reorder import GroupWorkbenchDialog, ReorderDialog
 from plotlib_gui.view_types import CollectValues, GroupConfigValues
 from plotlib_gui.views import group_planner
 
@@ -26,6 +26,8 @@ def app():
     application = QApplication.instance() or QApplication([])
     yield application
     for widget in QApplication.topLevelWidgets():
+        if isinstance(widget, GroupWorkbenchDialog):
+            widget.set_dataset(None, "")
         widget.close()
         widget.deleteLater()
     application.sendPostedEvents(None, QEvent.Type.DeferredDelete)
@@ -60,7 +62,7 @@ def test_reorder_preserves_parent_ids_and_draft_until_success(app):
     dialog.set_natural_order([5, 7, 2])
     planned: list[tuple[list[int], int | None, int | None, bool]] = []
 
-    def planner(samples, *, groups=None, size=None, linestyles=True) -> GroupConfigValues:
+    def planner(samples, *, groups=None, size=None, linestyles=True, names=None) -> GroupConfigValues:
         planned.append((samples, groups, size, linestyles))
         config: GroupConfigValues = {}
         for index, sample in enumerate(samples):
@@ -109,37 +111,138 @@ def test_reorder_preserves_parent_ids_and_draft_until_success(app):
     assert not dialog.isVisible()
 
 
-def test_group_creator_keeps_name_and_linestyle_aligned_after_external_deletion(app, make_dataset):
-    """外部删组后，手动追加取新组名自己的线型并按草稿顺序提交。"""
+def test_workbench_manual_append_keeps_name_and_linestyle_aligned_after_draft_deletion(app, make_dataset):
+    """在草稿删组后，手动追加按当前最大组号续编并使用对应线型。"""
     dataset = make_dataset(["V"], {"S0": [[1.0]], "S1": [[2.0]]})
-    existing = Group(dataset, {"1st": {"num": [0], "linestyle": "solid"}})
-    dialog = GroupCreateDialog()
+    dialog = GroupWorkbenchDialog()
     dialog.set_dataset(14, "Runs")
     dialog.set_samples([{"id": 0, "name": "S0"}, {"id": 1, "name": "S1"}])
-    dialog.set_group_planner(group_planner(dataset, existing_groups=existing))
-    dialog.set_existing_group_names(existing.names)
+    dialog.set_group_planner(group_planner(dataset))
+    dialog.set_groups({"1st": {"num": [0], "linestyle": "solid"}})
     dialog.show()
 
-    dialog._sample_list.setCurrentRow(0)
+    dialog.select_group("1st")
     dialog._add_group.click()
-    existing.delete("1st")
-    dialog.set_existing_group_names(existing.names)
-    dialog._sample_list.setCurrentRow(1)
+    dialog.select_group("1st")
+    dialog._remove_group.click()
+    dialog.select_group(None)
     dialog._add_group.click()
 
     original_name = dialog._groups.item(0, 0)
     appended_name = dialog._groups.item(1, 0)
     assert original_name is not None and original_name.text() == "2nd"
-    assert appended_name is not None and appended_name.text() == "1st"
+    assert appended_name is not None and appended_name.text() == "3rd"
 
     received: list[tuple[int, GroupConfigValues]] = []
-    dialog.create_requested.connect(lambda dataset_id, groups: received.append((dataset_id, groups)))
+    dialog.save_requested.connect(lambda dataset_id, groups: received.append((dataset_id, groups)))
     dialog._submit.click()
     assert received == [(14, {
         "2nd": {"num": [0], "linestyle": "dash"},
-        "1st": {"num": [1], "linestyle": "solid"},
+        "3rd": {"num": [1], "linestyle": "dashdot"},
     })]
-    assert list(received[0][1]) == ["2nd", "1st"]
+    assert list(received[0][1]) == ["2nd", "3rd"]
+
+
+def test_group_workbench_edits_the_complete_ordered_draft(app, make_dataset, monkeypatch):
+    """工作台保留已有组和未知字段，按草稿续编，保存失败时可继续编辑。"""
+    dataset = make_dataset(["V"], {"S0": [[1.0]], "S1": [[2.0]], "S2": [[3.0]], "S3": [[4.0]]})
+    original = cast(GroupConfigValues, {
+        "1st": {"num": [2, 0], "linestyle": (3, 6), "custom": {"scale": [1, 2]}},
+        "3rd": {"num": [0, 1], "marker": "circle"},
+    })
+    dialog = GroupWorkbenchDialog()
+    dialog.set_dataset(14, "Runs")
+    dialog.set_samples([{"id": sample, "name": f"S{sample}"} for sample in range(4)])
+    dialog.set_group_planner(group_planner(dataset))
+    dialog.set_natural_order([1, 2, 3, 0])
+    dialog.set_groups(original)
+    dialog.show()
+    dialog.select_group("1st")
+    assert not dialog.has_changes()
+    assert dialog._checked_samples() == [0, 2]
+    assert "1st" in dialog._sample_list.item(0).text() and "3rd" in dialog._sample_list.item(0).text()
+    assert dialog._style_fields["linestyle"].currentText() == ui_text("group_workbench.custom")
+    dialog._sort.click()
+    assert not dialog.has_changes()
+    name = dialog._groups.item(0, 0)
+    assert name is not None
+    name.setText("Reference")
+    dialog.select_group("3rd")
+    assert dialog._checked_samples() == [1, 0]
+    dialog._select_ungrouped.click()
+    assert dialog._checked_samples() == [3]
+    dialog._apply_grouping.click()
+    dialog.select_group("4th")
+    dialog._update_members.click()
+    dialog._linestyles.setChecked(False)
+    marker = dialog._style_fields["marker"]
+    marker.setCurrentIndex(marker.findData("square"))
+    marker.activated.emit(marker.currentIndex())
+    dialog._move_up.click()
+
+    saves = []
+    dialog.save_requested.connect(lambda dataset_id, config: saves.append((dataset_id, config)))
+    dialog._submit.click()
+    assert len(saves) == 1 and saves[0][0] == 14
+    config = saves[0][1]
+    assert list(config) == ["Reference", "4th", "3rd"]
+    assert config["Reference"] == original["1st"]
+    assert config["3rd"] == original["3rd"]
+    assert config["4th"] == {"num": [3], "linestyle": "dot", "marker": "square"}
+    assert dialog.isVisible() and dialog.has_changes()
+    monkeypatch.setattr(dialog, "confirm_discard", lambda: False)
+    QTest.keyClick(dialog, Qt.Key.Key_Escape)
+    assert dialog.isVisible() and dialog.has_changes()
+    dialog.set_groups(config)
+    assert not dialog.has_changes() and dialog._groups.currentRow() == 1
+    current_name = dialog._groups.item(1, 0)
+    assert current_name is not None
+    dialog._groups.editItem(current_name)
+    editor = dialog._groups.findChild(QLineEdit)
+    assert editor is not None
+    editor.selectAll()
+    QTest.keyClicks(editor, "Unsaved rename")
+    assert dialog._submit.isEnabled()
+    dialog.close()
+    assert dialog.isVisible() and dialog.has_changes() and current_name.text() == "Unsaved rename"
+    dialog.set_dataset(None, "")
+
+
+def test_group_workbench_previews_checked_samples_and_keeps_other_columns_available(app):
+    """组工作台预选勾中样品，预览可勾选其他样品；清空后回退到焦点。"""
+    dialog = GroupWorkbenchDialog()
+    dialog.set_dataset(14, "Runs")
+    dialog.set_samples([{"id": sample, "name": f"S{sample}"} for sample in (2, 5, 7)])
+    dialog.set_preview_source(
+        [{"sample": sample, "channel": channel, "title": f"{sample} / {channel}"}
+         for sample in (2, 5, 7) for channel in (0, 3)],
+        1, lambda row, sample, channel: sample * 10 + channel,
+    )
+    dialog.set_groups({"A": {"num": [7, 5]}})
+    dialog.show()
+    dialog.select_group("A")
+    current = dialog._sample_list.currentItem()
+    assert current is not None and dialog._sample_id(current) == 5
+    assert dialog._sample_list.selectedItems() == [current]
+    dialog._preview.click()
+    preview = dialog.findChild(DataPreview)
+    assert preview is not None
+    assert preview._sample.selected() == {5, 7} and preview._channel.selected() == {0, 3}
+    model = preview._model
+    assert [model.data(model.index(0, col)) for col in range(model.columnCount())] == ["50", "53", "70", "73"]
+    preview.set_selected_samples([2])
+    assert [model.data(model.index(0, col)) for col in range(model.columnCount())] == ["20", "23"]
+    preview.reject()
+    app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+    dialog._set_checked(False)
+    dialog._preview.click()
+    preview = dialog.findChild(DataPreview)
+    assert preview is not None and preview._sample.selected() == {5}
+    preview.reject()
+    dialog.select_group(None)
+    current = dialog._sample_list.currentItem()
+    assert dialog._checked_samples() == [2] and current is not None and dialog._sample_id(current) == 2
 
 
 def test_collect_refills_config_and_confirms_overwrite(app, tmp_path, monkeypatch):

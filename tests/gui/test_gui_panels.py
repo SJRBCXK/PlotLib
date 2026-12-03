@@ -12,24 +12,29 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSize, Qt
-from PySide6.QtGui import QAction, QIcon, QImage, QMouseEvent, QPainter, QTextDocument
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt
+from PySide6.QtGui import QAction, QIcon, QImage, QMouseEvent, QPainter, QPalette, QTextDocument
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QPushButton, QScrollArea, QToolButton, QTreeWidget, QTreeWidgetItem
+from PySide6.QtWidgets import (
+    QApplication, QComboBox, QFrame, QLabel, QListWidget, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
+    QScrollArea, QTableView, QToolButton, QTreeWidget, QTreeWidgetItem, QWidget,
+)
 
 from plotlib_gui import i18n
 from plotlib_gui.i18n import ui_text
 from plotlib_gui.main_window import MainWindow
 from plotlib_gui.panels import catalog
+from plotlib_gui.panels import plot_style_dialog
 from plotlib_gui.panels.bar_plot_form import BarPlotForm
-from plotlib_gui.panels.catalog import DataSetList, ResultTree
+from plotlib_gui.panels.catalog import DataSetList, GroupList, ResultTree
 from plotlib_gui.panels.curve_plot_form import CurvePlotForm
-from plotlib_gui.panels.feedback import StatusStrip
+from plotlib_gui.panels.data_views import DataPreview, _CheckFilterButton
+from plotlib_gui.panels.feedback import ErrorDialog, StatusStrip
 from plotlib_gui.panels.figure_window import FigureWindow, _window_icon
-from plotlib_gui.panels.form_fields import style_icon
+from plotlib_gui.panels.form_fields import ColorField, style_icon
 from plotlib_gui.panels.plot_style_dialog import AppearanceForm, AxisForm
 from plotlib_gui.theme.qt_theme import apply_theme, configure_fonts, plain_tooltip, qt_application_args
-from plotlib_gui.view_types import ChannelItem, DatasetItem, ExportScope, FigureKey, LayerValues, ResultItem
+from plotlib_gui.view_types import ChannelItem, DatasetItem, ExportScope, FigureKey, LayerValues, PreviewColumnItem, ResultItem
 
 
 @pytest.mark.parametrize(("system", "platform", "extra_args", "use_freetype"), [
@@ -123,6 +128,35 @@ def test_display_icons_supply_fractional_dpi_and_distinct_window_states(app):
     assert opened.pixmap(size).toImage().pixelColor(2, 3).alpha() == 255
     assert hidden.pixmap(size).toImage().pixelColor(4, 3).alpha() == 0
     assert closed.pixmap(size).toImage().pixelColor(2, 3).alpha() == 0
+
+
+def test_appearance_font_choices_keep_fallback_order_and_preserve_saved_values(app, monkeypatch):
+    """分别选择西文和中文后保证回退顺序，静默回填缺失字体和旧设置。"""
+    monkeypatch.setattr(plot_style_dialog, "available_fonts", lambda chinese=False: ["CJK"] if chinese else ["Latin", "CJK"])
+    form = AppearanceForm()
+    latin = form.findChild(QComboBox, "appearanceLatinFont")
+    chinese = form.findChild(QComboBox, "appearanceChineseFont")
+    assert latin is not None and chinese is not None
+    assert latin.findData("Latin") > 0 and chinese.findData("Latin") == -1
+    assert form.values().get("font_family") is None
+
+    emitted = []
+    form.changed.connect(emitted.append)
+    for saved in ("Legacy", ["Latin"], ["Legacy", "Missing CJK", "Last Resort"]):
+        form.set_values({"font_family": saved})
+        assert form.values().get("font_family") == saved
+    assert latin.currentText() == "Legacy" and chinese.currentText() == "Missing CJK"
+    assert emitted == []
+
+    form.set_values({})
+    chinese.setCurrentIndex(chinese.findData("CJK"))
+    assert emitted[-1]["font_family"] == ["Arial", "CJK"]
+    latin.setCurrentIndex(latin.findData("Latin"))
+    assert emitted[-1]["font_family"] == ["Latin", "CJK"]
+    chinese.setCurrentIndex(0)
+    assert emitted[-1]["font_family"] == "Latin"
+    latin.setCurrentIndex(0)
+    assert emitted[-1]["font_family"] is None
 
 
 @pytest.mark.parametrize("form_type", [CurvePlotForm, BarPlotForm])
@@ -407,6 +441,11 @@ def test_dataset_catalog_actions_keep_their_target(app, monkeypatch):
             cancel = self.defaultButton()
             assert cancel is not None and self.buttonRole(cancel) == QMessageBox.ButtonRole.RejectRole
             assert self.escapeButton() == cancel
+            assert self.informativeText() == ui_text("catalog.delete_dataset_note")
+            assert cancel.property("variant") == "neutral"
+            delete = next(button for button in self.buttons() if self.buttonRole(button) == QMessageBox.ButtonRole.DestructiveRole)
+            assert delete.property("variant") == "danger"
+            assert delete.palette().color(QPalette.ColorRole.Button).name() == "#9f2d20"
             role = QMessageBox.ButtonRole.DestructiveRole if confirm else QMessageBox.ButtonRole.RejectRole
             next(button for button in self.buttons() if self.buttonRole(button) == role).click()
             return self.result()
@@ -421,7 +460,7 @@ def test_dataset_catalog_actions_keep_their_target(app, monkeypatch):
         if key == "catalog.manage_groups":
             assert window.catalog_tabs.currentWidget() is window.group_list
             assert [button.text() for button in window.group_list.findChildren(QPushButton)] == [
-                ui_text("groups.edit"), ui_text("common.delete"),
+                ui_text("group_workbench.new"),
             ]
 
     assert menu_targets == [9, 9, 9, 9]
@@ -625,6 +664,276 @@ def test_wide_workspace_gives_tiled_figures_most_of_the_extra_width(app):
     assert all(not first.intersects(second) for first, second in combinations(wide_tiles, 2))
 
 
+def test_cascade_fits_high_dpi_figures_keeps_state_and_exposes_titles(app):
+    """常规和紧凑窗口里可点击后排图窗，层叠保留隐藏与最小化状态。"""
+    class LargeCanvas(QWidget):
+        def sizeHint(self):
+            return QSize(2400, 1800)
+
+    for main_size, count in ((QSize(1240, 800), 3), (QSize(860, 620), 10)):
+        window = MainWindow()
+        window.resize(main_size)
+        window.show()
+        area = window.mdi_area
+        windows = [FigureWindow(str(index)) for index in range(count + 2)]
+        for figure in windows:
+            figure.set_content(LargeCanvas())
+            area.addSubWindow(figure)
+            figure.resize(380, 230)
+            figure.show()
+        *visible, minimized, hidden = windows
+        hidden.hide()
+        minimized.showMinimized()
+        active = visible[-1]
+        area.setActiveSubWindow(active)
+        active.showMaximized()
+        app.processEvents()
+        hidden_geometry = hidden.geometry()
+        window._refresh_window_actions()
+        window._actions["cascade_windows"].trigger()
+        app.processEvents()
+
+        viewport = area.viewport()
+        assert area.activeSubWindow() is active
+        assert hidden.isHidden() and hidden.geometry() == hidden_geometry
+        assert minimized.isMinimized() and minimized.isVisible()
+        assert viewport.rect().contains(minimized.geometry())
+        assert len({(figure.x(), figure.y()) for figure in visible}) == count
+        for figure in visible:
+            assert not figure.isMaximized() and viewport.rect().contains(figure.geometry())
+            assert not figure.geometry().intersects(minimized.geometry())
+            title = figure._header
+            for x in (12, title.width() - 12):
+                pos = title.mapTo(viewport, QPoint(x, title.height() // 2))
+                hit = viewport.childAt(pos)
+                assert hit is not None and (hit is title or title.isAncestorOf(hit))
+        target = visible[0]._header.mapTo(window, QPoint(12, 16))
+        handle = window.windowHandle()
+        assert handle is not None
+        QTest.mouseClick(handle, Qt.MouseButton.LeftButton, pos=target)
+        assert area.activeSubWindow() is visible[0]
+        for figure in windows:
+            figure.close()
+        window.close()
+
+
+def test_error_dialog_shows_summary_and_copies_the_unchanged_trace(app):
+    """摘要单列，详情保留空白、长行和完整的复制内容。"""
+    dialog = ErrorDialog()
+    apply_theme(dialog)
+    summary = "导入失败：A & B.csv"
+    full = f"{summary}\n\nTraceback (most recent call last):\n    {'code' * 70}\n" + "    ~~~~~~^^\n" * 20 + "ValueError: 读取失败\n"
+    dialog.set_text(full)
+    dialog.open()
+    app.processEvents()
+    app.processEvents()
+    summary_widget = dialog.findChild(QLabel, "errorSummaryText")
+    details = dialog.findChild(QPlainTextEdit, "errorDetailsText")
+    assert summary_widget is not None and summary_widget.text() == summary
+    assert details is not None and details.toPlainText() == full
+    assert details.lineWrapMode() == QPlainTextEdit.LineWrapMode.NoWrap
+    assert details.horizontalScrollBar().maximum() > 0
+    assert details.document().documentMargin() == 12
+    horizontal = details.horizontalScrollBar()
+    vertical = details.verticalScrollBar()
+    assert horizontal.isVisible() and horizontal.mapTo(details, horizontal.rect().bottomRight()).y() == details.height() - 2
+    assert vertical.isVisible() and vertical.mapTo(details, vertical.rect().bottomRight()).x() == details.width() - 2
+    close = dialog.focusWidget()
+    assert isinstance(close, QPushButton) and close.isDefault() and close.text() == ui_text("common.close")
+    previous = QApplication.clipboard().text()
+    try:
+        dialog._copy.click()
+        assert QApplication.clipboard().text() == full
+    finally:
+        QApplication.clipboard().setText(previous)
+    dialog.reject()
+
+
+def test_group_catalog_previews_and_targets_actions_for_the_selected_dataset(app, monkeypatch):
+    """摘要按组序显示成员，编辑、查看数值和删除都使用目标组。"""
+    panel = GroupList()
+    apply_theme(panel)
+    panel.set_groups(17, [{"name": "A & B", "num": [2, 5]}, {"name": "Many", "num": list(range(12))},
+                          *({"name": str(index), "num": [index]} for index in range(20))])
+    panel.set_samples([{"id": 5, "name": "Run 5"}, {"id": 2, "name": "Run 2"}])
+    panel._list.setCurrentRow(0)
+    panel.resize(260, 250)
+    panel.show()
+    app.processEvents()
+    scrollbar = panel._list.verticalScrollBar()
+    assert scrollbar.isVisible() and scrollbar.width() == 8
+    emitted = []
+    edits: list[tuple[int, str]] = []
+    values: list[tuple[int, str]] = []
+    creates: list[int] = []
+    panel.delete_requested.connect(lambda *args: emitted.append(args))
+    panel.edit_requested.connect(lambda dataset, name: edits.append((dataset, name)))
+    panel.values_requested.connect(lambda dataset, name: values.append((dataset, name)))
+    panel.new_group_requested.connect(creates.append)
+    assert [panel._summary_members.item(row).text() for row in range(2)] == ["2 · Run 2", "5 · Run 5"]
+    assert panel._summary_members.height() == 52
+    QTest.keyClick(panel._list, Qt.Key.Key_Return)
+    assert edits == [(17, "A & B")]
+    menu = panel._group_menu(17, "1")
+    next(action for action in menu.actions() if action.text() == ui_text("group_workbench.values")).trigger()
+    assert values == [(17, "1")]
+    panel._new.click()
+    assert creates == [17]
+    confirmed = False
+
+    class ConfirmationProbe(QMessageBox):
+        def exec(self):
+            assert "A & B" in self.text()
+            cancel = self.defaultButton()
+            assert cancel is not None and cancel is self.escapeButton()
+            assert self.buttonRole(cancel) == QMessageBox.ButtonRole.RejectRole
+            chosen = QMessageBox.ButtonRole.DestructiveRole if confirmed else QMessageBox.ButtonRole.RejectRole
+            next(button for button in self.buttons() if self.buttonRole(button) == chosen).click()
+            return self.result()
+
+    monkeypatch.setattr(catalog, "QMessageBox", ConfirmationProbe)
+    item = panel._list.item(0)
+    row = panel._list.visualItemRect(item)
+    delete_rect = catalog._GroupRow.delete_rect(row)
+    assert delete_rect.size() == QSize(24, 24)
+    assert QRectF(delete_rect).center() == QPointF(row.right() + 1 - 18, QRectF(row).center().y())
+
+    delegate = panel._list.itemDelegate()
+    assert isinstance(delegate, catalog._GroupRow)
+    row = QRect(0, 0, 100, 54)
+    box = delegate.delete_rect(row)
+    image = QImage(row.size(), QImage.Format.Format_ARGB32_Premultiplied)
+    image.fill(Qt.GlobalColor.white)
+    with QPainter(image) as painter:
+        delegate._paint_delete(painter, row, selected=False, hovered=False)
+    ink = [(x, y) for x in range(box.left() + 2, box.right() - 1) for y in range(box.top() + 2, box.bottom() - 1)
+           if image.pixelColor(x, y).lightness() < 190]
+    assert min(x for x, _ in ink) + max(x for x, _ in ink) == box.left() + box.right()
+    assert min(y for _, y in ink) + max(y for _, y in ink) == box.top() + box.bottom()
+    point = delete_rect.center()
+    QTest.mouseMove(panel._list.viewport(), point)
+    assert panel._list.viewport().cursor().shape() == Qt.CursorShape.PointingHandCursor
+    QApplication.sendEvent(panel._list, QEvent(QEvent.Type.Leave))
+    assert panel._list.viewport().cursor().shape() != Qt.CursorShape.PointingHandCursor
+    QTest.mouseClick(panel._list.viewport(), Qt.MouseButton.LeftButton, pos=point)
+    assert emitted == []
+    confirmed = True
+    QTest.mouseClick(panel._list.viewport(), Qt.MouseButton.LeftButton, pos=point)
+    assert emitted == [(17, "A & B")]
+    panel._list.setCurrentRow(1)
+    app.processEvents()
+    summary_bar = panel._summary_members.verticalScrollBar()
+    assert panel._summary_members.height() == 96 and summary_bar.isVisible() and summary_bar.width() == 8
+
+
+def test_menu_fields_align_with_combo_labels_and_keep_the_arrow(app):
+    """有菜单的颜色和筛选按钮沿用下拉框的标签与箭头位置。"""
+    panel = QWidget()
+    combo = QComboBox(panel)
+    combo.addItem("H")
+    color = ColorField()
+    filters = _CheckFilterButton("H", "data_preview.empty_filter_samples", "H")
+    fields = (combo, color, filters)
+    for index, field in enumerate(fields):
+        field.setParent(panel)
+        field.setGeometry(0, index * 32, 148, 32)
+    for button in (color, filters):
+        button.setText("H")
+    panel.resize(148, 96)
+    apply_theme(panel)
+    panel.show()
+    app.processEvents()
+
+    def ink_box(field: QWidget, left: int, right: int) -> tuple[int, int, int, int]:
+        image = field.grab().toImage()
+        ratio = image.devicePixelRatio()
+        pixels = [(x, y) for y in range(round(5 * ratio), round(25 * ratio))
+                  for x in range(round(left * ratio), round(right * ratio))
+                  if image.pixelColor(x, y).lightness() < 145]
+        return (min(x for x, _ in pixels), min(y for _, y in pixels),
+                max(x for x, _ in pixels), max(y for _, y in pixels))
+
+    expected = (ink_box(combo, 0, 45), ink_box(combo, 125, 145))
+    for button in (color, filters):
+        assert (ink_box(button, 0, 45), ink_box(button, 125, 145)) == expected
+
+
+def test_data_preview_multiselect_keeps_source_ids_and_resets_per_dataset(app):
+    """筛选只改变可见列，点击与键盘可连续勾选，回填不误选新项。"""
+    dialog = DataPreview()
+    apply_theme(dialog)
+    assert not dialog._sample.isEnabled() and not dialog._channel.isEnabled()
+    columns: list[PreviewColumnItem] = [
+        {"sample": sample, "channel": channel, "title": f"{sample} / {channel}",
+         "sample_name": "Long specimen name with <&>" if sample != 29 else "", "unit": "Hz" if channel == 4 else ""}
+        for sample in (2, 9, 29) for channel in (4, 8, 17)
+    ]
+    dialog.set_dataset(1)
+    dialog.set_columns(columns)
+    dialog.set_source(30, lambda row, sample, channel: row + 100 * sample + channel)
+    dialog.show()
+    app.processEvents()
+    table = dialog.findChild(QTableView, "dataPreviewTable")
+    assert table is not None and table.horizontalHeader().height() == 52
+    model = table.model()
+    assert model is not None and model.columnCount() == 9
+    tooltip = QTextDocument()
+    tooltip.setHtml(model.headerData(0, Qt.Orientation.Horizontal, Qt.ItemDataRole.ToolTipRole))
+    assert "Long specimen name with <&>" in tooltip.toPlainText() and "Hz" in tooltip.toPlainText()
+    tooltip.setHtml(model.headerData(8, Qt.Orientation.Horizontal, Qt.ItemDataRole.ToolTipRole))
+    assert tooltip.toPlainText() == (ui_text("common.sample_no", sample=29) + "\n" + ui_text("common.channel_no", channel=17))
+    table.horizontalHeader().resizeSection(0, 98)
+    assert table.horizontalHeader().sectionSize(0) == 98
+
+    dialog._sample.set_selected([2, 29])
+    dialog._channel.set_selected([4, 17])
+    assert [model.data(model.index(3, col)) for col in range(model.columnCount())] == ["207", "220", "2907", "2920"]
+    dialog.set_columns(columns[3:] + [{"sample": 80, "channel": 4, "title": "new"}])
+    assert dialog._sample.selected() == {29}
+    assert dialog._channel.selected() == {4, 17}
+
+    menu = dialog._sample.menu()
+    assert menu is not None
+    menu.popup(dialog._sample.mapToGlobal(QPoint(0, dialog._sample.height())))
+    app.processEvents()
+    items = menu.findChild(QListWidget)
+    assert items is not None and menu.isVisible()
+    buttons = {b.text(): b for b in menu.findChildren(QPushButton)}
+    buttons[ui_text("reorder.clear")].click()
+    assert dialog._content.currentWidget() is dialog._empty and menu.isVisible()
+    first = items.item(0)
+    assert first is not None
+    QTest.mouseClick(items.viewport(), Qt.MouseButton.LeftButton, pos=items.visualItemRect(first).center())
+    assert dialog._sample.selected() == {9} and menu.isVisible()
+    QTest.mouseClick(items.viewport(), Qt.MouseButton.LeftButton, pos=items.visualItemRect(first).center())
+    assert dialog._sample.selected() == set() and menu.isVisible()
+    QTest.mouseClick(items.viewport(), Qt.MouseButton.LeftButton, pos=items.visualItemRect(first).center())
+    items.setCurrentRow(1)
+    QTest.keyClick(items, Qt.Key.Key_Space)
+    assert dialog._sample.selected() == {9, 29} and menu.isVisible()
+    buttons[ui_text("reorder.invert")].click()
+    assert dialog._sample.selected() == {80}
+    buttons[ui_text("reorder.select_all")].click()
+    assert dialog._sample.selected() == {9, 29, 80}
+    QTest.keyClick(items, Qt.Key.Key_Escape)
+    assert not menu.isVisible()
+
+    dialog.set_columns([*columns[3:], {"sample": 80, "channel": 4, "title": "new"},
+                        {"sample": 91, "channel": 4, "title": "newer"}])
+    assert dialog._sample.selected() == {9, 29, 80, 91}
+
+    dialog.set_dataset(3)
+    dialog.set_columns(columns)
+    dialog.set_source(30, lambda row, sample, channel: row + 100 * sample + channel)
+    assert dialog._sample.selected() == {2, 9, 29} and dialog._channel.selected() == {4, 8, 17}
+    assert model.columnCount() == 9
+    dialog._channel.set_selected([8])
+    dialog.set_selected_samples([29, 2, 999])
+    assert [model.data(model.index(3, col)) for col in range(model.columnCount())] == [
+        "207", "211", "220", "2907", "2911", "2920",
+    ]
+
+
 def test_workspace_shortcuts_fit_and_share_menu_state(app):
     """快捷栏在最小窗口高度合适，并与菜单共用动作及状态。"""
     window = MainWindow()
@@ -657,6 +966,8 @@ def test_workspace_shortcuts_fit_and_share_menu_state(app):
 def test_status_strip_retains_error_details_until_next_message(app):
     """状态栏详情保留调用栈，并兼容只含摘要的旧调用。"""
     status = StatusStrip()
+    divider = status.findChild(QFrame, "statusDivider")
+    assert divider is not None and divider.isHidden()
     emitted: list[str] = []
     status.error_details_requested.connect(emitted.append)
     for summary, details in (("旧调用", ""), ("绘图失败", "绘图失败\n\nTraceback\nValueError: 失败 <&>")):
@@ -665,6 +976,7 @@ def test_status_strip_retains_error_details_until_next_message(app):
         else:
             status.show_message(summary, "error")
         assert not status._details.isHidden()
+        assert status.property("level") == "error" and not divider.isHidden()
         status._details.click()
         assert emitted[-1] == (details or summary)
         assert "Traceback" not in status._message.text()
@@ -672,8 +984,13 @@ def test_status_strip_retains_error_details_until_next_message(app):
         status.show_message("错误", "error", details="上次调用栈")
         status.show_message("就绪", level)
         assert status._details.isHidden()
+        assert status.property("level") == level and divider.isHidden()
         status._details.click()
         assert len(emitted) == 2
+    status.set_busy(True)
+    assert not divider.isHidden()
+    status.set_summary("")
+    assert divider.isHidden()
 
 
 def test_multiline_tooltips_keep_literal_text():

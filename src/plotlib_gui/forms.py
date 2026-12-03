@@ -216,7 +216,10 @@ _NESTED_APPEARANCE: dict[str, type] = {'lines': LineStyle, 'frame': FrameStyle, 
 
 
 def _appearance(values: AppearanceValues) -> PlotAppearanceSettings:
-    """省略或 None 的数值字段取 `PlotAppearanceSettings` 的默认值（即库的默认值）；四个嵌套样式按通用规则转换。"""
+    """
+    省略或 None 的数值字段取 `PlotAppearanceSettings` 的默认值（即库的默认值）；四个嵌套样式按通用规则转换。
+    字体回退列表（``font_family`` 为 list）转成 tuple，和请求的规范形式一致。
+    """
     data = cast(Mapping[str, Any], values)
     kwargs: dict[str, Any] = {}
     for name, value in data.items():
@@ -225,7 +228,7 @@ def _appearance(values: AppearanceValues) -> PlotAppearanceSettings:
         elif name == 'figsize':
             kwargs[name] = _figsize(value)
         elif value is not None:
-            kwargs[name] = value
+            kwargs[name] = _tuplify(value)      # 字体回退列表：表单里是 list，请求里存 tuple
     return _build(PlotAppearanceSettings, {k: v for k, v in kwargs.items() if v is not None})
 
 

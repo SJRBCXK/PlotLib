@@ -15,7 +15,6 @@ from PySide6.QtGui import (
     QMouseEvent,
     QPainter,
     QPen,
-    QPixmap,
     QShowEvent,
 )
 from PySide6.QtWidgets import (
@@ -31,7 +30,7 @@ from PySide6.QtWidgets import (
 )
 
 from plotlib_gui.i18n import ui_text
-from plotlib_gui.theme.qt_theme import ElidedLabel, plain_tooltip
+from plotlib_gui.theme.qt_theme import ElidedLabel, plain_tooltip, render_hidpi_icon
 
 _TITLE_HEIGHT = 36
 _MINIMIZED_WIDTH = 204
@@ -39,22 +38,23 @@ _MINIMIZED_HEIGHT = _TITLE_HEIGHT + 4
 
 
 def _window_icon(action: str) -> QIcon:
-    pixmap = QPixmap(16, 16)
-    pixmap.fill(Qt.GlobalColor.transparent)
-    with QPainter(pixmap) as painter:
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(QPen(QColor("#0f172a"), 1.5))
+    def draw(painter: QPainter, _mode: QIcon.Mode):
+        ink = QColor("#0f172a")
+        painter.setPen(QPen(ink, 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap, Qt.PenJoinStyle.MiterJoin))
         if action == "minimize":
-            painter.drawLine(3, 11, 13, 11)
+            painter.fillRect(3, 10, 10, 2, ink)
         elif action == "maximize":
-            painter.drawRect(3, 3, 10, 10)
+            painter.drawRect(4, 4, 8, 8)
         elif action == "restore":
-            painter.drawPolyline([QPoint(5, 5), QPoint(5, 2), QPoint(13, 2), QPoint(13, 10), QPoint(10, 10)])
-            painter.drawRect(2, 5, 8, 8)
+            painter.drawPolyline([QPoint(6, 5), QPoint(6, 3), QPoint(13, 3), QPoint(13, 10), QPoint(11, 10)])
+            painter.drawRect(3, 6, 7, 7)
         else:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(QPen(ink, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.SquareCap))
             painter.drawLine(4, 4, 12, 12)
             painter.drawLine(12, 4, 4, 12)
-    return QIcon(pixmap)
+
+    return render_hidpi_icon(16, 16, draw)
 
 
 def _arrange_minimized(area: QMdiArea):

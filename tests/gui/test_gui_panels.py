@@ -12,10 +12,10 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
-from PySide6.QtGui import QAction, QMouseEvent, QTextDocument
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSize, Qt
+from PySide6.QtGui import QAction, QIcon, QImage, QMouseEvent, QPainter, QTextDocument
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QPushButton, QScrollArea, QToolButton, QTreeWidget
+from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QPushButton, QScrollArea, QToolButton, QTreeWidget, QTreeWidgetItem
 
 from plotlib_gui import i18n
 from plotlib_gui.i18n import ui_text
@@ -25,7 +25,8 @@ from plotlib_gui.panels.bar_plot_form import BarPlotForm
 from plotlib_gui.panels.catalog import DataSetList, ResultTree
 from plotlib_gui.panels.curve_plot_form import CurvePlotForm
 from plotlib_gui.panels.feedback import StatusStrip
-from plotlib_gui.panels.figure_window import FigureWindow
+from plotlib_gui.panels.figure_window import FigureWindow, _window_icon
+from plotlib_gui.panels.form_fields import style_icon
 from plotlib_gui.panels.plot_style_dialog import AppearanceForm, AxisForm
 from plotlib_gui.theme.qt_theme import apply_theme, configure_fonts, plain_tooltip, qt_application_args
 from plotlib_gui.view_types import ChannelItem, DatasetItem, ExportScope, FigureKey, LayerValues, ResultItem
@@ -60,6 +61,68 @@ def app():
         widget.deleteLater()
     application.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     application.processEvents()
+
+
+def test_catalog_branches_keep_the_row_divider_and_nested_expand_target(app):
+    """分支区延续行样式，嵌套箭头留在 Qt 的原展开格里。"""
+    tree = catalog._CatalogTree()
+    tree.setObjectName("datasetTree")
+    tree.setIndentation(16)
+    tree.setHeaderHidden(True)
+    apply_theme(tree)
+    dataset = QTreeWidgetItem(tree, ["Dataset"])
+    derived = QTreeWidgetItem(dataset, ["Derived"])
+    QTreeWidgetItem(derived, ["Derived again"])
+    tree.expandAll()
+    tree.show()
+    app.processEvents()
+    index = tree.indexFromItem(derived)
+    rect = QRect(0, 0, 32, 28)
+
+    def branches():
+        image = QImage(rect.size(), QImage.Format.Format_ARGB32_Premultiplied)
+        image.fill(Qt.GlobalColor.transparent)
+        with QPainter(image) as painter:
+            tree.drawBranches(painter, rect, index)
+        return image
+
+    image = branches()
+    assert image.pixelColor(1, rect.bottom()).name() == "#e5e7eb"
+    ink_columns = {x for x in range(rect.width()) for y in range(rect.bottom())
+                   if image.pixelColor(x, y).name() != "#f8fafc"}
+    assert ink_columns and min(ink_columns) >= tree.indentation()
+    tree.setCurrentItem(derived)
+    selected = branches()
+    assert selected.pixelColor(1, rect.bottom()).name() == "#1e40af"
+    assert any(selected.pixelColor(x, y).name() == "#ffffff"
+               for x in range(16, 32) for y in range(rect.bottom()))
+    row = tree.visualItemRect(derived)
+    QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton,
+                     pos=QPoint(row.left() - tree.indentation() // 2, row.center().y()))
+    assert dataset.isExpanded() and not derived.isExpanded()
+
+
+def test_display_icons_supply_fractional_dpi_and_distinct_window_states(app):
+    """高分屏像素跟随缩放，图窗状态和选中反白仍可明确区分。"""
+    active = catalog._window_indicator(True)
+    opened = catalog._window_indicator(False)
+    hidden = catalog._window_indicator(False, hidden=True)
+    closed = catalog._window_indicator(None)
+    for icon, size in ((active, 16), (opened, 16), (hidden, 16), (closed, 16),
+                       (_window_icon("close"), 16), (style_icon("color", "#3b82f6"), 20),
+                       (style_icon("linestyle", [4, 2]), 20)):
+        for ratio in (1.0, 1.25, 1.5, 2.0, 3.0):
+            pixmap = icon.pixmap(QSize(size, size), ratio)
+            assert pixmap.size() == QSize(int(size * ratio), int(size * ratio))
+            assert pixmap.devicePixelRatio() == ratio
+
+    size = QSize(16, 16)
+    assert active.pixmap(size).toImage().pixelColor(8, 8).name() == "#1e40af"
+    assert active.pixmap(size, QIcon.Mode.Selected).toImage().pixelColor(8, 8).name() == "#ffffff"
+    assert opened.pixmap(size).toImage().pixelColor(8, 8).alpha() == 0
+    assert opened.pixmap(size).toImage().pixelColor(2, 3).alpha() == 255
+    assert hidden.pixmap(size).toImage().pixelColor(4, 3).alpha() == 0
+    assert closed.pixmap(size).toImage().pixelColor(2, 3).alpha() == 0
 
 
 @pytest.mark.parametrize("form_type", [CurvePlotForm, BarPlotForm])

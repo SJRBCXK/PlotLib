@@ -5,11 +5,12 @@
 
 import os
 import sys
+from collections.abc import Callable, Sequence
 from html import escape
 from pathlib import Path
 
 from PySide6.QtCore import QDir, QEvent, Qt
-from PySide6.QtGui import QFont, QFontDatabase, QResizeEvent
+from PySide6.QtGui import QFont, QFontDatabase, QIcon, QPainter, QPixmap, QResizeEvent
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy
 
 THEME_DIR = Path(__file__).resolve().parent
@@ -104,6 +105,23 @@ def apply_theme(window):
     """注册主题资源路径并读取应用共享的 Qt 样式表。"""
     QDir.setSearchPaths("plotlibtheme", [str(THEME_DIR)])
     window.setStyleSheet((THEME_DIR / "plotlib.qss").read_text(encoding="utf-8"))
+
+
+def render_hidpi_icon(
+    width: int, height: int, draw: Callable[[QPainter, QIcon.Mode], None], *,
+    modes: Sequence[QIcon.Mode] = (QIcon.Mode.Normal,),
+) -> QIcon:
+    """按逻辑尺寸绘制 1×、2× 和 3× 图标，交给 Qt 按屏幕倍率选择。"""
+    icon = QIcon()
+    for mode in modes:
+        for scale in (1, 2, 3):
+            pixmap = QPixmap(width * scale, height * scale)
+            pixmap.setDevicePixelRatio(scale)
+            pixmap.fill(Qt.GlobalColor.transparent)
+            with QPainter(pixmap) as painter:
+                draw(painter, mode)
+            icon.addPixmap(pixmap, mode)
+    return icon
 
 
 def make_panel(name):

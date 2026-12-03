@@ -14,14 +14,13 @@ from PySide6.QtGui import (
     QIcon,
     QPainter,
     QPen,
-    QPixmap,
     QRegularExpressionValidator,
     QStandardItemModel,
 )
 from PySide6.QtWidgets import QColorDialog, QComboBox, QLineEdit, QMenu, QPushButton
 
 from plotlib_gui.i18n import ui_text
-from plotlib_gui.theme.qt_theme import plain_tooltip
+from plotlib_gui.theme.qt_theme import plain_tooltip, render_hidpi_icon
 from plotlib_gui.view_types import ColorValue
 
 
@@ -158,36 +157,35 @@ def preview_color(value) -> QColor:
 
 
 def style_icon(field: str, value) -> QIcon:
-    """绘制普通态和选中态均清晰的样式图标。"""
-    icon = QIcon()
+    """为普通态和选中态生成多倍率样式小样。"""
     style_name = value if isinstance(value, str) else ""
-    for mode, ink in ((QIcon.Mode.Normal, QColor("#0f172a")), (QIcon.Mode.Selected, QColor("#ffffff"))):
-        pixmap = QPixmap(20, 20)
-        pixmap.fill(Qt.GlobalColor.transparent)
-        with QPainter(pixmap) as painter:
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            painter.setPen(ink)
-            rect = QRect(3, 3, 13, 13)
-            if field == "color" and (color := preview_color(value)).isValid():
-                painter.setBrush(color)
-                painter.drawRect(rect)
-            elif field == "linestyle":
-                pen = QPen(ink, 1.5)
-                if isinstance(value, (list, tuple)):
-                    pen.setDashPattern([float(length) for length in value])
-                else:
-                    pen.setStyle(_LINE_STYLES.get(style_name, Qt.PenStyle.DashLine))
-                painter.setPen(pen)
-                painter.drawLine(2, 10, 18, 10)
-            elif field == "marker":
-                painter.drawText(pixmap.rect(), Qt.AlignmentFlag.AlignCenter, _MARKERS.get(style_name, "…"))
-            elif field == "hatch":
-                painter.setBrush(QBrush(ink, _HATCHES.get(style_name, Qt.BrushStyle.NoBrush)))
-                painter.drawRect(rect)
+
+    def draw(painter: QPainter, mode: QIcon.Mode) -> None:
+        ink = QColor("#ffffff" if mode == QIcon.Mode.Selected else "#0f172a")
+        if field == "color" and (color := preview_color(value)).isValid():
+            rect = QRect(3, 3, 14, 14)
+            painter.fillRect(rect, ink)
+            painter.fillRect(rect.adjusted(1, 1, -1, -1), color)
+            return
+
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(ink)
+        if field == "linestyle":
+            pen = QPen(ink, 1.5)
+            if isinstance(value, (list, tuple)):
+                pen.setDashPattern([float(length) for length in value])
             else:
-                painter.drawText(pixmap.rect(), Qt.AlignmentFlag.AlignCenter, "…")
-        icon.addPixmap(pixmap, mode)
-    return icon
+                pen.setStyle(_LINE_STYLES.get(style_name, Qt.PenStyle.DashLine))
+            painter.setPen(pen)
+            painter.drawLine(2, 10, 18, 10)
+        elif field == "hatch":
+            painter.setBrush(QBrush(ink, _HATCHES.get(style_name, Qt.BrushStyle.NoBrush)))
+            painter.drawRect(QRect(3, 3, 13, 13))
+        else:
+            marker = _MARKERS.get(style_name, "…") if field == "marker" else "…"
+            painter.drawText(QRect(0, 0, 20, 20), Qt.AlignmentFlag.AlignCenter, marker)
+
+    return render_hidpi_icon(20, 20, draw, modes=(QIcon.Mode.Normal, QIcon.Mode.Selected))
 
 
 # Color field

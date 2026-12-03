@@ -9,13 +9,14 @@ from PySide6.QtCore import (
     QModelIndex,
     QPersistentModelIndex,
     QPoint,
+    QPointF,
     QRect,
     QSignalBlocker,
     QSize,
     Qt,
     Signal,
 )
-from PySide6.QtGui import QColor, QFont, QIcon, QKeyEvent, QPainter, QPalette, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QIcon, QKeyEvent, QPainter, QPalette, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
@@ -36,12 +37,36 @@ from PySide6.QtWidgets import (
 
 from plotlib_gui.i18n import ui_text
 from plotlib_gui.panels.form_fields import style_icon
-from plotlib_gui.theme.qt_theme import make_label, plain_tooltip
+from plotlib_gui.theme.qt_theme import make_label, plain_tooltip, render_hidpi_icon
 from plotlib_gui.view_types import DatasetItem, FigureKey, GroupItem, ResultItem, WindowState
 
 
 class _CatalogTree(QTreeWidget):
     enter_pressed = Signal()
+
+    def drawBranches(self, painter: QPainter, rect: QRect, index: QModelIndex | QPersistentModelIndex):
+        """延续目录行的底色与分隔线，只在当前层级的缩进格画箭头。"""
+        selected = self.selectionModel().isSelected(index)
+        painter.save()
+        painter.setClipRect(rect, Qt.ClipOperation.IntersectClip)
+        painter.fillRect(rect, QColor("#1e40af" if selected else "#f8fafc"))
+        if not selected:
+            painter.fillRect(rect.left(), rect.bottom(), rect.width(), 1, QColor("#e5e7eb"))
+        if self.model().hasChildren(index):
+            rtl = self.layoutDirection() == Qt.LayoutDirection.RightToLeft
+            half_cell = min(rect.width(), self.indentation()) / 2
+            x = rect.left() + half_cell if rtl else rect.right() + 1 - half_cell
+            y = rect.top() + rect.height() / 2
+            if self.isExpanded(index):
+                offsets = ((-4, -2), (0, 2.5), (4, -2))
+            else:
+                direction = -1 if rtl else 1
+                offsets = ((-2 * direction, -4), (2.5 * direction, 0), (-2 * direction, 4))
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(QPen(QColor("#ffffff" if selected else "#64748b"), 1.6, Qt.PenStyle.SolidLine,
+                                Qt.PenCapStyle.SquareCap, Qt.PenJoinStyle.MiterJoin))
+            painter.drawPolyline(QPolygonF([QPointF(x + dx, y + dy) for dx, dy in offsets]))
+        painter.restore()
 
     def keyPressEvent(self, event: QKeyEvent):
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
@@ -361,20 +386,27 @@ type _RowKey = tuple[int] | tuple[int, FigureKey]
 
 
 def _window_indicator(active: bool | None, *, hidden: bool = False) -> QIcon:
-    icon = QIcon()
-    for mode, color in ((QIcon.Mode.Normal, "#1e40af" if active else "#64748b"), (QIcon.Mode.Selected, "#ffffff")):
-        pixmap = QPixmap(16, 16)
-        pixmap.fill(Qt.GlobalColor.transparent)
-        if active is not None:
-            with QPainter(pixmap) as painter:
-                ink = QColor(color)
-                outline = Qt.PenStyle.DashLine if hidden else Qt.PenStyle.SolidLine
-                painter.setPen(QPen(ink, 1.5, outline))
-                if active:
-                    painter.setBrush(ink)
-                painter.drawRect(3, 4, 10, 8)
-        icon.addPixmap(pixmap, mode)
-    return icon
+    def draw(painter: QPainter, mode: QIcon.Mode):
+        if active is None:
+            return
+        normal_ink = "#1e40af" if active else "#64748b"
+        ink = QColor("#ffffff" if mode == QIcon.Mode.Selected else normal_ink)
+        if active:
+            painter.fillRect(2, 3, 12, 10, ink)
+        elif hidden:
+            for x in (2, 6, 10):
+                painter.fillRect(x, 3, 2, 1, ink)
+                painter.fillRect(x, 12, 2, 1, ink)
+            for y in (3, 7, 11):
+                painter.fillRect(2, y, 1, 2, ink)
+                painter.fillRect(13, y, 1, 2, ink)
+        else:
+            painter.fillRect(2, 3, 12, 2, ink)
+            painter.fillRect(2, 5, 1, 7, ink)
+            painter.fillRect(13, 5, 1, 7, ink)
+            painter.fillRect(2, 12, 12, 1, ink)
+
+    return render_hidpi_icon(16, 16, draw, modes=(QIcon.Mode.Normal, QIcon.Mode.Selected))
 
 
 class ResultTree(QWidget):

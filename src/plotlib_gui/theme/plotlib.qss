@@ -1,7 +1,7 @@
 /* 工作台与对话框的共享 Qt 样式。
    部件名用于匹配目录、绘图区和状态栏，role、variant 与 density 用于匹配控件语义和密度。
    选中、禁用和焦点状态分别由 Qt 状态选择器控制。
-   XPM 资源通过 qt_theme.apply_theme 注册的 plotlibtheme 搜索路径加载。 */
+   PNG 资源通过 qt_theme.apply_theme 注册的 plotlibtheme 搜索路径加载。 */
 
 QWidget {
     color: #0f172a;
@@ -290,30 +290,6 @@ QListWidget#groupList::item {
     border-bottom: 1px solid #e5e7eb;
 }
 
-QTreeWidget#datasetTree::branch:has-children:closed,
-QTreeWidget#resultTree::branch:has-children:closed {
-    image: url(plotlibtheme:chevron-right.xpm);
-}
-
-QTreeWidget#datasetTree::branch:has-children:open,
-QTreeWidget#resultTree::branch:has-children:open {
-    image: url(plotlibtheme:chevron-down.xpm);
-}
-
-QTreeWidget#datasetTree::branch:selected, QTreeWidget#resultTree::branch:selected {
-    background-color: #1e40af;
-}
-
-QTreeWidget#datasetTree::branch:has-children:closed:selected,
-QTreeWidget#resultTree::branch:has-children:closed:selected {
-    image: url(plotlibtheme:chevron-right-light.xpm);
-}
-
-QTreeWidget#datasetTree::branch:has-children:open:selected,
-QTreeWidget#resultTree::branch:has-children:open:selected {
-    image: url(plotlibtheme:chevron-down-light.xpm);
-}
-
 QTreeWidget#datasetTree::item:selected, QTreeWidget#resultTree::item:selected, QTableView#sampleTable::item:selected,
 QTableView#dataPreviewTable::item:selected,
 QListWidget#groupList::item:selected, QListWidget#groupMembers::item:selected,
@@ -349,6 +325,10 @@ QTableWidget[role="reorderTable"] QHeaderView::section, QTableWidget[role="colle
     padding: 4px 6px;
     font-size: 13px;
     font-weight: 600;
+}
+
+QTableView#dataPreviewTable QHeaderView {
+    background-color: #f1f5f9;
 }
 
 QTableView#dataPreviewTable QHeaderView::section:vertical {
@@ -571,7 +551,7 @@ QCheckBox::indicator:checked, QListWidget#groupMembers::indicator:checked,
 QListWidget[role="reorderChecklist"]::indicator:checked {
     background-color: #1e40af;
     border-color: #1e40af;
-    image: url(plotlibtheme:check-mark.xpm);
+    image: url(plotlibtheme:check-mark.png);
 }
 
 QCheckBox::indicator:enabled:hover, QCheckBox::indicator:enabled:focus,
@@ -613,7 +593,7 @@ QPushButton[role="colorField"]:disabled {
 }
 
 QPushButton[role="colorField"]::menu-indicator {
-    image: url(plotlibtheme:chevron-down.xpm);
+    image: url(plotlibtheme:chevron-down.png);
     subcontrol-origin: border;
     subcontrol-position: right center;
     right: 6px;
@@ -650,13 +630,13 @@ QFrame#reorderToolbar QSpinBox::up-button:hover, QFrame#reorderToolbar QSpinBox:
 }
 
 QDialog[role="formDialog"] QSpinBox::up-arrow, QFrame#reorderToolbar QSpinBox::up-arrow {
-    image: url(plotlibtheme:chevron-up.xpm);
+    image: url(plotlibtheme:chevron-up.png);
     width: 11px;
     height: 6px;
 }
 
 QDialog[role="formDialog"] QSpinBox::down-arrow, QFrame#reorderToolbar QSpinBox::down-arrow {
-    image: url(plotlibtheme:chevron-down.xpm);
+    image: url(plotlibtheme:chevron-down.png);
     width: 11px;
     height: 6px;
 }
@@ -760,7 +740,7 @@ QComboBox::drop-down {
 }
 
 QComboBox::down-arrow {
-    image: url(plotlibtheme:chevron-down.xpm);
+    image: url(plotlibtheme:chevron-down.png);
     width: 11px;
     height: 6px;
 }

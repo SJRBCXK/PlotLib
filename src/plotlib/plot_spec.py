@@ -19,7 +19,7 @@ from .errors import PlotlibKeyError, PlotlibTypeError, PlotlibValueError
 type CurveKind = Literal['line', 'scatter']      # 一个图层的画法
 type Axis = Literal['left', 'right']
 type Members = Literal['all', 'group', 'sample']     # DataPlotter.plot 的分图方式
-type FigureKind = Literal['all', 'group', 'merged', 'sample']   # 图的身份里的分图方式（合并分组单列）
+type FigureKind = Literal['all', 'group', 'merged', 'sample', 'bars']   # 图的身份里的分图方式（合并分组单列，柱状图单列）
 type BarDimension = Literal['sample', 'group', 'channel']  # 柱状图的类别维度和系列维度
 type BarMode = Literal['group', 'stack']        # 并排、堆叠
 type Layout = Literal['multiline', 'xy', 'dual_y', 'bars']
@@ -645,8 +645,8 @@ class FigureMember:
     rows : int or tuple of int, optional
         取哪几行，从 0 数、前闭后开（和 Python 切片相同）：``N`` 是前 N 行，``(起, 止)`` 是第 起～止-1 行，
         止超出数据长度时截到末尾。写了就替换批次的 *plotrange*；None 沿用批次。
-    color : str, optional
-        成员颜色，作用到这个成员的所有曲线；None 沿用批次。
+    color : str or tuple of int, optional
+        成员颜色，写法同 `LineStyle` 的 ``color``，作用到这个成员的所有曲线；None 沿用批次。
 
     Raises
     ------
@@ -662,7 +662,7 @@ class FigureMember:
     """
     sample: int
     rows: int | tuple[int, int] | None = None
-    color: str | None = None
+    color: str | tuple | None = None
     _group_name: str | None = field(default=None, repr=False)
     _color_position: float | None = field(default=None, repr=False)
     _group_style: LineStyle = field(default_factory=LineStyle, repr=False)
@@ -711,12 +711,12 @@ class FigureRef:
     """
     一张图在一批结果里的身份：分图方式加图键。
 
-    总图和合并分组的图键都是 ``'main'``，身份不同，单图编辑的修改不会串到另一种图上。
+    总图、合并分组和柱状图的图键都是 ``'main'``，身份不同，单图编辑的修改不会串到另一种图上。
 
     Parameters
     ----------
-    kind : {'all', 'group', 'merged', 'sample'}
-        分图方式：全部样品一张、每组一张、分组合并成一张、每个样品一张。
+    kind : {'all', 'group', 'merged', 'sample', 'bars'}
+        分图方式：全部样品一张、每组一张、分组合并成一张、每个样品一张；柱状图是 ``'bars'``。
     key : str or int
         图键。
     """
@@ -884,7 +884,7 @@ class Figures(Mapping[str | int, DrawnFigure]):
 
     绘图方法按后端返回它的子类：Matplotlib 是 `~plotlib.backends.matplotlib_backend.MatplotlibFigures`，
     Plotly 是 `~plotlib.backends.plotly_backend.PlotlyFigures`。容器创建后不能修改，换图用 `replaced` 得到新容器。
-    同一个绘图器可以反复绘图，每次返回新的容器，互不影响。
+    同一个绘图器可以反复绘图，每次返回新的容器。容器保存渲染对象的引用，调用方仍可操作原生图形。
 
     Parameters
     ----------
@@ -924,7 +924,12 @@ class Figures(Mapping[str | int, DrawnFigure]):
 
     @property
     def origin(self) -> object:
-        """产生这批结果的那次调用的冻结记录，可能为 ``None``。"""
+        """
+        产生这批结果的那次调用的冻结记录，可能为 ``None``。
+
+        ``plot()`` 的结果是 `~plotlib.figure_editor.CurveOrigin`，``plot_bars()`` 的是
+        `~plotlib.figure_editor.BarOrigin`，供单图编辑 `~plotlib.figure_editor.FigureEditor` 取底稿。
+        """
         return self._origin
 
     def __getitem__(self, key: str | int) -> DrawnFigure:
@@ -949,7 +954,7 @@ class Figures(Mapping[str | int, DrawnFigure]):
         """
         返回把图 *key* 换成 *drawn* 的新容器，原容器不变。
 
-        新容器保留键的顺序和 `origin`。
+        新容器保留键的顺序和 ``origin``，其余项复用已有的 `DrawnFigure` 对象。
 
         Parameters
         ----------

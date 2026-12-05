@@ -13,22 +13,28 @@
 import copy
 import os
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime
 from numbers import Integral
 from pathlib import Path
-from typing import Literal, TypeIs
+from typing import Literal, TypeIs, cast
 
 import numpy as np
 
+from plotlib.backends.matplotlib_backend import MatplotlibFigures
+from plotlib.backends.plotly_backend import PlotlyFigures, PlotlyPages
 from plotlib.dataloader import Dataloader
 from plotlib.dataset import DataSet
+from plotlib.errors import PlotlibRuntimeError, PlotlibValueError
+from plotlib.figure_editor import FigureEditor, FigurePatch
 from plotlib.group import Group
+from plotlib.plot_spec import FigureRef
 
 from .errors import DesktopKeyError, DesktopTypeError, DesktopValueError
-from .records import Batch, BatchRecipe, DatasetEntry, DerivedSource, FileSource
+from .records import (Batch, BatchProposal, BatchRecipe, DatasetEntry, DerivedSource, EditIssue, FigureEditOutcome,
+                      FileSource, PageMismatch)
 from .requests import BarRequest, CurveRequest, PlotRequest
-from .translate import draw_request
+from .translate import compose_pages, draw_request
 
 # ============================================================================
 # Session：程序状态 + 动作 + 通知
@@ -56,6 +62,8 @@ class Session:
         self._next_dataset_id = 1
         self._next_batch_id = 1
         self._listeners: list[Listener] = []
+        self._candidates: dict[str, _Candidate] = {}    # 等待确认的批次修改：确认标识 → 候选（每个批次至多一个）
+        self._next_candidate = 1
 
     # ------------------------------------------------------------------
     # 通知：名册 + 逐个调用（同 learning/gui/step5_observer.py）
@@ -187,13 +195,19 @@ class Session:
         return dataset_id
 
     def plot(self, request: PlotRequest) -> int:
-        """按设置画一批图，追加为新批次，返回批次编号；成功后记为「上次提交的设置」。"""
-        # ① 先算好：取条目、快照分组、画图、拼出配方。库不接受这份设置时在这里报错，Session 都还没动
+        """
+        按设置画一批图，追加为新批次，返回批次编号；成功后记为「上次提交的设置」。
+
+        曲线图里没有标识的图层先分配 ``L1``、``L2``……（单图修改按标识找曲线），
+        存进批次和「上次提交的设置」的是补好标识的设置。
+        """
+        # ① 先算好：取条目、快照分组、补图层标识、画图、拼出配方。库不接受这份设置时在这里报错，Session 都还没动
         entry = self.entry(request.dataset_id)
         groups_config = entry.groups.to_config()
+        request, next_layer = _with_layer_ids(request, 1)
         figures, pages = draw_request(entry.dataset, entry.groups, request)
         batch_id = self._next_batch_id
-        recipe = BatchRecipe(groups_config=groups_config, request=request)
+        recipe = BatchRecipe(groups_config=groups_config, requests=(request,), next_layer=next_layer)
         # ② 再提交：批次放进 Session，编号用掉，记下「上次成功提交的设置」
         self.batches[batch_id] = Batch(id=batch_id, created=datetime.now(), recipe=recipe,
                                        figures=figures, pages=pages)
@@ -207,14 +221,224 @@ class Session:
         self._notify('request')
         return batch_id
 
+    # 单图编辑：每张图维护独立的修改队列。
+
+    def figure_editor(self, batch_id: int, ref: FigureRef) -> FigureEditor:
+        """
+        从批次 *batch_id* 的绘图记录与图 *ref* 的当前队列创建编辑器。
+
+        编辑器供查询回填值和预检使用。提交改动经 `edit_figure` 更新会话记录。
+
+        Raises
+        ------
+        KeyError
+            没有这个批次，或批次里没有这张图（图键不在，或分图方式对不上）。
+        """
+        batch = self._batch(batch_id)
+        editor = FigureEditor.from_figures(batch.figures, ref.key, batch.recipe.figure_patches.get(ref, ()))
+        if editor.ref != ref:
+            raise DesktopKeyError('error.session.figure_missing', batch_id=batch_id, kind=ref.kind, figure=ref.key)
+        return editor
+
+    def edit_figure(self, batch_id: int, revision: int, ref: FigureRef, patch: FigurePatch) -> FigureEditOutcome:
+        """
+        单图修改：校验 *patch* 能否追加到图 *ref* 的队列末尾，通过后重画这张图、换进结果容器。
+
+        *revision* 是编辑窗口读取时的批次版本，和当前版本不同时不接受。成功后版本加一，旧图释放，
+        Plotly 多页按批次的累积开关重新合成；累积合成失败时修改照常提交，失败的页和设置放进返回值和 ``Batch.page_mismatch``，
+        ``Batch.pages`` 保留修改前的合成。接线层收到通知后把窗口换成新图。
+
+        Raises
+        ------
+        ValueError
+            版本过期；修改不合法（库报错，值里有 ``figure``、``target``、``field``）。失败时什么都不变、不通知。
+        KeyError
+            没有这个批次或这张图。
+        """
+        batch = self._current(batch_id, revision)
+        editor = self.figure_editor(batch_id, ref)
+        editor.apply(patch)
+        return self._redraw_figure(batch, ref, editor)
+
+    def undo_figure(self, batch_id: int, revision: int, ref: FigureRef) -> FigureEditOutcome:
+        """撤销图 *ref* 的最后一项修改后重画，其余同 `edit_figure`；队列是空的时报错（库的 ``figure_editor.queue_empty``）。"""
+        batch = self._current(batch_id, revision)
+        editor = self.figure_editor(batch_id, ref)
+        editor.undo()
+        return self._redraw_figure(batch, ref, editor)
+
+    def restore_figure(self, batch_id: int, revision: int, ref: FigureRef) -> FigureEditOutcome:
+        """清空图 *ref* 的修改队列，回到批次画出的样子，其余同 `edit_figure`；队列本来就空时报错，和撤销一样。"""
+        batch = self._current(batch_id, revision)
+        editor = self.figure_editor(batch_id, ref)
+        if not editor.patches:
+            raise PlotlibRuntimeError('figure_editor.queue_empty', figure=ref.key)
+        editor.restore()
+        return self._redraw_figure(batch, ref, editor)
+
+    def _current(self, batch_id: int, revision: int) -> Batch:
+        """取批次，并确认编辑窗口读取时的版本 *revision* 还是当前版本。"""
+        batch = self._batch(batch_id)
+        if revision != batch.revision:
+            raise DesktopValueError('error.session.revision_stale', batch_id=batch_id)
+        return batch
+
+    def _redraw_figure(self, batch: Batch, ref: FigureRef, editor: FigureEditor) -> FigureEditOutcome:
+        """按 *editor* 的队列重画图 *ref*，换进容器、重新合成，再提交队列、版本加一、释放旧图、通知。"""
+        # 先重画并组装候选结果。合成异常时释放新图，保留原批次。
+        result = editor.draw()
+        try:
+            figures = batch.figures.replaced(ref.key, result.drawn)
+            pages, mismatch = _compose(figures, batch.recipe.request, batch.pages)
+        except BaseException:
+            result.drawn.renderer.close(result.drawn)
+            raise
+        # 更新配方和结果后释放被替换的图，容器里的其他图继续使用。
+        old = batch.figures[ref.key]
+        patches = {target: queue for target, queue in batch.recipe.figure_patches.items() if target != ref}
+        if editor.patches:
+            patches[ref] = editor.patches
+        batch.recipe = replace(batch.recipe, figure_patches=patches)
+        batch.figures, batch.pages, batch.page_mismatch = figures, pages, mismatch
+        batch.revision += 1
+        old.renderer.close(old)
+        # ③ 再通知
+        self._notify('batches', batch.id)
+        return FigureEditOutcome(skipped=result.skipped, mismatch=mismatch)
+
+    # 批次编辑：预检候选及其单图修改，确认后提交设置栈。
+
+    def propose_batch(self, batch_id: int, revision: int, request: PlotRequest) -> BatchProposal:
+        """
+        用新设置 *request* 重画整批：压进设置栈，新图层接着分配标识。
+
+        先画出候选，在候选上重放各图的单图修改（批次的分组快照不变）。没有修改被跳过时直接提交，
+        返回的 ``confirmation`` 为 None；否则候选留在 Session 里，返回确认标识和跳过清单，
+        用 `commit_batch` 换上同一个候选或 `cancel_batch` 放弃。被跳过的修改仍留在各图的队列里。
+
+        Raises
+        ------
+        ValueError
+            版本过期；换了图的种类、数据集或后端（这些要新建批次）；设置不合法、或某张图仍在但单图修改在新批次上
+            不合法（库报错）。失败时什么都不变、不通知，候选的图都已释放。
+        KeyError
+            没有这个批次，或它的数据集已删除。
+        """
+        batch = self._current(batch_id, revision)
+        _check_batch_fixed(batch.recipe.request, request)
+        request, next_layer = _with_layer_ids(request, batch.recipe.next_layer)
+        return self._propose(batch, replace(batch.recipe, requests=(*batch.recipe.requests, request),
+                                            next_layer=next_layer))
+
+    def propose_batch_undo(self, batch_id: int, revision: int) -> BatchProposal:
+        """撤销最后一次批次修改（去掉设置栈的最后一份），预检和提交同 `propose_batch`；只有一份设置时报错。"""
+        batch = self._current(batch_id, revision)
+        if len(batch.recipe.requests) < 2:
+            raise DesktopValueError('error.session.batch_no_history', batch_id=batch_id)
+        return self._propose(batch, replace(batch.recipe, requests=batch.recipe.requests[:-1]))
+
+    def propose_batch_restore(self, batch_id: int, revision: int) -> BatchProposal:
+        """回到首次绘图的设置，预检和提交同 `propose_batch`；单图队列不动。只有一份设置时报错。"""
+        batch = self._current(batch_id, revision)
+        if len(batch.recipe.requests) < 2:
+            raise DesktopValueError('error.session.batch_no_history', batch_id=batch_id)
+        return self._propose(batch, replace(batch.recipe, requests=batch.recipe.requests[:1]))
+
+    def commit_batch(self, confirmation: str) -> None:
+        """
+        确认一次待确认的批次修改：换上预检时的同一个候选，不再重画；版本加一、旧图释放、通知一次。
+
+        Raises
+        ------
+        KeyError
+            没有这个确认标识（已确认、已取消，或批次已删除）。
+        ValueError
+            预检之后批次又改过（版本过期）；候选已释放，要重新预检。
+        """
+        candidate = self._candidates.get(confirmation)
+        if candidate is None:
+            raise DesktopKeyError('error.session.confirmation_missing')
+        batch = self._batch(candidate.batch_id)
+        if batch.revision != candidate.revision:
+            del self._candidates[confirmation]
+            _release(candidate.figures)
+            raise DesktopValueError('error.session.revision_stale', batch_id=batch.id)
+        del self._candidates[confirmation]
+        self._install(batch, candidate)
+
+    def cancel_batch(self, confirmation: str) -> None:
+        """放弃一次待确认的批次修改，释放候选的图；标识已不在时什么也不做。批次不变、不通知。"""
+        candidate = self._candidates.pop(confirmation, None)
+        if candidate is not None:
+            _release(candidate.figures)
+
+    def candidate_figures(self, confirmation: str) -> MatplotlibFigures | PlotlyFigures:
+        """读：待确认的批次修改画出的候选结果（确认后就是批次的结果）。没有这个标识时报 KeyError。"""
+        candidate = self._candidates.get(confirmation)
+        if candidate is None:
+            raise DesktopKeyError('error.session.confirmation_missing')
+        return candidate.figures
+
+    def _propose(self, batch: Batch, recipe: BatchRecipe) -> BatchProposal:
+        """画出 *recipe* 的候选、重放各图队列；没有跳过就提交，否则存下候选等确认（替换这批之前的候选）。"""
+        # ① 先算好：按批次的分组快照画候选，再逐张重放单图队列。出错时释放候选的全部图，Session 还没动
+        entry = self.entry(recipe.dataset_id)
+        groups = Group(entry.dataset, copy.deepcopy(recipe.groups_config))     # Group 会原地整理传入的配置
+        figures, pages = draw_request(entry.dataset, groups, recipe.request)
+        issues: list[EditIssue] = []
+        try:
+            for ref, patches in recipe.figure_patches.items():
+                editor = _editor_or_none(figures, ref, patches)
+                if editor is None:
+                    issues.append(EditIssue(ref=ref, target=('figure',), fields=(), reason='figure_missing'))
+                    continue
+                result = editor.draw()
+                replaced = figures[ref.key]
+                figures = figures.replaced(ref.key, result.drawn)
+                replaced.renderer.close(replaced)
+                issues.extend(EditIssue(ref=ref, target=skip.target, fields=skip.fields, reason=skip.reason,
+                                        index=skip.index) for skip in result.skipped)
+            pages, mismatch = _compose(figures, recipe.request, pages) if recipe.figure_patches else (pages, None)
+        except BaseException:
+            _release(figures)
+            raise
+        candidate = _Candidate(batch_id=batch.id, revision=batch.revision, recipe=recipe, figures=figures,
+                               pages=pages, mismatch=mismatch)
+        if not issues:
+            self._install(batch, candidate)
+            return BatchProposal(confirmation=None, issues=(), mismatch=mismatch)
+        # ② 再提交：只存候选，批次不动、不通知；这批之前的候选作废
+        self._drop_candidates(batch.id)
+        confirmation = f'{batch.id}-{self._next_candidate}'
+        self._next_candidate += 1
+        self._candidates[confirmation] = candidate
+        return BatchProposal(confirmation=confirmation, issues=tuple(issues), mismatch=mismatch)
+
+    def _install(self, batch: Batch, candidate: _Candidate) -> None:
+        """换上候选：配方、结果、合成，版本加一；释放旧图和这批其他的候选，再通知。"""
+        # ② 再提交
+        old = batch.figures
+        batch.recipe, batch.figures = candidate.recipe, candidate.figures
+        batch.pages, batch.page_mismatch = candidate.pages, candidate.mismatch
+        batch.revision += 1
+        _release(old)
+        self._drop_candidates(batch.id)
+        # ③ 再通知
+        self._notify('batches', batch.id)
+
+    def _drop_candidates(self, batch_id: int) -> None:
+        """作废并释放批次 *batch_id* 的待确认候选。"""
+        for confirmation in [key for key, candidate in self._candidates.items() if candidate.batch_id == batch_id]:
+            _release(self._candidates.pop(confirmation).figures)
+
     def delete_batch(self, batch_id: int) -> None:
         """删除一批结果并释放它的图。接线层应先关掉这批图的窗口。"""
         # ① 先算好：确认有这批
         batch = self._batch(batch_id)
         # ② 再提交：移出 Session，再释放图（借了要还；每张图交给画它的后端，Plotly 的图不占资源，关闭什么也不做）
         del self.batches[batch_id]
-        for drawn in batch.figures.values():
-            drawn.renderer.close(drawn)
+        _release(batch.figures)
+        self._drop_candidates(batch_id)
         # ③ 再通知
         self._notify('batches', batch_id)
 
@@ -275,6 +499,77 @@ class Session:
             return self.batches[batch_id]
         except KeyError:
             raise DesktopKeyError('error.session.batch_missing', batch_id=batch_id) from None
+
+
+@dataclass
+class _Candidate:
+    """等待确认的批次修改：预检时的批次版本，以及画好的配方、结果、合成。确认时原样换上。"""
+
+    batch_id: int
+    revision: int
+    recipe: BatchRecipe
+    figures: MatplotlibFigures | PlotlyFigures
+    pages: PlotlyPages | None
+    mismatch: PageMismatch | None
+
+
+def _editor_or_none(figures: MatplotlibFigures | PlotlyFigures, ref: FigureRef,
+                    patches: tuple[FigurePatch, ...]) -> FigureEditor | None:
+    """新批次里图 *ref* 的编辑器；图键不在或分图方式对不上（这张图消失了）时返回 None。"""
+    if ref.key not in figures:
+        return None
+    editor = FigureEditor.from_figures(figures, ref.key, patches)
+    return editor if editor.ref == ref else None
+
+
+def _compose(figures: MatplotlibFigures | PlotlyFigures, request: PlotRequest,
+             fallback: PlotlyPages | None) -> tuple[PlotlyPages | None, PageMismatch | None]:
+    """
+    换图后重新合成「全部页」，返回 ``(翻页结果, 累积合成失败的页和设置)``。
+
+    累积合成因整张图层面的设置不同而失败时不报错：翻页结果用 *fallback* （修改前的，已过时），失败的页和设置放进第二项。
+    """
+    try:
+        return compose_pages(figures, request), None
+    except PlotlibValueError as error:
+        if error.key != 'figures.page_mismatch':
+            raise
+        return fallback, PageMismatch(pages=tuple(cast(list, error.values['pages'])),
+                                      fields=tuple(cast(list, error.values['fields'])))
+
+
+def _check_batch_fixed(current: PlotRequest, request: PlotRequest) -> None:
+    """批次编辑不能换图的种类（曲线、柱状）、数据集和后端：这些要新建批次。"""
+    if (type(request) is not type(current) or request.dataset_id != current.dataset_id
+            or request.backend != current.backend):
+        raise DesktopValueError('error.session.batch_fixed')
+
+
+def _release(figures: MatplotlibFigures | PlotlyFigures) -> None:
+    """释放一个结果容器里的全部图（Plotly 的图不占资源，关闭什么也不做）。"""
+    for drawn in figures.values():
+        drawn.renderer.close(drawn)
+
+
+def _with_layer_ids(request: PlotRequest, next_layer: int) -> tuple[PlotRequest, int]:
+    """
+    给曲线设置里没有标识的图层分配 ``'L<编号>'``，返回 ``(补好的设置, 下一个编号)``。
+
+    编号从 *next_layer* 起，并跳过设置里已有的 ``L`` 编号，不会和已有标识重复；柱状图没有图层，原样返回。
+    已有的标识不在这里检查，写错的（空、``'#'`` 开头、重复）由库在画图时报错。
+    """
+    if not isinstance(request, CurveRequest):
+        return request, next_layer
+    taken = [int(layer.id[1:]) for layer in request.layers
+             if layer.id is not None and layer.id[:1] == 'L' and layer.id[1:].isdigit()]
+    number = max([next_layer - 1, *taken]) + 1
+    layers = []
+    for layer in request.layers:
+        if layer.id is None:
+            layer = replace(layer, id=f'L{number}')
+            number += 1
+        layers.append(layer)
+    return replace(request, layers=tuple(layers)), number
 
 
 def _renumbered_groups(groups: Mapping[str, Mapping], samples: list[int]) -> dict:

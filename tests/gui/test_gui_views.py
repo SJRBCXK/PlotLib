@@ -151,3 +151,102 @@ def test_result_items_titles_and_window_states(tmp_path):
     assert single == [('#2 a.csv · 1 张', [('曲线图', 'closed')]),           # 画在一张图上：用图类型作标题
                       ('#3 a.csv · 1 张', [('柱状图', 'closed')]),
                       ('#5 a.csv · 1 张', [('A', 'closed')])]               # 按分组：组名
+
+
+def test_figure_edit_view_fills_effective_values(tmp_path):
+    """
+    单图编辑窗口回填有效值及其来源：
+    - 身份、版本、能否撤销；整图字段给有效值和是否来自单图修改；
+    - 轴的有效值是批次设置按字段叠加单图修改，范围取值方式分沿用批次、自动、手动；只给这张图有的轴；
+    - 成员、曲线（按图层标识，单条颜色也回填）、选项（候选样品、轴、颜色条、图层数、映射占用）；
+    - 柱状图：整图字段有 ``bar_mode``、``bar_width``，轴只有 ``y_axis``，系列按维度和原键，没有成员和曲线。
+    """
+    from plotlib.figure_editor import CurveChanges, FigureChanges, FigurePatch
+    from plotlib.plot_spec import AxisStyle, FigureRef, Layer, LineStyle, ScatterMap
+    from plotlib_gui.views import figure_edit_view
+
+    session = Session()
+    dataset_id = load(session, tmp_path, "a.csv", 3)
+    layers = (Layer(0, 1, kind='scatter', mapping=ScatterMap(color=2)), Layer(0, 2, side='right'))
+    batch_id = session.plot(CurveRequest(dataset_id=dataset_id, by='sample', layers=layers,
+                                         x_axis=AxisStyle(format='{x:.1f}'), y_axis=AxisStyle(limits=(0.0, 10.0),
+                                                                                              color='blue')))
+    ref = FigureRef('sample', 1)
+    session.edit_figure(batch_id, 0, ref, FigurePatch(
+        figure=FigureChanges(y_axis=AxisStyle(limits=(None, None)), y2_axis=AxisStyle(limits=(-1.0, 1.0)), x_title=''),
+        curves=(CurveChanges(sample=1, layer='L2', style=LineStyle(color='red')),)))
+
+    view = figure_edit_view(session, batch_id, ref)
+    assert (view['batch_id'], view['revision'], view['ref'], view['can_undo']) == (
+        batch_id, 1, {'kind': 'sample', 'key': 1}, True)
+    figure = view['figure']
+    assert 'x_axis' in figure and 'y2_axis' in figure and 'colorbar' in figure and 'bar_mode' not in figure
+    assert figure.get('x_axis') == {'value': {'format': '{x:.1f}'}, 'edited': False, 'range_mode': 'inherit'}
+    assert figure['y_axis'] == {'value': {'limits': (None, None), 'color': 'blue'}, 'edited': True, 'range_mode': 'auto'}
+    assert figure.get('y2_axis') == {'value': {'limits': (-1.0, 1.0)}, 'edited': True, 'range_mode': 'manual'}
+    assert (figure['x_title'], figure.get('members'), figure['name']) == (
+        {'value': '', 'edited': True}, {'value': (1,), 'edited': False}, {'value': 'S1', 'edited': False})
+    assert view['members'] == {1: {'rows': {'value': None, 'edited': False}, 'color': {'value': None, 'edited': False}}}
+    assert [(curve['layer'], curve['kind'], curve['style'], curve['label']['edited']) for curve in view['curves']] == [
+        ('L1', 'scatter', {'value': {}, 'edited': False}, False),
+        ('L2', 'line', {'value': {'color': 'red'}, 'edited': True}, False)]
+    assert view['options'] == {
+        'backend': 'matplotlib', 'samples': sample_items(session.entry(dataset_id).dataset),
+        'axes': ['x_axis', 'y_axis', 'y2_axis'], 'colorbar': True, 'layer_count': 2,
+        'scatter_mapping': {'L1': {'color_mapped': True, 'size_mapped': False}}}
+    assert view['bars'] == []
+
+    bars = session.plot(BarRequest(dataset_id=dataset_id, channels=(1, 2), reduce='mean', mode='stack',
+                                   y_axis=AxisStyle(limits=(0.0, None))))
+    view = figure_edit_view(session, bars, FigureRef('bars', 'main'))
+    figure = view['figure']
+    assert figure.get('bar_mode') == {'value': 'stack', 'edited': False} and 'x_axis' not in figure
+    assert figure['y_axis'] == {'value': {'limits': (0.0, None)}, 'edited': False, 'range_mode': 'inherit'}
+    assert [(bar['series'], bar['key'], bar['style']) for bar in view['bars']] == [
+        ('channel', 1, {'value': {}, 'edited': False}), ('channel', 2, {'value': {}, 'edited': False})]
+    assert (view['members'], view['curves'], view['can_undo']) == ({}, [], False)
+    assert (view['options']['axes'], view['options']['colorbar'], view['options']['layer_count']) == (['y_axis'], False, 0)
+
+
+def test_batch_edit_view_and_issues(tmp_path):
+    """
+    批次编辑窗口回填图的种类、带图层标识的有效表单值、
+    固定的数据集和样品、通道、绘图时的分组快照（之后改了分组也不变）、版本、能否撤销。
+    跳过项转成窗口要的值 ``edit_issue_values``：图的身份、目标、字段、原因，有队列序号时带上。
+    """
+    from dataclasses import replace
+
+    from plotlib.plot_spec import FigureRef
+    from plotlib_gui.forms import curve_values
+    from plotlib_gui.records import EditIssue
+    from plotlib_gui.views import batch_edit_view, edit_issue_values
+
+    session = Session()
+    dataset_id = load(session, tmp_path, "a.csv", 3)
+    add_groups(session, dataset_id, {'A': {'num': [0, 1]}})
+    batch_id = session.plot(CurveRequest(dataset_id=dataset_id, by='group'))
+    add_groups(session, dataset_id, {'B': {'num': [2]}})                            # 画完以后加的组不出现
+    request = session.batches[batch_id].recipe.request
+    assert isinstance(request, CurveRequest)
+
+    view = batch_edit_view(session, batch_id)
+    assert view['kind'] == 'curve' and view['form'] == curve_values(request)
+    assert view['form']['layers'][0].get('id') == 'L1'
+    dataset = session.entry(dataset_id).dataset
+    assert view['data'] == {'dataset': {'id': dataset_id, 'name': 'a.csv'}, 'samples': sample_items(dataset),
+                            'channels': channel_items(dataset), 'groups': [{'name': 'A', 'num': [0, 1]}]}
+    assert (view['batch_id'], view['revision'], view['can_undo']) == (batch_id, 0, False)
+
+    session.propose_batch(batch_id, 0, replace(request, legend_title='T'))
+    assert batch_edit_view(session, batch_id)['can_undo'] is True
+
+    bars = session.plot(BarRequest(dataset_id=dataset_id, reduce='mean'))
+    assert batch_edit_view(session, bars)['kind'] == 'bar'
+
+    issues = [EditIssue(ref=FigureRef('group', 'A'), target=('figure',), fields=(), reason='figure_missing'),
+              EditIssue(ref=FigureRef('sample', 2), target=('curve', 2, 'L1'), fields=('label',), reason='layer_missing',
+                        index=3)]
+    assert [edit_issue_values(issue) for issue in issues] == [
+        {'ref': {'kind': 'group', 'key': 'A'}, 'target': ('figure',), 'fields': [], 'code': 'figure_missing'},
+        {'ref': {'kind': 'sample', 'key': 2}, 'target': ('curve', 2, 'L1'), 'fields': ['label'],
+         'code': 'layer_missing', 'queue_index': 3}]

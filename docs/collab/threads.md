@@ -24,7 +24,7 @@
 | `2026-12-01-tools-preprocessing` | 拆分并接入收集器与重排工具，复用现有的分组配置生成 | 第 1、2 期已交付；第 3 期 Session 已支持一并编组，[前端界面](threads/2026-12-02.md#2026-12-02--预处理工具整合--前端--交付第-3-期界面)和[后端接线](threads/2026-12-02.md#2026-12-02--预处理工具整合--后端--交付第-3-期接线)已交付，待用户真实桌面验收；独立 Reorder 作为过渡，主程序验收后安排退役 | [12-01 前端提议](threads/2026-12-01.md#2026-12-01--预处理工具整合--前端--提议) |
 | `2026-12-02-plotly-window-blackout` | Windows 下主窗口最大化后 Plotly 画布黑屏 | 12-02 兜底和页面改从内存加载已交付、用户验收通过；图窗标题为空待前端回复；WebGL 排进内核计划，[前端兼容性检测已交付](threads/2026-12-02.md#2026-12-02--plotly-主窗口状态切换黑屏--前端--交付webgl-兼容性检测) | [12-02 前端提议](threads/2026-12-02.md#2026-12-02--plotly-主窗口状态切换黑屏--前端--提议) |
 | `2026-12-02-gui-app-layer` | 应用层 `app.py`：进程级的事（启动顺序、全进程服务）集中到一处 | 后端提议，等前端回复后交用户定稿 | [12-02 后端提议](threads/2026-12-02.md#2026-12-02--应用层-apppy--后端--提议) |
-| `2026-12-05-d04-figure-edit` | D04 绘图结果编辑，涉及批次和单图两类窗口与修改队列 | [主方案已定](threads/2026-12-05.md#d04-backend-final)，L44 → L41 → D04。[L44 已验收](threads/2026-12-05.md#d04-backend-l44-done)，[2.0 文档已迁移](threads/2026-12-05.md#d04-frontend-l44-docs)。[L41 队列已定稿](threads/2026-12-05.md#d04-backend-queue-final)，后端做第 3 步。前端已交付[图层标识传递和结果类型 API 登记](threads/2026-12-05.md#d04-frontend-layer-id-and-api)；L41 第 1～4 步完成，新增 [batch 模块](threads/2026-12-05.md#d04-backend-batch-module)，[第三方复验已修](threads/2026-12-05.md#d04-backend-l41-review-fix)，后端下一步第 5 步柱状图编辑 | [12-05 前端提议](threads/2026-12-05.md#d04-frontend-proposal) |
+| `2026-12-05-d04-figure-edit` | D04 绘图结果编辑，涉及批次和单图两类窗口与修改队列 | [主方案已定](threads/2026-12-05.md#d04-backend-final)，[L44 已验收](threads/2026-12-05.md#d04-backend-l44-done)，[L41 已验收](threads/2026-12-06.md#d04-backend-l41-api-decision)。[编辑窗口组件已交付](threads/2026-12-06.md#d04-frontend-edit-windows)，待 Session 与图窗接线联调；[后端已交付 Session 与接线](threads/2026-12-06.md#d04-backend-wiring-delivery)，待用户真实桌面验收 | [12-05 前端提议](threads/2026-12-05.md#d04-frontend-proposal) |
 
 ## 已结束的主题
 
@@ -59,6 +59,7 @@
 | 2026-12-03 | [`threads/2026-12-03.md`](threads/2026-12-03.md) | 版本收尾、第三方审查按轮归档、第三方审阅 2026-12-03 的两端修复 |
 | 2026-12-04 | [`threads/2026-12-04.md`](threads/2026-12-04.md) | 统一编组工作台 R6 前端第 2 步、后端第 3 步、前端精修 P1～P5 与第 4 步清理；两端计划整理；协作 MCP 提议的后端意见 |
 | 2026-12-05 | [`threads/2026-12-05.md`](threads/2026-12-05.md) | D04 双击修改单图的首版范围与接口讨论 |
+| 2026-12-06 | [`threads/2026-12-06.md`](threads/2026-12-06.md) | L41 单图编辑交付及 API 登记、D04 编辑窗口数据提议 |
 
 [language-start]: threads/2026-12-03.md#2026-12-03--库的语言支持--后端--通知共同文件与新公开接口
 [language-d29]: threads/2026-12-04.md#2026-12-04--桌面语言支持-d29--前端--交付

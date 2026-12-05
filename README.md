@@ -345,7 +345,7 @@ Plotly 的结果和 Matplotlib 一样，每个图键是一张独立的图。
 分组独立绘制（`by='group'`）和每个样品一张（`by='sample'`）的多张图用 `add_page_slider()` 翻页，返回 `PlotlyPages`：
 
 - `'single'`（默认）：每页就是那张独立的图，保留自己的坐标轴、单位和尺寸。交给 `write_fit_html()` 输出翻页网页，网页底部的翻页条一次显示一页。
-- `'cumulative'`：各页重画进一张合成图 `pages.fig`，第 i 档把第一页到第 i 页叠在同一套坐标轴上。合成图只有一套坐标轴和外观，各页整张图层面的设置（后端、图尺寸、回调、版式、单位、负号轴、颜色条）必须相同，否则报错并指出是哪一页。
+- `'cumulative'`：各页重画进一张合成图 `pages.fig`，第 i 档把第一页到第 i 页叠在同一套坐标轴上。合成图共用坐标轴和外观。若各页的图尺寸、版式等整图设置不兼容，报错会列出受影响的页键和设置。
 
 `slider_formatter` 调整 Plotly 滑块的外观，用于曲线滑块和累积翻页。单页翻页的控件由网页统一绘制。
 Plotly 滑块切换时，整图回调附加的参考线等保留各自的可见性。
@@ -354,6 +354,8 @@ Plotly 滑块切换时，整图回调附加的参考线等保留各自的可见�
 pages = DataPlotter(data, backend="plotly").plot(Layer(1, 2), by="sample").add_page_slider()
 write_fit_html(pages, "pages.html", initial_page=2)    # 打开时停在样品 2
 ```
+
+绘图后可以从 `plotlib.figure_editor` 导入 `FigureEditor`，按图键修改指定结果的轴标题、图幅或样式等设置。桌面程序也提供批次与单图编辑。 [绘图指南](docs/api/plotting.rst) · [桌面程序指南](docs/api/desktop.rst)
 
 ### 后端限制
 

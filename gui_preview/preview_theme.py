@@ -27,6 +27,7 @@ SURFACE = "#f8fafc"
 
 
 class MainWindow(QMainWindow):
+    """用示例应力–应变曲线预览主题、字体和导出外观。"""
     def __init__(self, latin_family="sans-serif"):
         super().__init__()
         self.setWindowTitle(ui_text("theme_preview.title"))
@@ -195,6 +196,7 @@ class MainWindow(QMainWindow):
 
 
 def main():
+    """配置界面语言和字体，再启动主题预览。"""
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("--language", choices=LANGUAGES, default=DEFAULT_LANGUAGE)
     args, qt_args = parser.parse_known_args()
@@ -202,7 +204,7 @@ def main():
     app = QApplication(qt_application_args([sys.argv[0], *qt_args]))
     app.setStyle("Fusion")
     latin_family = configure_fonts(app)
-    # Matplotlib can miss fonts installed only for the current Windows user.
+    # 在 Matplotlib 中补注册仅为当前 Windows 用户安装的字体。
     for font_file in user_inter_fonts():
         font_manager.fontManager.addfont(font_file)
     window = MainWindow(latin_family)

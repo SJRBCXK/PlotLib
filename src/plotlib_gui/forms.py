@@ -6,7 +6,9 @@
 
 - ``curve_request`` / ``bar_request``：用户点「绘制」时，把表单的值转成设置，交给 ``Session.plot``；
 - ``curve_values`` / ``bar_values``：重开设置窗口时，把设置转回表单的值，交给表单的 ``set_values`` 回填；
-- ``initial_curve_values`` / ``initial_bar_values``：首次打开、没有设置可以回填时，按库的默认值和数据集的通道给出完整的值。
+- ``initial_curve_values`` / ``initial_bar_values``：首次打开、没有设置可以回填时，按库的默认值和数据集的通道给出完整的值；
+- ``figure_patch``、``figure_ref``：单图编辑窗口提交的局部修改和图的身份 → 库的 ``FigurePatch``、``FigureRef``
+  （回填方向在 ``views.figure_edit_view``）。
 
 嵌套样式（坐标轴、线、边框、图例、刻度、柱样式）的键与库样式类的字段同名，用一对通用函数按字段名转换
 （``_style`` / ``_style_values``），只有几处特例手写。字段名是否一致由 ``tests/gui/test_gui_forms.py`` 的防漂移测试保证。
@@ -32,13 +34,16 @@ from dataclasses import fields, replace
 from types import UnionType
 from typing import Any, Literal, TypeAliasType, Union, cast, get_args, get_origin, get_type_hints
 
-from plotlib.plot_spec import (AxisStyle, BarStyle, ColorbarStyle, CurveKind, FrameStyle, Layer, LegendStyle,
-                               LineStyle, ScatterMap, TickStyle)
+from plotlib.figure_editor import (AppearanceChanges, BarChanges, CurveChanges, FigureChanges, FigurePatch,
+                                   MemberChanges)
+from plotlib.plot_spec import (AxisStyle, BarStyle, ColorbarStyle, CurveKind, FigureRef, FrameStyle, Layer,
+                               LegendStyle, LineStyle, ScatterMap, ScatterStyle, TickStyle)
 
 from .errors import DesktopValueError
 from .requests import BarRequest, CurveRequest, PlotAppearanceSettings
 from .view_types import (AppearanceValues, AxisValues, BarFormValues, BarSeriesStyleEntry, BarStyleValues,
-                         ColorbarValues, CurveFormValues, LayerValues, ScatterMapValues)
+                         ColorbarValues, CurveFormValues, FigureEditPatchValues, FigureKindValue, FigureRefValues,
+                         LayerValues, ScatterMapValues)
 
 # 表单不开放的字段：设置里有值时转不回表单（界面按样品和分组配色，不给单条线指定颜色）
 _EXCLUDED: dict[type, frozenset[str]] = {LineStyle: frozenset({'color'})}
@@ -85,22 +90,28 @@ def curve_values(request: CurveRequest) -> CurveFormValues:
 
 
 def _layer(values: LayerValues) -> Layer:
+    """表单的图层值 → ``Layer``；标识原样带上，缺省或 None 留给 Session 分配。"""
     mapping = values['mapping']
     return _build(Layer, {
         'x': values['x'], 'y': values['y'], 'kind': values['kind'], 'side': values['side'],
         'neglog_x': values['neglog_x'], 'neglog_y': values['neglog_y'],
         'mapping': None if mapping is None else _build(ScatterMap, {
             'color': mapping['color'], 'size': mapping['size'], 'size_range': tuple(mapping['size_range'])}),
+        'id': values.get('id'),
     })
 
 
 def _layer_values(layer: Layer) -> LayerValues:
+    """``Layer`` → 表单的图层值；有标识时写进 ``id``（表单原样带着、不显示），没有就不写这个键。"""
     mapping: ScatterMapValues | None = None
     if layer.mapping is not None:
         mapping = {'color': layer.mapping.color, 'size': layer.mapping.size,
                    'size_range': list(layer.mapping.size_range)}
-    return {'x': layer.x, 'y': layer.y, 'kind': layer.kind, 'side': layer.side,
-            'neglog_x': layer.neglog_x, 'neglog_y': layer.neglog_y, 'mapping': mapping}
+    values: LayerValues = {'x': layer.x, 'y': layer.y, 'kind': layer.kind, 'side': layer.side,
+                           'neglog_x': layer.neglog_x, 'neglog_y': layer.neglog_y, 'mapping': mapping}
+    if layer.id is not None:
+        values['id'] = layer.id
+    return values
 
 
 def _colorbar(values: ColorbarValues) -> ColorbarStyle:
@@ -169,6 +180,81 @@ def _bar_styles(entries: list[BarSeriesStyleEntry]) -> tuple[tuple[int, BarStyle
     if all(isinstance(key, str) for key in keys):
         return cast(tuple[tuple[str, BarStyle], ...], pairs)
     raise ValueError(f"柱样式的系列键要么全是整数（样品、通道），要么全是字符串（分组），不能混用：{keys}")
+
+
+# ============================================================================
+# 单图编辑：表单局部修改转为内核补丁
+# ============================================================================
+
+def figure_ref(values: FigureRefValues) -> FigureRef:
+    """图的身份：表单值 → ``FigureRef``。"""
+    return FigureRef(values['kind'], values['key'])
+
+
+def figure_ref_values(ref: FigureRef) -> FigureRefValues:
+    """图的身份：``FigureRef`` → 表单值。"""
+    return {'kind': cast(FigureKindValue, ref.kind), 'key': ref.key}
+
+
+def figure_patch(values: FigureEditPatchValues, layer_kinds: Mapping[str, CurveKind]) -> FigurePatch:
+    """
+    单图编辑窗口提交的局部修改 → ``FigurePatch``。
+
+    缺键沿用已有修改，``None`` 清除整个字段的单图覆盖，文字字段传 ``''`` 表示隐藏。
+    轴和颜色条范围按二元组传递，保留 ``(None, None)`` 的双端自动语义。
+    曲线样式按 *layer_kinds* （``{图层标识: 画法}``）选 ``LineStyle`` 或 ``ScatterStyle``；标识不在里面时按折线，
+    由编辑器报目标不在。值合不合法由编辑器校验。
+    """
+    figure = cast(Mapping[str, Any], values.get('figure', {}))
+    changes = {name: _figure_change(name, value) for name, value in figure.items()}
+    return FigurePatch(
+        figure=FigureChanges(**changes),
+        members=tuple(MemberChanges(sample=member['sample'],
+                                    **{name: _tuplify_all(value) for name, value in member.items() if name != 'sample'})
+                      for member in values.get('members', [])),
+        curves=tuple(CurveChanges(sample=curve['sample'], layer=curve['layer'],
+                                  **_edit_target(curve, ScatterStyle if layer_kinds.get(curve['layer']) == 'scatter'
+                                                 else LineStyle))
+                     for curve in values.get('curves', [])),
+        bars=tuple(BarChanges(series=bar['series'], key=bar['key'], **_edit_target(bar, BarStyle))
+                   for bar in values.get('bars', [])),
+    )
+
+
+_FIGURE_STYLES: dict[str, type] = {'x_axis': AxisStyle, 'y_axis': AxisStyle, 'y2_axis': AxisStyle,
+                                   'colorbar': ColorbarStyle}
+
+
+def _figure_change(name: str, value: Any) -> Any:
+    """整张图的一个字段：None 照传（清除）；轴、颜色条、外观换成库的对象；其余 list 转 tuple。"""
+    if value is None:
+        return None
+    if name in _FIGURE_STYLES:
+        return _edit_style(_FIGURE_STYLES[name], value)
+    if name == 'appearance':
+        return AppearanceChanges(**{key: _style(_NESTED_APPEARANCE[key], item) if key in _NESTED_APPEARANCE
+                                    else _tuplify_all(item) for key, item in value.items() if item is not None})
+    return _tuplify_all(value)
+
+
+def _edit_target(change: Mapping[str, Any], style_type: type) -> dict[str, Any]:
+    """成员以外的目标（曲线、柱系列）写了的 ``style``、``label``：样式换成 *style_type*，None 照传。"""
+    result: dict[str, Any] = {}
+    if 'style' in change:
+        result['style'] = None if change['style'] is None else _edit_style(style_type, change['style'])
+    if 'label' in change:
+        result['label'] = change['label']
+    return result
+
+
+def _edit_style[S](cls: type[S], values: Mapping[str, Any]) -> S:
+    """单图修改里的样式字典 → 样式对象：只收写了的字段，list 和 tuple 原样转成 tuple（两端都空的范围也保留）。"""
+    return _build(cls, {name: _tuplify_all(value) for name, value in values.items() if value is not None})
+
+
+def _tuplify_all(value: Any) -> Any:
+    """list → tuple，tuple 原样；和 `_tuplify` 不同，两端都空的范围也保留成 ``(None, None)``。"""
+    return tuple(value) if isinstance(value, list) else value
 
 
 # ============================================================================

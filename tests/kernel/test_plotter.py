@@ -852,7 +852,7 @@ def test_failed_plot_closes_its_figure(eis_dataset):
 
 
 # ══════════════════════════════════════════════
-# 结果容器（L44）：绘图方法返回按后端划分的结果，plotter 不存结果
+# 结果容器：各后端的绘图调用分别返回独立结果
 # ══════════════════════════════════════════════
 BACKENDS: tuple[Backend, ...] = ('matplotlib', 'plotly')
 

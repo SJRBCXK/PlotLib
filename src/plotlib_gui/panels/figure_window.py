@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QMdiArea,
     QMdiSubWindow,
+    QPushButton,
     QSizeGrip,
     QToolButton,
     QVBoxLayout,
@@ -30,7 +31,9 @@ from PySide6.QtWidgets import (
 )
 
 from plotlib_gui.i18n import ui_text
+from plotlib_gui.panels.edit_dialogs import format_edit_fields
 from plotlib_gui.theme.qt_theme import ElidedLabel, plain_tooltip, render_hidpi_icon
+from plotlib_gui.view_types import PageMismatchValues
 
 _TITLE_HEIGHT = 36
 _MINIMIZED_WIDTH = 204
@@ -223,6 +226,8 @@ class FigureWindow(QMdiSubWindow):
     """为由外部提供的画布和工具栏管理 MDI 子窗口外观。"""
     closed = Signal(object)
     activated = Signal(object)
+    edit_requested = Signal(object)
+    open_page_requested = Signal(object)
 
     def __init__(self, title: str = ""):
         super().__init__()
@@ -241,8 +246,25 @@ class FigureWindow(QMdiSubWindow):
 
         self._toolbar_host = QFrame()
         self._toolbar_host.setObjectName("figureToolbar")
-        self._toolbar_layout = QVBoxLayout(self._toolbar_host)
+        self._toolbar_layout = QHBoxLayout(self._toolbar_host)
         self._toolbar_layout.setContentsMargins(0, 0, 0, 0)
+        self._toolbar_layout.setSpacing(8)
+        self._stale_pages = ElidedLabel()
+        self._stale_pages.setProperty("role", "empty")
+        self._stale_pages.hide()
+        self._edit = QPushButton(ui_text("edit.figure"))
+        self._edit.setProperty("variant", "neutral")
+        self._edit.setAutoDefault(False)
+        self._edit.clicked.connect(self.request_edit)
+        self._edit.hide()
+        self._open_page = QPushButton(ui_text("edit.open_page"))
+        self._open_page.setProperty("variant", "neutral")
+        self._open_page.setAutoDefault(False)
+        self._open_page.clicked.connect(self._request_independent_page)
+        self._open_page.hide()
+        self._toolbar_layout.addWidget(self._stale_pages, 1)
+        self._toolbar_layout.addWidget(self._open_page)
+        self._toolbar_layout.addWidget(self._edit)
         self._toolbar_host.hide()
 
         self._canvas_host = QWidget()
@@ -265,6 +287,36 @@ class FigureWindow(QMdiSubWindow):
     def set_window_id(self, window_id: int | str):
         """设置激活及关闭信号所携带的窗口标识。"""
         self._window_id = window_id
+
+    def set_editing_enabled(self, enabled: bool, *, choose_page: bool = False):
+        """启用图窗编辑按钮，多页结果用明确的选页措辞。"""
+        self._edit.setText(ui_text("edit.choose_page" if choose_page else "edit.figure"))
+        self._edit.setVisible(enabled)
+        self._update_toolbar_visibility()
+
+    def request_edit(self):
+        """将编辑目标交给接线层，也供画布双击后的接线回调调用。"""
+        if self._window_id is not None and not self._edit.isHidden() and not self.isMinimized():
+            self.edit_requested.emit(self._window_id)
+
+    def set_page_mismatch(self, mismatch: PageMismatchValues | None):
+        """标明旧累积画面过时，并显示受影响的独立页和设置。"""
+        message = "" if mismatch is None else ui_text(
+            "edit.pages_stale", pages=", ".join(map(str, mismatch["pages"])), fields=format_edit_fields(mismatch["fields"]),
+        )
+        self._stale_pages.set_full_text(message)
+        self._stale_pages.setAccessibleName(message)
+        self._stale_pages.setVisible(bool(message))
+        self._open_page.setVisible(bool(message))
+        self._update_toolbar_visibility()
+
+    def _request_independent_page(self):
+        if self._window_id is not None:
+            self.open_page_requested.emit(self._window_id)
+
+    def _update_toolbar_visibility(self):
+        visible = self._toolbar is not None or not self._edit.isHidden() or not self._stale_pages.isHidden()
+        self._toolbar_host.setVisible(visible and not self.isMinimized())
 
     def set_content(self, widget: QWidget):
         """把新的绘图控件装入内容区并移除先前内容。"""
@@ -289,9 +341,9 @@ class FigureWindow(QMdiSubWindow):
             self._toolbar.deleteLater()
         self._toolbar = widget
         if widget is not None:
-            self._toolbar_layout.addWidget(widget)
+            self._toolbar_layout.insertWidget(0, widget, 1)
             widget.show()
-        self._toolbar_host.setVisible(widget is not None and not self.isMinimized())
+        self._update_toolbar_visibility()
 
     def toggle_maximized(self):
         """在正常显示和最大化之间切换子窗口。"""
@@ -312,7 +364,7 @@ class FigureWindow(QMdiSubWindow):
         if self._minimized != minimized:
             self._minimized = minimized
             self._canvas_host.setVisible(not minimized)
-            self._toolbar_host.setVisible(self._toolbar is not None and not minimized)
+            self._update_toolbar_visibility()
             self._queue_arrangement()
         newly_active = active and not self._active
         self._active = active

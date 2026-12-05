@@ -81,10 +81,10 @@ def _font_pair(value: str | list[str] | None) -> tuple[str | None, str | None]:
 
 
 class AppearanceForm(QWidget):
-    """编辑图形尺寸、字体、图例、边框和刻度外观。"""
+    """编辑字体、图例、边框与刻度。批次模式还提供尺寸、分辨率和取行上限。"""
     changed = Signal(dict)
 
-    def __init__(self, *, include_lines: bool = True):
+    def __init__(self, *, include_lines: bool = True, batch_fields: bool = True):
         super().__init__()
         self._fields: dict[str, dict[str, _Field]] = {}
         self._choices: dict[ChoiceField, list[tuple[str, object]]] = {}
@@ -105,21 +105,22 @@ class AppearanceForm(QWidget):
         directions = ui_choices((("appearance.outward", "out"), ("appearance.inward", "in")))
         minor_labels = ui_choices((("appearance.hide", "none"), ("appearance.short", "short"), ("appearance.full", "full")))
 
-        self._add_page(ui_text("appearance.general"), "overall",
-            (ui_text("appearance.text_and_color"), [
-                ("font_latin", ui_text("appearance.font_latin"), latin_font),
-                ("font_chinese", ui_text("appearance.font_chinese"), chinese_font),
-                ("font_size", ui_text("appearance.font_size"), IntegerField(ui_text("common.default"))),
-                ("font_weight", ui_text("appearance.font_weight"), _text(ui_text("appearance.font_weight_hint"))),
-                ("cmap", ui_text("appearance.sample_color"), self._choice((name, name) for name in COLORMAPS)),
-            ]),
-            (ui_text("appearance.size_and_data"), [
+        fonts: list[tuple[str, str, _Field]] = [
+            ("font_latin", ui_text("appearance.font_latin"), latin_font),
+            ("font_chinese", ui_text("appearance.font_chinese"), chinese_font),
+            ("font_size", ui_text("appearance.font_size"), IntegerField(ui_text("common.default"))),
+            ("font_weight", ui_text("appearance.font_weight"), _text(ui_text("appearance.font_weight_hint"))),
+        ]
+        columns: list[_Column] = [(ui_text("appearance.text_and_color") if batch_fields else ui_text("appearance.general"), fonts)]
+        if batch_fields:
+            fonts.append(("cmap", ui_text("appearance.sample_color"), self._choice((name, name) for name in COLORMAPS)))
+            columns.append((ui_text("appearance.size_and_data"), [
                 ("fig_width", ui_text("appearance.figure_width"), self._fig_width),
                 ("fig_height", ui_text("appearance.figure_height"), self._fig_height),
                 ("dpi", "DPI", NumberField(ui_text("common.default"))),
                 ("plotrange", ui_text("appearance.point_limit"), IntegerField(ui_text("appearance.all_points"))),
-            ]),
-        )
+            ]))
+        self._add_page(ui_text("appearance.general"), "overall", *columns)
         if include_lines:
             self._add_page(ui_text("appearance.line_section"), "lines", ("", [
                 ("width", ui_text("common.line_width"), NumberField(ui_text("common.default"))),
@@ -184,7 +185,7 @@ class AppearanceForm(QWidget):
             family = deepcopy(self._saved_fonts)
         else:
             family = [latin or LATIN_DEFAULT, chinese] if chinese else latin
-        width, height = overall.pop("fig_width"), overall.pop("fig_height")
+        width, height = overall.pop("fig_width", None), overall.pop("fig_height", None)
         size = [width, height] if width is not None or height is not None else None
         # The field names and widget types are declared together in the form.
         return cast(AppearanceValues, {**overall, "font_family": family, "figsize": size, **values})
@@ -247,7 +248,7 @@ class AppearanceForm(QWidget):
             column.addLayout(form)
             column.addStretch()
             layout.addLayout(column, 1)
-        if section == "overall":
+        if section == "overall" and len(columns) == 2:
             layout.setStretch(0, 4)
             layout.setStretch(1, 3)
         self._pages.addWidget(page)
@@ -283,15 +284,15 @@ class AxisForm(QWidget):
     """编辑一根坐标轴的范围、尺度、颜色和刻度格式。"""
     changed = Signal(dict)
 
-    def __init__(self, direction: str = "y"):
+    def __init__(self, direction: str = "y", *, show_limits: bool = True):
         super().__init__()
         self._backend = "matplotlib"
+        self._show_limits = show_limits
         self._scale = ChoiceField()
         self._lower = NumberField(ui_text("common.auto"))
         self._upper = NumberField(ui_text("common.auto"))
         self._lower.setAccessibleName(ui_text("axis.lower"))
         self._upper.setAccessibleName(ui_text("axis.upper"))
-        limits = make_input_row((self._lower, 1), (make_label(ui_text("common.to"), "label"), 0), (self._upper, 1))
 
         self._format = QLineEdit()
         self._format.setPlaceholderText(ui_text("axis.format_example", direction=direction))
@@ -305,7 +306,13 @@ class AxisForm(QWidget):
 
         form = FormGrid(horizontal_spacing=16)
         form.add_row(ui_text("axis.scale"), self._scale)
-        form.add_row(ui_text("common.range"), limits)
+        if show_limits:
+            limits = make_input_row((self._lower, 1), (make_label(ui_text("common.to"), "label"), 0), (self._upper, 1))
+            form.add_row(ui_text("common.range"), limits)
+        else:
+            for endpoint in (self._lower, self._upper):
+                endpoint.setParent(self)
+                endpoint.hide()
         form.add_row(ui_text("axis.label_format"), self._format)
         form.add_row(ui_text("axis.scale_factor"), self._scaler)
         form.add_row(ui_text("axis.color"), self._color)
@@ -354,7 +361,7 @@ class AxisForm(QWidget):
     def input_complete(self) -> bool:
         """检查当前可用的轴数值项是否完整。"""
         return (
-            self._lower.input_complete() and self._upper.input_complete()
+            (not self._show_limits or self._lower.input_complete() and self._upper.input_complete())
             and (self._backend == "plotly" or self._scaler.input_complete())
         )
 

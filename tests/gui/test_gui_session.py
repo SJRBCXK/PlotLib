@@ -187,7 +187,7 @@ def test_session_actions_commit_then_notify(tmp_path):
     assert session.entry(1).name == 'a.csv' and session.entry(1).groups.names == []
     request = CurveRequest(dataset_id=1)
     assert session.plot(request) == 1
-    assert session.batches[1].recipe.request is request and session.last_curve is request
+    assert session.batches[1].recipe.request == request and session.last_curve == request   # 图层补了标识
     assert session.last_bar is None
     assert heard == [('datasets', 1, 0), ('batches', 1, 1), ('request', None, 1)]
 
@@ -211,7 +211,262 @@ def test_session_actions_commit_then_notify(tmp_path):
     # 失败没有占用编号：下一个仍是 2
     assert session.load(path, columns_per_sample=4) == 2
     assert session.plot(BarRequest(dataset_id=2, channels=(1, 2), reduce='mean')) == 2
-    assert session.last_bar is not None and session.last_curve is request     # 柱状图不改曲线图的「上次设置」
+    assert session.last_bar is not None and session.last_curve == request     # 柱状图不改曲线图的「上次设置」
+
+
+def test_plot_assigns_layer_ids(tmp_path):
+    """
+    首次绘图时会话为缺少标识的图层分配 ``L1``、``L2`` 等连续编号：
+    - 已有的标识原样保留，新分配的接在已有的 ``L`` 编号后面，不重复；
+    - 补好标识的设置就是批次的第一份设置，也是「上次提交的设置」，画出的图层带着同样的标识；
+    - 批次记录：设置栈只有这一份，各图队列为空，下一个编号记在配方里，版本从 0 开始；
+    - 柱状图没有图层，设置原样保存。
+    """
+    session = Session()
+    session.load(write_file(tmp_path, 'a.csv', 4), columns_per_sample=4)
+
+    def ids(request):
+        assert isinstance(request, CurveRequest)
+        return [layer.id for layer in request.layers]
+
+    batch_id = session.plot(CurveRequest(dataset_id=1, by='sample',
+                                         layers=(Layer(0, 1), Layer(0, 2, side='right'))))
+    batch = session.batches[batch_id]
+    assert ids(batch.recipe.request) == ['L1', 'L2']
+    assert batch.recipe.requests == (batch.recipe.request,) and batch.recipe.request is session.last_curve
+    assert [layer.id for layer in batch.figures.origin.layers] == ['L1', 'L2']  # pyright: ignore[reportAttributeAccessIssue]
+    assert (batch.recipe.figure_patches, batch.recipe.next_layer, batch.revision) == ({}, 3, 0)
+
+    kept = session.batches[session.plot(CurveRequest(dataset_id=1, by='sample',
+                                                     layers=(Layer(0, 1, id='L5'), Layer(0, 2))))]
+    assert ids(kept.recipe.request) == ['L5', 'L6'] and kept.recipe.next_layer == 7
+
+    bars = BarRequest(dataset_id=1, channels=(1, 2), reduce='mean')
+    assert session.batches[session.plot(bars)].recipe.request is bars
+
+
+def test_edit_figure_apply_undo_restore(tmp_path):
+    """
+    应用、撤销和恢复从批次底稿重画目标图，保留同容器中的其他图。
+    这张图的修改队列记在配方里，版本加一，旧图释放，通知一次 ``('batches', 批次号)``。
+    失败（版本过期、图的身份对不上、修改不合法、撤销或恢复空队列）：报错，配方、图、版本、通知、图窗都不变。
+    """
+    from conftest import xy_curves
+    from plotlib.errors import PlotlibError
+    from plotlib.figure_editor import FigureChanges, FigurePatch, MemberChanges
+    from plotlib.plot_spec import FigureRef
+    from plotlib_gui.records import FigureEditOutcome
+
+    session = Session()
+    session.load(write_file(tmp_path, 'a.csv', 4), columns_per_sample=4)
+    batch_id = session.plot(CurveRequest(dataset_id=1, by='sample'))
+    batch = session.batches[batch_id]
+    heard = []
+    session.subscribe(lambda topic, item_id: heard.append((topic, item_id)))
+    ref, original = FigureRef('sample', 1), batch.figures[1]
+    others = {key: batch.figures[key] for key in (0, 2, 3)}
+
+    first = FigurePatch(figure=FigureChanges(name='样品一'), members=(MemberChanges(sample=1, rows=2),))
+    assert session.edit_figure(batch_id, 0, ref, first) == FigureEditOutcome(skipped=(), mismatch=None)
+    edited = batch.figures[1]
+    assert edited.spec.name == '样品一' and [len(curve.x) for curve in xy_curves(edited)] == [2]
+    assert all(batch.figures[key] is drawn for key, drawn in others.items())
+    assert (batch.recipe.figure_patches, batch.revision, heard) == ({ref: (first,)}, 1, [('batches', batch_id)])
+    assert not plt.fignum_exists(original.fig.number) and plt.fignum_exists(edited.fig.number)
+
+    second = FigurePatch(figure=FigureChanges(legend_title=''))
+    session.edit_figure(batch_id, 1, ref, second)
+    session.undo_figure(batch_id, 2, ref)
+    assert (batch.recipe.figure_patches, batch.figures[1].spec.name, batch.revision) == ({ref: (first,)}, '样品一', 3)
+    session.restore_figure(batch_id, 3, ref)
+    assert (batch.recipe.figure_patches, batch.figures[1].spec.name, batch.revision) == ({}, 'S1', 4)
+
+    def snapshot():
+        return batch.recipe, dict(batch.figures), batch.revision, len(heard), plt.get_fignums()
+
+    failures = [
+        (lambda: session.edit_figure(batch_id, 3, ref, first), ValueError),                         # 版本过期
+        (lambda: session.edit_figure(batch_id, 4, FigureRef('all', 1), first), KeyError),          # 分图方式不对
+        (lambda: session.edit_figure(batch_id, 4, FigureRef('sample', 9), first), KeyError),        # 没有这张图
+        (lambda: session.edit_figure(batch_id, 4, ref, FigurePatch(figure=FigureChanges(name=''))), ValueError),
+        (lambda: session.undo_figure(batch_id, 4, ref), PlotlibError),                              # 队列是空的
+        (lambda: session.restore_figure(batch_id, 4, ref), PlotlibError),
+    ]
+    for action, error in failures:
+        before = snapshot()
+        with pytest.raises(error):
+            action()
+        assert snapshot() == before
+
+
+def test_edit_figure_recomposes_plotly_pages(tmp_path):
+    """
+    Plotly 多页：单图修改后按批次的累积开关重新合成「全部页」。整张图层面的修改让累积合成失败时，
+    修改照常提交，回传并记下受影响的页和设置，「全部页」保留旧的合成（已过时）；恢复后重新合成、清掉记录。
+    只有一张图并加了累积曲线滑块时，换图后滑块自动补装。
+    """
+    from plotlib.figure_editor import FigureChanges, FigurePatch, MemberChanges
+    from plotlib.plot_spec import FigureRef
+    from plotlib_gui.records import PageMismatch
+
+    session = Session()
+    session.load(write_file(tmp_path, 'a.csv', 4), columns_per_sample=4)
+    batch_id = session.plot(CurveRequest(dataset_id=1, backend='plotly', by='sample', accumulate=True))
+    batch, ref = session.batches[batch_id], FigureRef('sample', 1)
+
+    session.edit_figure(batch_id, 0, ref, FigurePatch(figure=FigureChanges(name='乙')))
+    assert batch.pages is not None and (batch.pages.mode, batch.pages.labels) == ('cumulative', ('S0', '乙', 'S2', 'S3'))
+    assert batch.page_mismatch is None
+    stale = batch.pages
+    outcome = session.edit_figure(batch_id, 1, ref, FigurePatch(figure=FigureChanges(figsize=(5.0, 3.0))))
+    assert outcome.mismatch == batch.page_mismatch == PageMismatch(pages=(1,), fields=('figsize',))
+    assert batch.pages is stale and batch.figures[1].figsize == (5.0, 3.0)
+    session.restore_figure(batch_id, 2, ref)
+    assert batch.page_mismatch is None and batch.pages is not stale and batch.pages.labels[1] == 'S1'
+
+    single = session.plot(CurveRequest(dataset_id=1, backend='plotly', accumulate=True))
+    session.edit_figure(single, 0, FigureRef('all', 'main'), FigurePatch(members=(MemberChanges(sample=0, rows=2),)))
+    assert len(session.batches[single].figures['main'].fig.layout.sliders) == 1
+
+
+def sample_batch(tmp_path):
+    """4 个样品、每个样品一张图（图层 L1）的 Session，返回 (session, 批次号, 每次通知的记录)。"""
+    session = Session()
+    session.load(write_file(tmp_path, 'a.csv', 4), columns_per_sample=4)
+    batch_id = session.plot(CurveRequest(dataset_id=1, by='sample'))
+    heard = []
+    session.subscribe(lambda topic, item_id: heard.append((topic, item_id)))
+    return session, batch_id, heard
+
+
+def test_batch_edit_commits_without_skips(tmp_path):
+    """
+    批次编辑在所有单图改动都可重放时直接提交：
+    - 新设置压进设置栈，新图层接着分配标识（撤销后也不重用），整批重画，各图的单图修改照常重放；
+    - 版本加一、旧图全部释放、通知一次；
+    - 撤销去掉最后一份设置，恢复回到第一份设置；单图队列一项不动（两类撤销互相独立）。
+    """
+    from dataclasses import replace
+
+    from conftest import xy_curves
+    from plotlib.figure_editor import FigurePatch, MemberChanges
+    from plotlib.plot_spec import FigureRef
+    from plotlib_gui.records import BatchProposal
+
+    session, batch_id, heard = sample_batch(tmp_path)
+    batch = session.batches[batch_id]
+    ref, rows = FigureRef('sample', 1), FigurePatch(members=(MemberChanges(sample=1, rows=2),))
+    session.edit_figure(batch_id, 0, ref, rows)
+    first = batch.recipe.request
+    assert isinstance(first, CurveRequest)
+    old_numbers = [drawn.fig.number for drawn in batch.figures.values()]
+    heard.clear()
+
+    def ids():
+        request = batch.recipe.request
+        assert isinstance(request, CurveRequest)
+        return [layer.id for layer in request.layers]
+
+    two_layers = replace(first, layers=(*first.layers, Layer(0, 2, side='right')))
+    assert session.propose_batch(batch_id, 1, two_layers) == BatchProposal(confirmation=None, issues=(), mismatch=None)
+    assert (len(batch.recipe.requests), ids(), batch.recipe.next_layer, batch.revision) == (2, ['L1', 'L2'], 3, 2)
+    assert batch.recipe.figure_patches == {ref: (rows,)}
+    assert [len(curve.x) for curve in xy_curves(batch.figures[1])] == [2, 2]       # 单图修改照常重放到两层上
+    assert not any(plt.fignum_exists(number) for number in old_numbers) and heard == [('batches', batch_id)]
+
+    assert session.propose_batch_undo(batch_id, 2).confirmation is None
+    assert (len(batch.recipe.requests), ids(), batch.revision) == (1, ['L1'], 3)
+    assert [len(curve.x) for curve in xy_curves(batch.figures[1])] == [2]
+    session.propose_batch(batch_id, 3, two_layers)
+    assert ids() == ['L1', 'L3']                                                  # L2 不重用
+    session.propose_batch(batch_id, 4, replace(first, legend_title='T'))
+    assert session.propose_batch_restore(batch_id, 5).confirmation is None
+    assert (batch.recipe.requests, batch.recipe.figure_patches, batch.revision) == ((first,), {ref: (rows,)}, 6)
+
+
+def test_batch_edit_confirms_skips_with_the_same_candidate(tmp_path):
+    """
+    批次编辑让单图修改被跳过时先不提交：返回确认标识和跳过清单（按图的身份，整张图消失记 ``figure_missing``），
+    批次、图、版本、通知都不变，候选只在 Session 里。确认时换上同一个候选；取消、候选过期都释放候选的图。
+    之后撤销批次修改让目标回来，被跳过的单图修改照常生效。
+    """
+    from dataclasses import replace
+
+    from plotlib.figure_editor import CurveChanges, FigureChanges, FigurePatch
+    from plotlib.plot_spec import FigureRef
+    from plotlib_gui.records import EditIssue
+
+    session, batch_id, heard = sample_batch(tmp_path)
+    batch = session.batches[batch_id]
+    one, two = FigureRef('sample', 1), FigureRef('sample', 2)
+    session.edit_figure(batch_id, 0, one, FigurePatch(figure=FigureChanges(name='样品一')))
+    session.edit_figure(batch_id, 1, two, FigurePatch(curves=(CurveChanges(sample=2, layer='L1', label='乙'),)))
+    first = batch.recipe.request
+    assert isinstance(first, CurveRequest)
+    heard.clear()
+
+    def snapshot():
+        return batch.recipe, dict(batch.figures), batch.revision, len(heard)
+
+    before, figures_before = snapshot(), plt.get_fignums()
+    proposal = session.propose_batch(batch_id, 2, replace(first, by='all'))
+    assert proposal.confirmation is not None and proposal.issues == (
+        EditIssue(ref=one, target=('figure',), fields=(), reason='figure_missing'),
+        EditIssue(ref=two, target=('figure',), fields=(), reason='figure_missing'))
+    assert snapshot() == before and len(plt.get_fignums()) > len(figures_before)
+    session.cancel_batch(proposal.confirmation)
+    assert plt.get_fignums() == figures_before
+    with pytest.raises(KeyError):
+        session.commit_batch(proposal.confirmation)                                 # 取消后不能再确认
+
+    proposal = session.propose_batch(batch_id, 2, replace(first, layers=(Layer(0, 2),)))   # 删掉 L1、新建 L2
+    assert proposal.issues == (EditIssue(ref=two, target=('curve', 2, 'L1'), fields=('label',), reason='layer_missing',
+                                         index=0),)
+    assert proposal.confirmation is not None
+    candidate = session.candidate_figures(proposal.confirmation)
+    session.commit_batch(proposal.confirmation)
+    assert all(batch.figures[key] is drawn for key, drawn in candidate.items())   # 换上的就是候选
+    assert (len(batch.recipe.requests), batch.revision, heard) == (2, 3, [('batches', batch_id)])
+    assert set(batch.recipe.figure_patches) == {one, two}                         # 单图队列一项不动
+
+    assert session.propose_batch_undo(batch_id, 3).confirmation is None           # L1 回来了，不再跳过
+    assert [curve.label for curve in batch.figures[2].spec.curves] == ['乙'] and batch.figures[1].spec.name == '样品一'
+
+    proposal = session.propose_batch(batch_id, 4, replace(first, by='all'))
+    session.edit_figure(batch_id, 4, one, FigurePatch(figure=FigureChanges(name='另一个')))   # 批次在确认前又改了
+    fignums = plt.get_fignums()
+    assert proposal.confirmation is not None
+    with pytest.raises(ValueError):
+        session.commit_batch(proposal.confirmation)
+    assert len(plt.get_fignums()) < len(fignums) and batch.revision == 5           # 过期的候选已释放，批次不变
+
+
+def test_batch_edit_rejects_changes_it_cannot_make(tmp_path):
+    """
+    批次编辑不能换数据集、后端或图的种类；设置不合法（库报错）、版本过期、没有可撤销的设置时报错。
+    失败时批次、版本、通知不变，也不留候选的图。
+    """
+    from dataclasses import replace
+
+    session, batch_id, heard = sample_batch(tmp_path)
+    session.load(write_file(tmp_path, 'b.csv', 4), columns_per_sample=4)
+    batch = session.batches[batch_id]
+    first = batch.recipe.request
+    heard.clear()
+    failures = [
+        lambda: session.propose_batch(batch_id, 0, replace(first, dataset_id=2)),
+        lambda: session.propose_batch(batch_id, 0, replace(first, backend='plotly')),
+        lambda: session.propose_batch(batch_id, 0, BarRequest(dataset_id=1, reduce='mean')),
+        lambda: session.propose_batch(batch_id, 0, replace(first, by='group')),        # 没有分组：库报错
+        lambda: session.propose_batch(batch_id, 1, replace(first, legend_title='T')),  # 版本过期
+        lambda: session.propose_batch_undo(batch_id, 0),                               # 只有一份设置
+        lambda: session.propose_batch_restore(batch_id, 0),
+    ]
+    for action in failures:
+        before = (batch.recipe, dict(batch.figures), batch.revision, len(heard), plt.get_fignums())
+        with pytest.raises(ValueError):
+            action()
+        assert (batch.recipe, dict(batch.figures), batch.revision, len(heard), plt.get_fignums()) == before
 
 
 def test_derive_dataset_reorders_and_renumbers(tmp_path):

@@ -78,6 +78,47 @@
    axes = make_axes_formatter(y=AxisStyle(limits=(0, None)))
    DataPlotter(data).plot(formatters=AxesFormatter(axes=axes))
 
+单图编辑
+--------
+
+用 :class:`~plotlib.figure_editor.FigureEditor` 选择一张图，将整图、成员、曲线或柱状图系列的改动
+打包为一次 :class:`~plotlib.figure_editor.FigurePatch`。省略的字段保留当前值，传入 ``None``
+恢复该字段组的继承值。轴标题和图例文字支持传入 ``''`` 来隐藏。以下示例在第一张图中更新 Y 轴标题，
+并让样品 0 只绘制前一行。
+
+.. testcode:: plots
+
+   from plotlib.figure_editor import FigureChanges, FigureEditor, FigurePatch, MemberChanges
+
+   figures = DataPlotter(data).plot(by="sample")
+   editor = FigureEditor.from_figures(figures, 0)
+   editor.apply(FigurePatch(
+       figure=FigureChanges(y_title="电压"),
+       members=(MemberChanges(sample=0, rows=1),),
+   ))
+   updated = figures.replaced(0, editor.draw().drawn)
+   print(len(updated[0].artist(0).get_xdata()), len(updated[1].artist(1).get_xdata()))
+   print(editor.state().figure["y_title"].edited)
+   editor.undo()
+   restored = updated.replaced(0, editor.draw().drawn)
+   print(len(restored[0].artist(0).get_xdata()))
+
+.. testoutput:: plots
+
+   1 2
+   True
+   2
+
+``state()`` 提供当前有效值和继承状态。``undo()`` 撤销最近一次提交，``restore()`` 清空这张图的修改队列。
+这两个操作更新队列，随后可用 ``draw()`` 重画。``replaced()`` 返回同类型的新容器，保留原图键顺序，
+并复用其余图。Matplotlib 的多个容器可能引用同一张图，关闭结果前应先完成对共享图的使用。
+
+如果重新绘制了批次，可将 ``editor.patches`` 传入 ``from_figures(..., patches=...)`` 重放。
+按 ``editor.ref`` 的分图方式和图键匹配新旧目标，避免将一类 ``'main'`` 图的改动应用到另一类。
+需要跨批次定位图层时，为 ``Layer(id=...)`` 指定稳定标识。省略时由库按位置分配标识，调整图层顺序可能改变其对应关系。
+渲染前可用 ``preview().skipped`` 查看目标消失或已不适用的旧改动。新修改由 ``check()`` 或 ``apply()`` 校验，
+校验失败时队列保留原状。``state()`` 的轴样式值反映单图覆盖，批次的轴回调设置由调用方保存。
+
 交互滑块与 HTML
 ---------------
 
@@ -135,3 +176,26 @@
 
    write_fit_html(interactive, "curves.html", title="样品曲线")
    write_fit_html(pages, "pages.html", initial_page=1)
+
+编辑一张 Plotly 图后，用 ``replaced()`` 替换目标页，再从新容器生成翻页结果。
+独立翻页会保留改过的尺寸和标题，累积翻页要求共享整图设置。合成不兼容时会报告
+``figures.page_mismatch``，报错值中的 ``pages`` 是与第一页不一致的图键，``fields`` 是不一致的设置字段。
+
+.. testcode:: plots
+
+   from plotlib import PlotlibError
+
+   key = 1
+   page_editor = FigureEditor.from_figures(figures, key)
+   page_editor.apply(FigurePatch(figure=FigureChanges(figsize=(5, 3))))
+   updated_pages = figures.replaced(key, page_editor.draw().drawn)
+   print(updated_pages.add_page_slider(mode="single").keys)
+   try:
+       updated_pages.add_page_slider(mode="cumulative")
+   except PlotlibError as error:
+       print(error.key, error.values["pages"], "figsize" in error.values["fields"])
+
+.. testoutput:: plots
+
+   (0, 1)
+   figures.page_mismatch [1] True

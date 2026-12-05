@@ -18,6 +18,8 @@ from plotlib_gui.panels.bar_plot_form import BarPlotForm
 from plotlib_gui.panels.collect import CollectWizard
 from plotlib_gui.panels.curve_plot_form import CurvePlotForm, default_layer
 from plotlib_gui.panels.data_views import DataPreview
+from plotlib_gui.panels.edit_dialogs import BatchEditConflictDialog, FigurePageDialog
+from plotlib_gui.panels.figure_edit import FigureEditDialog
 from plotlib_gui.panels.figure_window import FigureWindow, cascade_subwindows
 from plotlib_gui.panels.file_dialogs import ExportDialog
 from plotlib_gui.panels.reorder import GroupWorkbenchDialog, ReorderDialog
@@ -30,11 +32,13 @@ from plotlib_gui.view_types import (
     CurveFormValues,
     DatasetItem,
     ExportScope,
+    FigureEditViewValues,
     FigureKey,
     GroupConfigValues,
     GroupItem,
     PreviewColumnItem,
     ResultItem,
+    SampleItem,
     WindowState,
 )
 from plotlib_gui.views import group_planner
@@ -77,6 +81,7 @@ _DEMO_SAMPLE_IDS = {1: [0, 3, 4, 8, 11], 5: [0, 4, 8], 7: [2, 6]}
 
 
 def populate_dataset_preview(window: MainWindow):
+    """填充示例数据集目录，并用状态栏展示导入动作。"""
     window.dataset_list.set_datasets(_DEMO_DATASETS)
     window.dataset_list.set_current(1)
     window.status_strip.set_summary(ui_text("demo.datasets"))
@@ -86,6 +91,7 @@ def populate_dataset_preview(window: MainWindow):
 
 
 def populate_data_preview(window: MainWindow, *, show_on_start: bool = True):
+    """使用按需生成的示例列演示数值预览、缺失值与样品筛选。"""
     dialog: DataPreview | None = None
 
     def read_demo(row: int, sample: int, channel: int) -> float | int | None:
@@ -132,6 +138,7 @@ def populate_data_preview(window: MainWindow, *, show_on_start: bool = True):
 
 
 def populate_group_preview(window: MainWindow, state: str):
+    """在窗口中挂接示例分组及可交互的编组工作台。"""
     populate_dataset_preview(window)
     populate_data_preview(window, show_on_start=False)
     configs = dict(_DEMO_GROUP_CONFIGS)
@@ -208,6 +215,7 @@ def populate_curve_preview(
     on_plot: Callable[[CurveFormValues], None] | None = None, preview_appearance: bool = False,
     preview_accumulate: bool = False,
 ):
+    """以示例图层和数据集回填曲线表单，供预览布局及设置切换。"""
     def open_curve(default_kind: str):
         if default_kind not in ("line", "scatter"):
             return
@@ -271,6 +279,7 @@ def populate_curve_preview(
 def populate_bar_preview(
     window: MainWindow, *, show_on_start: bool = False, on_plot: Callable[[BarFormValues], None] | None = None,
 ):
+    """用有序通道和一项系列覆盖预览柱状图设置。"""
     def open_bars(kind: str):
         if kind != "bar":
             return
@@ -311,6 +320,7 @@ def populate_bar_preview(
 
 
 def populate_results_preview(window: MainWindow, export_preview: str | None = None):
+    """展示示例批次、图窗状态和对应的导出入口。"""
     populate_group_preview(window, "groups")
     batches: dict[int, ResultItem] = {
         1: {
@@ -534,9 +544,70 @@ def _preview_collection(window: MainWindow):
     dialog.open()
 
 
+def _preview_edit(window: MainWindow, state: str):
+    """构造可重复的编辑回填数据，供画廊和截图使用。"""
+    if state == "edit-pages":
+        FigurePageDialog([(7, "Voltage sweep"), (8, "Voltage sweep")], window, initial_key=8).show()
+        return
+    if state == "edit-conflict":
+        BatchEditConflictDialog({"confirmation": "preview", "issues": [
+            {"ref": {"kind": "sample", "key": 7}, "target": ("curve", 7, "layer-7"), "fields": ["style"],
+             "code": "layer_missing", "queue_index": 0},
+            {"ref": {"kind": "sample", "key": 8}, "target": ("figure",), "fields": [], "code": "figure_missing"},
+        ]}, window, titles={7: "S07 · Voltage sweep", 8: "S08 · Control"}).show()
+        return
+    samples: list[SampleItem] = [{"id": 7, "name": "S07 · Voltage sweep"}, {"id": 8, "name": "S08 · Control"}]
+    if state == "edit-batch":
+        dialog = CurvePlotForm(window)
+        layer = default_layer("line")
+        layer.update(id="layer-7", x=0, y=1)
+        form = dialog.values()
+        form.update(dataset=1, by="sample", layers=[layer])
+        dialog.set_batch_view({"batch_id": 2, "revision": 3, "kind": "curve", "form": form, "can_undo": True,
+                               "data": {"dataset": _DEMO_DATASETS[0], "samples": samples,
+                                        "channels": _DEMO_CHANNELS[1], "groups": _DEMO_GROUPS[1]}})
+        dialog.show()
+        return
+    view: FigureEditViewValues = {
+        "batch_id": 2, "revision": 3, "ref": {"kind": "sample", "key": 7}, "can_undo": True,
+        "figure": {
+            "name": {"value": "S07 · Voltage sweep", "edited": False},
+            "figsize": {"value": (10, 6), "edited": False},
+            "cmap": {"value": "viridis", "edited": False},
+            "appearance": {"value": {"font_size": 14}, "edited": False},
+            "x_title": {"value": "Time (s)", "edited": False},
+            "y_title": {"value": "Voltage (V)", "edited": False},
+            "legend_title": {"value": "Measurements", "edited": False},
+            "x_axis": {"value": {"limits": (0, 10)}, "edited": False, "range_mode": "inherit"},
+            "y_axis": {"value": {"limits": (None, None)}, "edited": True, "range_mode": "auto"},
+            "members": {"value": (7,), "edited": False},
+        },
+        "members": {7: {"rows": {"value": (2, 8), "edited": True}, "color": {"value": None, "edited": False}}},
+        "curves": [{"sample": 7, "layer": "layer-7", "kind": "scatter", "label": {"value": "S07", "edited": False},
+                    "style": {"value": {"filled": True, "size": 8, "marker": "circle"}, "edited": False}}],
+        "bars": [],
+        "options": {"backend": "plotly", "samples": samples, "axes": ["x_axis", "y_axis"], "layer_count": 1,
+                    "colorbar": True, "scatter_mapping": {"layer-7": {"color_mapped": True, "size_mapped": False}}},
+    }
+    view["figure"]["colorbar"] = {"value": {"cmap": "viridis", "limits": (0, 300), "title": "Frequency (Hz)"}, "edited": False}
+    if state == "edit-bar-figure":
+        view["ref"] = {"kind": "bars", "key": "main"}
+        view["options"].update(axes=["y_axis"], colorbar=False, layer_count=0)
+        view["figure"]["bar_mode"] = {"value": "group", "edited": False}
+        view["figure"]["bar_width"] = {"value": 0.8, "edited": False}
+        view["bars"] = [{"series": "sample", "key": 7, "label": {"value": "S07", "edited": False},
+                         "style": {"value": {"color": "#1e40af", "hatch": "slash", "edge_width": 1.2}, "edited": True}}]
+    FigureEditDialog(view, window).show()
+
+
 def build_preview(state: str) -> MainWindow:
+    """按状态构造工作台，延迟打开需要先显示主窗口的对话框。"""
     window = MainWindow()
     if state == "empty":
+        return window
+
+    if state in ("edit-batch", "edit-figure", "edit-bar-figure", "edit-conflict", "edit-pages"):
+        QTimer.singleShot(0, lambda: _preview_edit(window, state))
         return window
 
     if state == "derive":
@@ -599,6 +670,7 @@ def build_preview(state: str) -> MainWindow:
 
 
 def main():
+    """解析语言和示例状态，启动组件画廊。"""
     parser = argparse.ArgumentParser(description=ui_text("demo.title_preview"))
     parser.add_argument("--language", choices=LANGUAGES, default=DEFAULT_LANGUAGE)
     parser.add_argument(
@@ -607,6 +679,7 @@ def main():
             "empty", "busy", "success", "error", "windows", "dataset", "import", "groups",
             "group-workbench",
             "curve-line", "curve-scatter", "curve-plotly", "results", "results-cascade", "results-hidden", "bar", "appearance", "data-preview",
+            "edit-batch", "edit-figure", "edit-bar-figure", "edit-conflict", "edit-pages",
             "export", "export-plotly", "error-details", "reorder", "derive", "collect",
         ),
         default="empty",

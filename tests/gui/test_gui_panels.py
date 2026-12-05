@@ -34,7 +34,10 @@ from plotlib_gui.panels.figure_window import FigureWindow, _window_icon
 from plotlib_gui.panels.form_fields import ColorField, style_icon
 from plotlib_gui.panels.plot_style_dialog import AppearanceForm, AxisForm
 from plotlib_gui.theme.qt_theme import apply_theme, configure_fonts, plain_tooltip, qt_application_args
-from plotlib_gui.view_types import ChannelItem, DatasetItem, ExportScope, FigureKey, LayerValues, PreviewColumnItem, ResultItem
+from plotlib_gui.view_types import (
+    BatchEditDataValues, ChannelItem, DatasetItem, EditIssueTarget, ExportScope, FigureEditViewValues, FigureKey, LayerValues,
+    PreviewColumnItem, ResultItem,
+)
 
 
 @pytest.mark.parametrize(("system", "platform", "extra_args", "use_freetype"), [
@@ -66,6 +69,117 @@ def app():
         widget.deleteLater()
     application.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     application.processEvents()
+
+
+def test_batch_edit_forms_submit_current_revision_and_keep_plot_separate(app):
+    """批次回填锁定来源和绘图后端，编辑信号携带当前版本。"""
+    data: BatchEditDataValues = {
+        "dataset": {"id": 42, "name": "试样"},
+        "channels": [{"id": 0, "unit": "s"}, {"id": 1, "unit": "V"}],
+        "samples": [{"id": 7, "name": "样品 7"}],
+        "groups": [],
+    }
+    for form in (CurvePlotForm(), BarPlotForm()):
+        if isinstance(form, CurvePlotForm):
+            curve_values = form.values()
+            curve_values["dataset"] = 42
+            curve_values["layers"][0]["id"] = "layer-7"
+            form.set_batch_view({"batch_id": 2, "revision": 3, "kind": "curve", "data": data,
+                                 "form": curve_values, "can_undo": True})
+        else:
+            bar_values = form.values()
+            bar_values["dataset"] = 42
+            bar_values["channels"] = [1]
+            form.set_batch_view({"batch_id": 2, "revision": 3, "kind": "bar", "data": data,
+                                 "form": bar_values, "can_undo": True})
+        applied, plotted, undone, restored = [], [], [], []
+        form.apply_requested.connect(applied.append)
+        form.plot_requested.connect(plotted.append)
+        form.undo_requested.connect(undone.append)
+        form.restore_requested.connect(restored.append)
+        assert not form._dataset.isEnabled() and not form._backend.isEnabled()
+        form._plot.click()
+        form._history.undo.click()
+        form._history.restore.click()
+        assert plotted == []
+        assert applied == [{"batch_id": 2, "revision": 3,
+                            "kind": "curve" if isinstance(form, CurvePlotForm) else "bar", "form": form.values()}]
+        assert undone == restored == [{"batch_id": 2, "revision": 3}]
+        if isinstance(form, CurvePlotForm):
+            assert form.values()["layers"][0].get("id") == "layer-7"
+
+
+def test_single_figure_edits_only_submit_intentional_overrides(app):
+    """单图使用稳定目标，宽高锁、自动范围和空图例各有明确语义。"""
+    from plotlib_gui.panels.figure_edit import FigureEditDialog
+
+    view: FigureEditViewValues = {
+        "batch_id": 5, "revision": 2, "ref": {"kind": "sample", "key": 7}, "can_undo": True,
+        "figure": {
+            "name": {"value": "样品 7", "edited": False}, "figsize": {"value": (8, 4), "edited": False},
+            "cmap": {"value": "viridis", "edited": False}, "appearance": {"value": {}, "edited": False},
+            "x_title": {"value": "Time", "edited": False}, "y_title": {"value": "V", "edited": False},
+            "legend_title": {"value": "Legend", "edited": False},
+            "y_axis": {"value": {"limits": (0, 100), "scale": "linear"}, "edited": False, "range_mode": "inherit"},
+            "members": {"value": (7,), "edited": False},
+        },
+        "members": {7: {"rows": {"value": 100, "edited": False}, "color": {"value": None, "edited": False}}},
+        "curves": [{"sample": 7, "layer": "layer-7", "kind": "line", "style": {"value": {"width": 2}, "edited": False},
+                    "label": {"value": "Sample 7", "edited": False}}],
+        "bars": [],
+        "options": {"backend": "matplotlib", "axes": ["y_axis"], "colorbar": False, "layer_count": 1,
+                    "samples": [{"id": 7, "name": "样品 7"}], "scatter_mapping": {}},
+    }
+    dialog = FigureEditDialog(view)
+    assert dialog.patch() == {}
+    dialog._size.lock.setChecked(True)
+    dialog._size.width_field.set_number(12)
+    dialog._axes["y_axis"].mode.set_value("auto")
+    dialog._titles["legend_title"].mode.set_value("hide")
+    member = dialog._member_editors.get(7)
+    member.mode.set_value("interval")
+    member.first.set_number(3)
+    member.last.set_number(8)
+    applied = []
+    dialog.apply_requested.connect(applied.append)
+    dialog._apply.click()
+    assert applied == [{"batch_id": 5, "revision": 2, "ref": {"kind": "sample", "key": 7}, "patch": {
+        "figure": {"figsize": (12, 6), "y_axis": {"limits": (None, None)}, "legend_title": ""},
+        "members": [{"sample": 7, "rows": (2, 8)}],
+    }}]
+    cases: list[tuple[EditIssueTarget, str]] = [(("member", 7), "rows"), (("figure",), "members")]
+    for target, field in cases:
+        dialog._tabs.setCurrentIndex(0)
+        dialog.show_issue({"ref": view["ref"], "target": target, "fields": [field], "code": "figure_editor.invalid"})
+        assert dialog._tabs.currentIndex() == 1
+        assert dialog.patch() == applied[0]["patch"]
+
+
+def test_edit_feedback_localizes_fields_in_conflicts_and_stale_pages(app):
+    """冲突框和过时横幅使用界面字段名称，新字段仍可定位。"""
+    from plotlib_gui.panels.edit_dialogs import BatchEditConflictDialog
+
+    try:
+        for language in i18n.LANGUAGES:
+            i18n.set_language(language)
+            conflict = BatchEditConflictDialog({"confirmation": "test", "issues": [
+                {"ref": {"kind": "sample", "key": 7}, "target": ("figure",), "fields": ["y2_axis", "future_field"],
+                 "code": "axis_missing"},
+            ]}, titles={7: "S07"})
+            details = conflict.findChild(QPlainTextEdit)
+            assert details is not None
+            assert ui_text("axis.y_right") in details.toPlainText()
+            assert "S07" in details.toPlainText() and "future_field" in details.toPlainText()
+            window = FigureWindow()
+            window.set_page_mismatch({"pages": [7], "fields": ["figsize", "x_unit", "renderer", "formatters"]})
+            text = window._stale_pages.accessibleName()
+            assert ui_text("edit.size") in text and ui_text("edit.x_title") in text
+            assert ui_text("edit.field.renderer") in text and ui_text("edit.field.formatters") in text
+            assert all(field not in text for field in ("figsize", "x_unit", "renderer", "formatters"))
+            window.set_page_mismatch(None)
+            assert window._stale_pages.isHidden() and window._open_page.isHidden()
+    finally:
+        i18n.set_language(i18n.DEFAULT_LANGUAGE)
 
 
 def test_catalog_branches_keep_the_row_divider_and_nested_expand_target(app):
@@ -554,6 +668,20 @@ def test_result_tree_distinguishes_export_scope_and_window_state(app, monkeypatc
 
     assert exports == [(1, "figure", None), (1, "batch", None)]
     assert hides == [(1, 0)]
+    batch_edits: list[int] = []
+    figure_edits: list[tuple[int, FigureKey]] = []
+    panel.edit_batch_requested.connect(batch_edits.append)
+    panel.edit_figure_requested.connect(lambda batch_id, key: figure_edits.append((batch_id, key)))
+    panel.set_editing_enabled(True)
+    for item, edit_key in ((batch, "edit.batch"), (visible, "edit.figure"), (hidden, "edit.choose_page")):
+        label = ui_text(edit_key)
+        panel._context_menu(tree.visualItemRect(item).center())
+    assert batch_edits == [1]
+    assert figure_edits == [(1, 0), (1, None)]
+    from plotlib_gui.panels.edit_dialogs import FigurePageDialog
+
+    chooser = FigurePageDialog([(7, "同名页"), ("7", "同名页")], initial_key="7")
+    assert chooser.selected_key() == "7"
 
 
 def test_result_window_states_update_rows_without_resetting_tree(app):

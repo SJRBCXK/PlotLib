@@ -1,14 +1,14 @@
-"""批次：一次绘图调用按组或样品分图，逐张交给单图核心，再统一计算共享范围。
+"""从一次绘图调用生成整批图的计划和共享范围。
 
-组只在这里出现：按 *by*、*merge_groups* 把样品分到各张图，取色带位置，把组样式抄成每个成员的快照
-（`~plotlib.plot_spec.FigureMember`）。之后每张图走 `~plotlib.plan` 的单图核心，单图这一侧不认识组。
+按分图方式组织样品，并把色带位置和分组样式保存到各图的 `~plotlib.plot_spec.FigureMember` 中。
+曲线图使用 `~plotlib.plan` 的取数与组装规则，再按整批数据计算映射范围。
 
 `plan_batch` 返回各图的计划、补好标识的图层、成员表和共享范围；`plan_figures` 只取计划。
-`plan_bars` 将数据处理层的汇总结果组织成柱状图的类别、系列和样式，按组汇总时用的是组「样品的集合」这层意思。
+`plan_bars` 将数据处理层的汇总结果组织成柱状图的类别、系列和样式。按组汇总时，分组决定参与统计的样品。
 """
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from numbers import Integral, Real
+from numbers import Integral
 from typing import Literal
 
 import numpy as np
@@ -17,7 +17,8 @@ from .dataset import DataSet
 from .errors import PlotlibTypeError, PlotlibValueError
 from .group import Group
 from .i18n import tr
-from .plan import (SharedRanges, _apply_ranges, _assemble, _check_colorbar, _check_layers, _check_not_empty,
+from .plan import (SharedRanges, _apply_ranges, _assemble, _check_bar_layout, _check_colorbar, _check_layers,
+                   _check_not_empty,
                    _figure_axes, _plan_curves, _shared_ranges, _with_ids, channel_unit, color_positions,
                    sample_name)
 from .plot_spec import (BarDimension, BarMode, BarSpec, BarStyle, ColorbarStyle, FigureMember, FigureSpec, Layer,
@@ -162,7 +163,7 @@ def plan_batch(dataset: DataSet, groups: Group | None, layers: Sequence[Layer], 
     members = {}
     for key, name, own in _split(dataset, resolved, by, merge_groups):
         curves = _plan_curves(dataset, layers, own, plotrange=plotrange, positions=column_index)
-        if by == 'sample':      # 样品名在这张图的曲线之后取，报错的先后和收拢前一致
+        if by == 'sample':      # 先校验绘图通道及数据，再读取样品名。
             name = sample_name(dataset, own[0].sample, positions=column_index)
         figures.append(_assemble(key, curves, name, layers, layout=layout, legend_title=legend_title, axes=axes))
         members[key] = own
@@ -226,7 +227,6 @@ def _merged_members(groups: Group, positions: dict) -> tuple[FigureMember, ...]:
 # 柱状图计划
 # ============================================================================
 _BAR_DIMENSIONS: tuple[BarDimension, ...] = ('sample', 'group', 'channel')
-_BAR_MODES: tuple[BarMode, ...] = ('group', 'stack')
 type BarErrors = Literal['std', 'sem'] | Mapping[int, int] | None
 
 
@@ -383,12 +383,7 @@ def _check_bar_options(x, series, reduce, errors, mode, width, by_group: bool) -
             raise PlotlibValueError('plan.bar_dimension', name=name, value=value)
     if (x == 'channel') == (series == 'channel'):
         raise PlotlibValueError('plan.bar_x_series', x=x, series=series)
-    if mode not in _BAR_MODES:
-        raise PlotlibValueError('plan.bar_mode', value=mode)
-    if isinstance(width, bool) or not isinstance(width, Real):
-        raise PlotlibTypeError('plan.bar_width_type', value=width)
-    if not 0 < float(width) <= 1:                   # NaN 也不满足
-        raise PlotlibValueError('plan.bar_width_range', value=width)
+    _check_bar_layout(mode, width)
     check_reduction(reduce)
     if isinstance(errors, Mapping):
         if by_group:

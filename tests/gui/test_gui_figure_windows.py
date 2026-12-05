@@ -28,7 +28,7 @@ from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg  # noqa: E402
 from PySide6.QtWebEngineWidgets import QWebEngineView  # noqa: E402
 from PySide6.QtCore import QEvent, QEventLoop, QSize, Qt, QTimer  # noqa: E402
 from PySide6.QtGui import QResizeEvent  # noqa: E402
-from PySide6.QtWidgets import QApplication, QMdiArea, QWidget  # noqa: E402
+from PySide6.QtWidgets import QApplication, QMdiArea, QPushButton, QWidget  # noqa: E402
 
 
 @pytest.fixture
@@ -181,7 +181,7 @@ def test_plotly_views_refresh_after_top_level_state_change(area, monkeypatch):
     网页视图换成替身：要测的是图窗管理的逻辑；离屏平台上改过顶层窗口状态、再销毁真实网页视图，Chromium 会间歇让进程中止
     （真实 Windows 平台反复验证不会）。真实网页的加载见 test_window_content_follows_backend。
     """
-    monkeypatch.setattr(FigureWindows, '_web_view', lambda self, window_id, title, figure: RecordingView(title))
+    monkeypatch.setattr(FigureWindows, '_web_view', lambda self, window_id, title, figure, initial_page=None: RecordingView(title))
     figures = FigureWindows(area)
     titles = ['first', 'second', 'hidden', 'minimized']
     for batch_id, title in enumerate(titles, start=1):
@@ -250,3 +250,97 @@ def test_matplotlib_window_scales_figure_without_resizing_it(area):
     buffer = io.BytesIO()
     fig.savefig(buffer, format='png')
     assert struct.unpack('>II', buffer.getvalue()[16:24]) == (800, 600)
+
+
+def test_windows_relay_edits_and_swap_content(area, monkeypatch, eis_dataset):
+    """
+    图窗转发编辑请求，并原位替换渲染内容：
+    - 图窗的「编辑」按钮、Matplotlib 画布在坐标轴里双击，都发出 ``edit_requested(键)``；轴外双击不发；
+    - ``update`` 原位换上新图和标题，旧画布把图还给独立画布（图仍能保存）；不在的键什么也不做；
+    - 「全部页」窗口用选页的说法，能显示累积合成已过时的提示，并转发「打开独立页」的请求。
+    网页视图换成替身（见上一条测试的说明）。
+    """
+    from matplotlib.backend_bases import MouseButton, MouseEvent
+
+    from plotlib import DataPlotter
+    from plotlib_gui.i18n import ui_text
+    from plotlib_gui.panels.figure_window import FigureWindow
+
+    monkeypatch.setattr(FigureWindows, '_web_view', lambda self, window_id, title, figure, initial_page=None: RecordingView(title))
+    figures = FigureWindows(area)
+    edits, pages = [], []
+    figures.edit_requested.connect(edits.append)
+    figures.open_page_requested.connect(pages.append)
+
+    first, second = plt.figure(), plt.figure()
+    first.add_subplot()
+    second.add_subplot()
+    figures.show((1, 0), 'A', first)
+    window = live_windows(area)['A']
+    edit_button = next(button for button in window.findChildren(QPushButton) if button.text() == ui_text('edit.figure'))
+    edit_button.click()
+    canvas = window.findChild(FigureCanvasQTAgg)
+    assert canvas is not None
+    x, y = first.axes[0].transAxes.transform((0.5, 0.5))
+    for point in ((x, y), (1, 1)):                                          # 坐标轴里、坐标轴外
+        event = MouseEvent('button_press_event', canvas, *point, button=MouseButton.LEFT, dblclick=True)
+        canvas.callbacks.process('button_press_event', event)
+    assert edits == [(1, 0), (1, 0)]
+
+    figures.update((1, 0), 'B', second)
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert window.windowTitle() == 'B'
+    assert [found.figure for found in window.findChildren(FigureCanvasQTAgg)] == [second]
+    assert not isinstance(first.canvas, FigureCanvasQTAgg)                  # 旧图换回独立画布
+    first.savefig(io.BytesIO(), format='png')
+    figures.update((9, 0), 'C', first)
+    assert set(figures.states()) == {(1, 0)}
+
+    stacked = DataPlotter(eis_dataset, backend='plotly').plot(by='sample').add_page_slider('cumulative')
+    figures.show((2, None), 'pages', stacked)
+    pages_window = live_windows(area)['pages']
+    assert isinstance(pages_window, FigureWindow)
+    assert any(button.text() == ui_text('edit.choose_page') for button in pages_window.findChildren(QPushButton))
+    figures.set_page_mismatch((2, None), {'pages': [1], 'fields': ['figsize']})
+    open_page = next(button for button in pages_window.findChildren(QPushButton)
+                     if button.text() == ui_text('edit.open_page'))
+    assert open_page.isVisible()
+    open_page.click()
+    assert pages == [(2, None)]
+    figures.set_page_mismatch((2, None), None)
+    assert not open_page.isVisible()
+
+
+def test_update_follows_page_kind_and_initial_page(area, monkeypatch, eis_dataset):
+    """
+    原位换图后，按钮文字随单图和翻页视图切换。
+    网页视图替身记录初始页键，核对有效页键透传以及单图和失效页键的缺省行为。
+    """
+    from plotlib import DataPlotter
+    from plotlib_gui.i18n import ui_text
+
+    received = []
+
+    def record(self, window_id, title, figure, initial_page=None):
+        received.append(initial_page)
+        return RecordingView(title)
+
+    monkeypatch.setattr(FigureWindows, '_web_view', record)
+    figures = FigureWindows(area)
+    plotter = DataPlotter(eis_dataset, backend='plotly')
+    single = plotter.plot()['main'].fig
+    pages = plotter.plot(by='sample').add_page_slider()
+    figures.show((1, None), 'all', single)
+    window = live_windows(area)['all']
+    labels = (ui_text('edit.figure'), ui_text('edit.choose_page'))
+
+    def edit_label():
+        return next(button.text() for button in window.findChildren(QPushButton) if button.text() in labels)
+
+    assert edit_label() == ui_text('edit.figure')
+    figures.update((1, None), 'all', pages, initial_page=2)
+    assert edit_label() == ui_text('edit.choose_page')
+    figures.update((1, None), 'all', single, initial_page=2)
+    assert edit_label() == ui_text('edit.figure')
+    figures.update((1, None), 'all', pages, initial_page=9)
+    assert received == [None, 2, None, None]

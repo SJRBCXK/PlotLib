@@ -231,7 +231,7 @@ def test_formatters_receive_own_axis(eis_dataset):
                                    lines=lambda traces: received.setdefault('right_lines', traces)),
         },
     )
-    first = figures[0]                      # 每个样品一张图（L44）；setdefault 只记第一次调用，即第 0 张
+    first = figures[0]                      # 回调的 setdefault 只记录第一次调用，对应样品 0 的图。
     fig = first.fig
 
     assert received['left_axes'][0] == 'yaxis' and received['left_axes'][1] is fig
@@ -369,7 +369,7 @@ def test_empty_dataset_has_clear_error():
 
 
 # ──────────────────────────────────────────────
-# 滑块：PlotlyFigures.add_slider（L44 起在结果容器上；只有一张图时可用）
+# 单张图的曲线滑块
 # ──────────────────────────────────────────────
 @pytest.mark.parametrize("mode, expected", [
     ("single", [[True, False, False], [False, True, False], [False, False, True]]),
@@ -426,8 +426,7 @@ def test_slider_hides_crowded_labels():
 
 def test_slider_errors(eis_dataset):
     """
-    图中没有曲线、mode 写错（且不改动已有的图）→ 明确报错。
-    L44 起「还没画图」「Matplotlib 没有滑块」两种情况不会再出现：拿到结果才能加滑块，Matplotlib 的结果没有这个方法。
+    缺少曲线或滑块模式无效时报告对应异常，已有图形保持原状。
     """
     with raises_key(PlotlibRuntimeError, 'backends.slider_no_curves'):
         plotly_backend().add_slider(go.Figure())
@@ -440,9 +439,8 @@ def test_slider_errors(eis_dataset):
 
 
 # ══════════════════════════════════════════════
-# 翻页：L44 起每张计划一张独立的图（和 matplotlib 一样），add_page_slider 把各页重画进一个新的合成图，
-# 刚合成时只显示第一页。凡是画出多张计划的都能翻页（分组分离模式、xy、双 Y 轴）：后端只认计划，不认是哪个绘图方法。
-# 「同一个 Figure」原是 6.8 定的，现在只在合成图里成立
+# 翻页结果：独立翻页保留每张图，累积翻页重画成一张合成图并从第一页开始。
+# 分组分离、单样品与双 Y 轴图共用翻页入口。
 # ══════════════════════════════════════════════
 def overlap_config():
     """样品 1 同时属于 A、B 两组；只有 A 写了线型（与 test_plot_plan.py 相同）。"""
@@ -596,19 +594,19 @@ def test_page_slider_matches_single_pages(eis_dataset):
 def test_page_slider_rejects_figure_level_difference(eis_dataset):
     """
     累积翻页合成时整张图层面的设置用这一批共同的：某页的后端、轴回调、整图回调、图尺寸，或计划的单位与别的页不同，
-    报错并指出是哪一页。只有页级差异（这里是 plotrange 不同）的页可以合成，合成图里是换进来的内容。
+    报错并指出是哪几页、哪几项设置。只有页级差异（这里是 plotrange 不同）的页可以合成，合成图里是换进来的内容。
     """
     plotter = plotly_plotter(eis_dataset, overlap_config())
     figures = plotter.plot(by='group')
     mismatched = {
-        'renderer': plotly_plotter(eis_dataset, overlap_config(), cmap='viridis').plot(by='group')['B'],
-        'formatters': plotter.plot(by='group', formatters=AxesFormatter(lines=lambda _traces: None))['B'],
-        'figure_formatter': plotter.plot(by='group', figure_formatter=lambda _fig, _axes: None)['B'],
-        'figsize': replace(figures['B'], figsize=(5, 5)),
-        'units': plotter.plot(Layer(FREQ, ZS_IM), by='group')['B'],
+        ('renderer',): plotly_plotter(eis_dataset, overlap_config(), cmap='viridis').plot(by='group')['B'],
+        ('formatters',): plotter.plot(by='group', formatters=AxesFormatter(lines=lambda _traces: None))['B'],
+        ('figure_formatter',): plotter.plot(by='group', figure_formatter=lambda _fig, _axes: None)['B'],
+        ('figsize',): replace(figures['B'], figsize=(5, 5)),
+        ('y_unit',): plotter.plot(Layer(FREQ, ZS_IM), by='group')['B'],
     }
-    for page in mismatched.values():
-        with raises_key(PlotlibValueError, 'figures.page_mismatch', page='B'):
+    for fields, page in mismatched.items():
+        with raises_key(PlotlibValueError, 'figures.page_mismatch', pages=['B'], first='A', fields=list(fields)):
             figures.replaced('B', page).add_page_slider('cumulative')
 
     plotter.plotrange = 2

@@ -39,6 +39,7 @@ class MainWindow(QMainWindow):
 
 
 def main():
+    """创建应用和示例窗口，进入 Qt 事件循环。"""
     # ① 每个 Qt 程序有且只有一个 QApplication，它持有事件循环、
     #    全局样式、屏幕信息。必须在任何控件创建之前实例化。
     app = QApplication(sys.argv)

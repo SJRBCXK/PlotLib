@@ -1,3 +1,5 @@
+"""在同一张图中绘制样品的位移与电压曲线，导出附示意图面板的交互 HTML。"""
+
 from pathlib import Path
 
 from plotlib.dataloader import Dataloader
@@ -15,17 +17,16 @@ OUTPUT_HTML = Path("output") / "output.html"
 COLUMNS_PER_SAMPLE = 6  # 每个样品的列数（含 1 列标识）
 
 
-dataRowNum_unit1 = 0  # Time for displacement
-dataRowNum_unit2 = 1  # Force
-dataRowNum_unit3 = 2  # Displacement
-dataRowNum_unit4 = 3  # Time for voltage
-dataRowNum_unit5 = 4  # Voltage
+dataRowNum_unit1 = 0  # 位移采集时间
+dataRowNum_unit2 = 1  # 力
+dataRowNum_unit3 = 2  # 位移
+dataRowNum_unit4 = 3  # 电压采集时间
+dataRowNum_unit5 = 4  # 电压
 
 
 backend = "plotly"
 
-# X 轴（频率）用对数轴、刻度文字写成科学计数法；次刻度不写文字（Plotly 下主刻度只放在整数量级，
-# 跨很多数量级嫌挤时可在 custom 里设 fig.update_xaxes(dtick=2)，见 AxisStyle.format 的说明）
+# 位移轴使用对数尺度，主刻度采用科学计数法，隐藏次刻度文字。
 axes_fmt = make_axes_formatter(
     x=AxisStyle(scale='log', limits=(0.001, None), format='{x:.0e}'),
     y=AxisStyle(limits=(None, 0.002)),

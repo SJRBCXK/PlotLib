@@ -16,7 +16,7 @@ PlotLib |release|
 
       :doc:`API 参考 <reference>`
 
-      查阅数据读取、原始文件收集、批量编组、绘图和导出的接口。
+      查阅数据读取、原始文件收集、批量编组、绘图、单图编辑和导出的接口。
 
    .. container:: api-start-card
 

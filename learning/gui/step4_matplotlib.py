@@ -80,6 +80,7 @@ class ControlPanel(QWidget):
 
 
 class MainWindow(QMainWindow):
+    """组合控制面板与 Matplotlib 画布，并连接两者的信号。"""
     def __init__(self):
         super().__init__()
         self.setWindowTitle("PlotLib — Step 4")
@@ -115,6 +116,7 @@ class MainWindow(QMainWindow):
 
 
 def main():
+    """启动在 Qt 窗口中嵌入绘图画布的示例。"""
     app = QApplication(sys.argv)
     window = MainWindow()
     window.show()

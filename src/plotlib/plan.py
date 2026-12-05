@@ -1,8 +1,8 @@
-"""单图计划核心：按成员表和图层生成一张图的计划，不认识分组。
+"""根据成员和图层生成单图计划，并计算绘图所需的共享映射范围。
 
 `plan_figure` 取每个成员（`~plotlib.plot_spec.FigureMember`）的数据，按图层（`~plotlib.plot_spec.Layer`）
 生成曲线（`~plotlib.plot_spec.LineSpec`、`~plotlib.plot_spec.ScatterSpec`），组装成
-`~plotlib.plot_spec.FigureSpec`：轴的单位和负号、版式、图例标题、颜色条。
+`~plotlib.plot_spec.FigureSpec`，记录轴单位、负号轴、版式、图例标题和颜色条。
 Matplotlib 和 Plotly 共用这里的取数和配色规则，渲染时再应用版式预设和格式化回调。
 
 一批图共用的映射范围（`SharedRanges`：尺寸映射的原始值边界、颜色条范围）也在这里计算和应用：
@@ -20,7 +20,7 @@ import numpy as np
 
 from .dataset import DataSet
 from .errors import PlotlibRuntimeError, PlotlibTypeError, PlotlibValueError
-from .plot_spec import (DEFAULT_COLORBAR, Axis, ColorbarStyle, Curve, FigureMember, FigureSpec, Layer, Layout,
+from .plot_spec import (DEFAULT_COLORBAR, Axis, BarMode, ColorbarStyle, Curve, FigureMember, FigureSpec, Layer, Layout,
                         LineSpec, LineStyle, Members, ScatterMap, ScatterSpec, ScatterStyle)
 from .style import check_colorbar_style
 
@@ -187,7 +187,7 @@ def plan_figure(dataset: DataSet, layers: Sequence[Layer], members: Sequence[Fig
                 curve_styles: Mapping[tuple[int, str], LineStyle | ScatterStyle] | None = None,
                 curve_labels: Mapping[tuple[int, str], str | None] | None = None) -> FigureSpec:
     """
-    单图计划核心：按成员表和图层生成一张图的计划，不认识分组。
+    按成员表和图层生成一张图的计划。分组样式已保存在成员数据中。
 
     批量包装逐张调用的就是这里的两步（生成曲线、组装成图），所以给同样的成员和范围、不给单图设置时，
     结果和批量计划里的那张图逐字段相同。单图编辑（`~plotlib.figure_editor.FigureEditor`）把修改队列
@@ -412,6 +412,19 @@ def _check_not_empty(dataset: DataSet) -> None:
     """在提取数据前检查数据集是否为空。"""
     if len(dataset.sample_idx) == 0:
         raise PlotlibRuntimeError('plan.dataset_empty')
+
+
+_BAR_MODES: tuple[BarMode, ...] = ('group', 'stack')
+
+
+def _check_bar_layout(mode: object, width: object) -> None:
+    """柱状图的排列：*mode* 是 ``'group'`` 或 ``'stack'``，*width* 是 (0, 1] 里的实数。批次和单图编辑共用。"""
+    if mode not in _BAR_MODES:
+        raise PlotlibValueError('plan.bar_mode', value=mode)
+    if isinstance(width, bool) or not isinstance(width, Real):
+        raise PlotlibTypeError('plan.bar_width_type', value=width)
+    if not 0 < float(width) <= 1:                   # NaN 也不满足
+        raise PlotlibValueError('plan.bar_width_range', value=width)
 
 
 def _neglog_axes(**flags: bool) -> frozenset[str]:

@@ -85,8 +85,8 @@ class PlotlyPages:
     fig: go.Figure | None = None
 
 
-def _legend_entry(curve: LineSpec | ScatterSpec) -> dict:
-    """图例文字为 None 的曲线不进图例；其余照 Plotly 默认（不写 showlegend，保持原有输出）。"""
+def _legend_entry(curve: CurveBase) -> dict:
+    """图例文字为 None 的曲线或柱状图系列不进图例；其余照 Plotly 默认（不写 showlegend，保持原有输出）。"""
     return {} if curve.label is not None else {'showlegend': False}
 
 
@@ -95,11 +95,15 @@ def _page_label(spec: FigureSpec) -> str:
     return spec.name if spec.name is not None else str(spec.key)
 
 
-def _figure_settings(drawn: DrawnFigure) -> tuple:
-    """合成翻页图时只能取一份的整张图层面的设置：后端、图尺寸、回调，以及计划的版式、单位、负号轴和颜色条。"""
+def _figure_settings(drawn: DrawnFigure) -> dict[str, Any]:
+    """
+    合成翻页图时只能取一份的整张图层面的设置 ``{名字: 值}``：后端、图尺寸、回调，以及计划的版式、单位、负号轴和颜色条。
+    名字是 `~plotlib.plot_spec.DrawnFigure` 或 `~plotlib.plot_spec.FigureSpec` 的属性名，报错时列出不同的那几项。
+    """
     spec = drawn.spec
-    return (drawn.renderer, drawn.figsize, drawn.formatters, drawn.figure_formatter,
-            spec.layout, spec.x_unit, spec.y_unit, spec.y2_unit, spec.neglog, spec.colorbar)
+    return {'renderer': drawn.renderer, 'figsize': drawn.figsize, 'formatters': drawn.formatters,
+            'figure_formatter': drawn.figure_formatter, 'layout': spec.layout, 'x_unit': spec.x_unit,
+            'y_unit': spec.y_unit, 'y2_unit': spec.y2_unit, 'neglog': spec.neglog, 'colorbar': spec.colorbar}
 
 
 class PlotlyFigures(Figures):
@@ -212,13 +216,18 @@ class PlotlyFigures(Figures):
             容器是空的；只有一张图（请用 `add_slider`）；或是柱状图。
         ValueError
             *mode* 不是受支持的模式；单页模式传了 *slider_formatter*；
-            累积模式下某页整张图层面的设置和第一页不同。
+            累积模式下有页的整图设置与第一页不兼容，错误键为 ``figures.page_mismatch``。
+            错误参数 ``pages`` 给出这些页的图键，``fields`` 给出不同的设置名，如 ``'figsize'``、``'x_unit'``。
 
         Notes
         -----
         累积模式的合成图只有一套坐标轴和外观，所以各页的后端、图尺寸、轴回调、整图回调，
         以及计划的版式、单位、负号轴和颜色条必须相同，合成时取第一页的。
         各回调对合成图再执行一次，线回调拿到这根轴上所有页的 trace。
+
+        单图编辑（`~plotlib.figure_editor.FigureEditor`）后用 `replaced` 把改过的页换进容器，
+        再调一次本方法重新合成。成员、行数、曲线样式、图例文字、图名和图例标题是逐页的，照常合成；
+        尺寸、色带、外观、轴、轴标题或颜色条出现页间差异时，可用独立翻页保留各页设置。
 
         Examples
         --------
@@ -245,9 +254,16 @@ class PlotlyFigures(Figures):
 
         first = pages[0]
         shared = _figure_settings(first)
+        differing: list[str | int] = []
+        fields: set[str] = set()
         for key, page in zip(keys[1:], pages[1:]):
-            if _figure_settings(page) != shared:
-                raise PlotlibValueError('figures.page_mismatch', page=key, first=keys[0])
+            names = {name for name, value in _figure_settings(page).items() if value != shared[name]}
+            if names:
+                differing.append(key)
+                fields |= names
+        if differing:
+            raise PlotlibValueError('figures.page_mismatch', pages=differing, first=keys[0],
+                                    fields=[name for name in shared if name in fields])
         renderer = cast(PlotlyBackend, first.renderer)
         merged = renderer.draw_pages([page.spec for page in pages], first.figsize, first.formatters,
                                      first.figure_formatter)
@@ -549,7 +565,7 @@ class PlotlyBackend(ReadOnlyAfterInit):
             style = replace(style, capsize=0)
         native = translate_bar_style(style, 'plotly', self.dpi)
         error_y = {key.removeprefix('error_y_'): native.pop(key) for key in list(native) if key.startswith('error_y_')}
-        trace = go.Bar(x=list(range(len(bar.heights))), y=bar.heights, name=bar.label,
+        trace = go.Bar(x=list(range(len(bar.heights))), y=bar.heights, name=bar.label, **_legend_entry(bar),
                        hovertext=bar.categories, marker_color=self._curve_color(bar, preset),
                        marker_pattern_fillmode='overlay', **native)
         if bar.errors is not None and bar.mode == 'group':

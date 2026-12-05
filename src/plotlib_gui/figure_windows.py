@@ -7,6 +7,8 @@
 Plotly 页面经 ``web_pages`` 从内存加载，不写磁盘。
 """
 
+from typing import Any
+
 import matplotlib
 
 matplotlib.use('Agg')
@@ -25,7 +27,7 @@ from plotlib.backends.plotly_backend import PlotlyPages  # noqa: E402
 from plotlib.html_export import build_fit_html, figure_size  # noqa: E402
 
 from .panels.figure_window import FigureWindow  # noqa: E402
-from .view_types import WindowState  # noqa: E402
+from .view_types import PageMismatchValues, WindowState  # noqa: E402
 from .views import WindowKey  # noqa: E402
 from .web_pages import page_server  # noqa: E402
 
@@ -44,6 +46,12 @@ def _first_figure(figure: go.Figure | PlotlyPages) -> go.Figure:
     if isinstance(figure, PlotlyPages):
         return figure.fig if figure.fig is not None else figure.figures[0]
     return figure
+
+
+def _double_click_axes(event: Any, window: FigureWindow) -> None:
+    """Matplotlib 画布上的鼠标按下：在坐标轴里双击时请求编辑这张图（轴外双击不算，留给工具条等别的操作）。"""
+    if getattr(event, 'dblclick', False) and getattr(event, 'inaxes', None) is not None:
+        window.request_edit()
 
 class ScaledCanvas(FigureCanvasQTAgg):
     """随窗口等比缩放的 Matplotlib 画布。
@@ -116,9 +124,14 @@ class FigureWindows(QObject):
     窗口有三种状态：可见、隐藏（窗口还在，恢复时不用重画）、关闭（窗口已销毁，不在这里登记）。
     当前图窗不另外记，以绘图区自己的当前子窗口为准：关掉或隐藏当前图窗时 Qt 会自动激活别的窗口，另记一份会对不上。
     任何窗口状态或当前图窗变了都发出 ``changed``，接线层据此刷新结果目录。
+
+    图窗编辑按钮和 Matplotlib 的轴内双击均发出 ``edit_requested(key)``。
+    「全部页」的「打开独立页」发出 ``open_page_requested(key)``，修改后用 `update` 原位替换窗口内容。
     """
 
     changed = Signal()
+    edit_requested = Signal(object)         # WindowKey
+    open_page_requested = Signal(object)    # WindowKey
 
     def __init__(self, area: QMdiArea, limit: int = WINDOW_LIMIT, parent: QObject | None = None):
         super().__init__(parent)
@@ -131,6 +144,7 @@ class FigureWindows(QObject):
         area.subWindowActivated.connect(self._activated)
         self._pages: dict[int, QUrl] = {}           # 窗口编号 → Plotly 页面的网址；关窗时据此释放内存里的页面
         self._web_views: dict[int, QWidget] = {}    # 窗口编号 → Plotly 窗口里的网页视图；主窗口状态变化后据此让它们重新出画面
+        self._shown: dict[int, PlotFigure] = {}     # 窗口编号 → 正在显示的图；换图时据此判断是不是同一张
         self._watched: QWindow | None = None        # 已连上状态信号的主窗口（见 _watch_top_level）
 
     # ------------------------------------------------------------------
@@ -180,8 +194,42 @@ class FigureWindows(QObject):
 
     def close_batch(self, batch_id: int) -> None:
         """关掉一批的全部窗口（可见的和隐藏的）。删除批次前先调用它，再让 Session 释放图。"""
-        for key in [key for key in self._windows if key[0] == batch_id]:
+        for key in self.batch_keys(batch_id):
             self._windows[key].close()
+
+    def close(self, key: WindowKey) -> None:
+        """关掉一个窗口（比如批次修改后这张图不在了）；没有这个窗口时什么也不做。"""
+        window = self._windows.get(key)
+        if window is not None:
+            window.close()
+
+    def batch_keys(self, batch_id: int) -> list[WindowKey]:
+        """一批里还开着（可见或隐藏）的窗口的键。"""
+        return [key for key in self._windows if key[0] == batch_id]
+
+    def update(self, key: WindowKey, title: str, figure: PlotFigure, *, initial_page: int | str | None = None) -> None:
+        """
+        原位换掉窗口里的图和标题（单图或批次修改后），窗口的位置、大小和可见状态不变；没有这个窗口时什么也不做。
+
+        原对象继续使用时只改窗口标题。替换内容前，Matplotlib 还原独立画布，Plotly 释放旧页面地址。
+        若新内容为翻页结果，编辑按钮切换为选页入口。*initial_page* 是期望显示的图键，
+        仅在新内容包含该页时使用。
+        """
+        window = self._windows.get(key)
+        if window is None:
+            return
+        window.setWindowTitle(title)
+        window_id = next(window_id for window_id, found in self._keys.items() if found == key)
+        if self._shown.get(window_id) is figure:
+            return
+        self._release_content(window, window_id)
+        self._fill(window, window_id, title, figure, initial_page)
+
+    def set_page_mismatch(self, key: WindowKey, mismatch: PageMismatchValues | None) -> None:
+        """在「全部页」窗口上标明累积合成已过时（受影响的页和设置），None 清掉；没有这个窗口时什么也不做。"""
+        window = self._windows.get(key)
+        if window is not None:
+            window.set_page_mismatch(mismatch)
 
     # ------------------------------------------------------------------
     # 内部
@@ -192,15 +240,10 @@ class FigureWindows(QObject):
         self._next_id += 1
         window = FigureWindow(title)
         window.set_window_id(window_id)
-        if isinstance(figure, Figure):
-            # 把内存里的图改挂到 Qt 画布上，按窗口等比缩放；工具条给缩放、平移、保存
-            canvas = ScaledCanvas(figure)
-            window.set_content(AspectHost(canvas))
-            window.set_toolbar(NavigationToolbar2QT(canvas, None))
-        else:
-            self._web_views[window_id] = view = self._web_view(window_id, title, figure)
-            window.set_content(view)
+        self._fill(window, window_id, title, figure)
         window.closed.connect(self._forget)
+        window.edit_requested.connect(lambda window_id: self.edit_requested.emit(self._keys[window_id]))
+        window.open_page_requested.connect(lambda window_id: self.open_page_requested.emit(self._keys[window_id]))
         self._windows[key] = window
         self._keys[window_id] = key
         self._area.addSubWindow(window)
@@ -214,10 +257,40 @@ class FigureWindows(QObject):
             self._watch_top_level()
         return window
 
-    def _web_view(self, window_id: int, title: str, figure: go.Figure | PlotlyPages) -> QWebEngineView:
-        # 'directory'：网页按相对路径引用同目录的 plotly.min.js，不内嵌，由页面服务统一交出同一份；
-        # 翻页结果由库生成翻页网页（单页翻页）或合成图网页（累积翻页），这里不区分
-        html = build_fit_html(figure, title=title, include_plotlyjs='directory')
+    def _fill(self, window: FigureWindow, window_id: int, title: str, figure: PlotFigure,
+              initial_page: int | str | None = None) -> None:
+        """
+        把图装进窗口：Matplotlib 挂到等比缩放的 Qt 画布上（坐标轴里双击请求编辑），Plotly 用网页视图
+        （翻页结果停在 *initial_page*，它不在页里时从头开始）。编辑按钮的说法跟着内容：翻页结果要先选页。
+        """
+        if isinstance(figure, Figure):
+            # 把内存里的图改挂到 Qt 画布上，按窗口等比缩放；工具条给缩放、平移、保存
+            canvas = ScaledCanvas(figure)
+            canvas.mpl_connect('button_press_event', lambda event: _double_click_axes(event, window))
+            window.set_content(AspectHost(canvas))
+            window.set_toolbar(NavigationToolbar2QT(canvas, None))
+        else:
+            page = initial_page if isinstance(figure, PlotlyPages) and initial_page in figure.keys else None
+            self._web_views[window_id] = view = self._web_view(window_id, title, figure, page)
+            window.set_content(view)
+        window.set_editing_enabled(True, choose_page=isinstance(figure, PlotlyPages))
+        self._shown[window_id] = figure
+
+    def _release_content(self, window: FigureWindow, window_id: int) -> None:
+        """窗口不再显示原来的图（换图或关窗）：Matplotlib 的图还给独立画布，Plotly 的页面从页面服务移除。"""
+        canvas = window.findChild(ScaledCanvas)
+        if canvas is not None:
+            canvas.restore()
+        url = self._pages.pop(window_id, None)      # 只有 Plotly 窗口有页面和网页视图
+        if url is not None:
+            page_server().remove(url)
+        self._web_views.pop(window_id, None)
+        self._shown.pop(window_id, None)
+
+    def _web_view(self, window_id: int, title: str, figure: go.Figure | PlotlyPages,
+                  initial_page: int | str | None = None) -> QWebEngineView:
+        """在共享 Plotly.js 的内存页面服务中发布图形，并加载指定的初始页。"""
+        html = build_fit_html(figure, title=title, include_plotlyjs='directory', initial_page=initial_page)
         self._pages[window_id] = url = page_server().add(html)
         view = QWebEngineView()
         view.load(url)
@@ -231,15 +304,9 @@ class FigureWindows(QObject):
     def _forget(self, window_id: int) -> None:
         """窗口真正关闭（标题栏 ×、「关闭全部窗口」、先进先出、删批次）：从登记里移除。"""
         key = self._keys.pop(window_id)
-        canvas = self._windows.pop(key).findChild(ScaledCanvas)
-        if canvas is not None:
-            canvas.restore()
+        self._release_content(self._windows.pop(key), window_id)
         if key in self._queue:
             self._queue.remove(key)
-        url = self._pages.pop(window_id, None)      # 只有 Plotly 窗口有页面和网页视图
-        if url is not None:
-            page_server().remove(url)
-        self._web_views.pop(window_id, None)
         self.changed.emit()
 
     def _activated(self, window: QMdiSubWindow | None) -> None:

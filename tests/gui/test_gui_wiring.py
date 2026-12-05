@@ -833,3 +833,165 @@ def test_collect_wizard_imports_collected_file(workbench, tmp_path, monkeypatch)
     assert open_dialogs(window, CollectWizard) == []
     assert window.dataset_list.current_id() == dataset_id
     assert shown[-1] == ui_text('status.collected', name='data_Set.csv')
+
+
+# ──────────────────────────────────────────────
+# 批次和单图编辑窗口的接线回归
+# ──────────────────────────────────────────────
+def figure_canvases(window):
+    """MDI 区里各图窗画布上的图（按子窗口顺序）。"""
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    return [canvas.figure for sub in window.mdi_area.subWindowList() for canvas in sub.findChildren(FigureCanvasQTAgg)]
+
+
+def test_figure_editor_applies_and_refreshes_window(workbench, tmp_path, monkeypatch):
+    """
+    结果目录或图窗的「编辑」打开单图编辑窗口，同一张图只开一个。应用成功后 Session 改好、图窗原位换成新图、
+    编辑窗口按新版本回填；修改不合法时交给编辑窗口定位（保留草稿），不弹错误框，什么都不变；撤销回到上一步。
+    """
+    from plotlib_gui.panels.figure_edit import FigureEditDialog
+
+    session, window = workbench
+    session.load(data_file(tmp_path, 'a.csv'), columns_per_sample=4)
+    batch_id = session.plot(CurveRequest(dataset_id=1, by='sample'))
+    window.result_tree.open_requested.emit(batch_id, 1)
+    window.result_tree.edit_figure_requested.emit(batch_id, 1)
+    [dialog] = open_dialogs(window, FigureEditDialog)
+    [sub] = window.mdi_area.subWindowList()
+    next(button for button in sub.findChildren(QPushButton) if button.text() == ui_text('edit.figure')).click()
+    assert open_dialogs(window, FigureEditDialog) == [dialog]
+
+    target = {'batch_id': batch_id, 'revision': 0, 'ref': {'kind': 'sample', 'key': 1}}
+    dialog.apply_requested.emit({**target, 'patch': {'figure': {'name': '甲'}}})
+    batch = session.batches[batch_id]
+    assert (batch.figures[1].spec.name, batch.revision) == ('甲', 1)
+    assert figure_canvases(window) == [batch.figures[1].fig]
+    assert dialog._edit_target == {**target, 'revision': 1}                     # pyright: ignore[reportPrivateUsage]
+
+    issues = []
+    monkeypatch.setattr(FigureEditDialog, 'show_issue', lambda self, issue: issues.append(issue))
+    dialog.apply_requested.emit({**target, 'revision': 1, 'patch': {'figure': {'name': ''}}})
+    assert [(issue['target'], issue['fields'], issue['code']) for issue in issues] == [
+        (('figure',), ['name'], 'figure_editor.name_empty')]
+    assert batch.revision == 1 and not open_dialogs(window, ErrorDialog)
+
+    dialog.undo_requested.emit({**target, 'revision': 1})
+    assert (batch.figures[1].spec.name, batch.revision) == ('S1', 2)
+    assert figure_canvases(window) == [batch.figures[1].fig]
+
+
+def test_batch_editor_confirms_skips_and_refreshes_windows(workbench, tmp_path, monkeypatch):
+    """
+    结果目录「编辑批次」打开批次模式的表单，同一批只开一个。应用会跳过单图修改时弹确认框：取消则什么都不变；
+    继续则换上候选、关掉已不存在的图的窗口、表单按新版本回填。撤销批次回到原设置，被跳过的单图修改又生效。
+    """
+    from plotlib.figure_editor import FigureChanges, FigurePatch
+    from plotlib.plot_spec import FigureRef
+    from plotlib_gui.forms import curve_values
+    from plotlib_gui.panels.edit_dialogs import BatchEditConflictDialog
+
+    session, window = workbench
+    session.load(data_file(tmp_path, 'a.csv'), columns_per_sample=4)
+    batch_id = session.plot(CurveRequest(dataset_id=1, by='sample'))
+    session.edit_figure(batch_id, 0, FigureRef('sample', 1), FigurePatch(figure=FigureChanges(name='甲')))
+    window.result_tree.open_requested.emit(batch_id, 1)
+    window.result_tree.edit_batch_requested.emit(batch_id)
+    window.result_tree.edit_batch_requested.emit(batch_id)
+    [form] = [form for form in open_dialogs(window, CurvePlotForm) if form.windowTitle() == ui_text('edit.batch')]
+
+    answers, shown = [0, 1], []
+    monkeypatch.setattr(BatchEditConflictDialog, 'exec', lambda self: (shown.append(self), answers.pop(0))[1])
+    request = session.batches[batch_id].recipe.request
+    assert isinstance(request, CurveRequest)
+    values = curve_values(request)
+    values['by'] = 'all'
+    submit = {'batch_id': batch_id, 'revision': 1, 'kind': 'curve', 'form': values}
+    batch = session.batches[batch_id]
+    form.apply_requested.emit(submit)
+    assert (len(shown), len(batch.recipe.requests), batch.revision) == (1, 1, 1)
+    form.apply_requested.emit(submit)
+    assert (len(shown), len(batch.recipe.requests), list(batch.figures), batch.revision) == (2, 2, ['main'], 2)
+    assert window.mdi_area.subWindowList() == []                                 # 图 1 已不在，窗口关掉
+    assert form._edit_target == {'batch_id': batch_id, 'revision': 2}            # pyright: ignore[reportPrivateUsage]
+
+    form.undo_requested.emit({'batch_id': batch_id, 'revision': 2})
+    assert (len(batch.recipe.requests), batch.figures[1].spec.name, batch.revision) == (1, '甲', 3)
+    assert len(shown) == 2 and not open_dialogs(window, ErrorDialog)
+
+
+def test_plotly_page_editing_flags_stale_composite(workbench, tmp_path, monkeypatch):
+    """
+    Plotly「全部页」的编辑先选页，用真实图键打开编辑窗口。整张图层面的修改让累积合成失败时修改照常生效，
+    「全部页」窗口标明过时；「打开独立页」选页后打开那一页的独立窗口；恢复后提示消失。网页视图换成替身。
+    """
+    from PySide6.QtWidgets import QWidget
+
+    from plotlib_gui.figure_windows import FigureWindows
+    from plotlib_gui.panels.edit_dialogs import FigurePageDialog
+    from plotlib_gui.panels.figure_edit import FigureEditDialog
+
+    monkeypatch.setattr(FigureWindows, '_web_view', lambda self, window_id, title, figure, initial_page=None: QWidget())
+    monkeypatch.setattr(FigurePageDialog, 'exec', lambda self: 1)
+    monkeypatch.setattr(FigurePageDialog, 'selected_key', lambda self: 1)
+    session, window = workbench
+    session.load(data_file(tmp_path, 'a.csv'), columns_per_sample=4)
+    batch_id = session.plot(CurveRequest(dataset_id=1, backend='plotly', by='sample', accumulate=True))
+    window.result_tree.open_requested.emit(batch_id, None)
+    window.result_tree.edit_figure_requested.emit(batch_id, None)
+    [dialog] = open_dialogs(window, FigureEditDialog)
+    target = {'batch_id': batch_id, 'revision': 0, 'ref': {'kind': 'sample', 'key': 1}}
+    assert dialog._edit_target == target                                         # pyright: ignore[reportPrivateUsage]
+
+    dialog.apply_requested.emit({**target, 'patch': {'figure': {'figsize': (5.0, 3.0)}}})
+    assert session.batches[batch_id].figures[1].figsize == (5.0, 3.0)
+    [pages] = window.mdi_area.subWindowList()
+    open_page = next(button for button in pages.findChildren(QPushButton) if button.text() == ui_text('edit.open_page'))
+    assert open_page.isVisible() and not open_dialogs(window, ErrorDialog)
+    open_page.click()
+    assert len(window.mdi_area.subWindowList()) == 2                            # 第 1 页的独立窗口
+
+    dialog.restore_requested.emit({**target, 'revision': 1})
+    assert not open_page.isVisible()
+
+
+def test_pages_window_keeps_stale_notice_and_edited_page(workbench, tmp_path, monkeypatch):
+    """
+    累积合成过时后重开「全部页」，过时提示和「打开独立页」仍可用。
+    独立翻页刷新时用网页视图替身核对初始页键，确保停在刚编辑的页。
+    """
+    from PySide6.QtWidgets import QWidget
+
+    from plotlib.figure_editor import FigureChanges, FigurePatch
+    from plotlib.plot_spec import FigureRef
+    from plotlib_gui.figure_windows import FigureWindows
+    from plotlib_gui.panels.figure_edit import FigureEditDialog
+
+    received = []
+
+    def record(self, window_id, title, figure, initial_page=None):
+        received.append(initial_page)
+        return QWidget()
+
+    monkeypatch.setattr(FigureWindows, '_web_view', record)
+    session, window = workbench
+    session.load(data_file(tmp_path, 'a.csv'), columns_per_sample=4)
+    tree = window.result_tree
+
+    stacked = session.plot(CurveRequest(dataset_id=1, backend='plotly', by='sample', accumulate=True))
+    tree.open_requested.emit(stacked, None)
+    window.mdi_area.subWindowList()[0].close()
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    session.edit_figure(stacked, 0, FigureRef('sample', 1), FigurePatch(figure=FigureChanges(figsize=(5.0, 3.0))))
+    tree.open_requested.emit(stacked, None)
+    [pages] = window.mdi_area.subWindowList()
+    assert next(button for button in pages.findChildren(QPushButton)
+                if button.text() == ui_text('edit.open_page')).isVisible()
+
+    single = session.plot(CurveRequest(dataset_id=1, backend='plotly', by='sample'))
+    tree.open_requested.emit(single, None)
+    tree.edit_figure_requested.emit(single, 2)
+    [dialog] = open_dialogs(window, FigureEditDialog)
+    received.clear()
+    dialog.apply_requested.emit({'batch_id': single, 'revision': 0, 'ref': {'kind': 'sample', 'key': 2},
+                                 'patch': {'figure': {'name': '丙'}}})
+    assert received == [2]

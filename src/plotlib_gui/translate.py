@@ -83,6 +83,23 @@ def _add_sliders(figures: PlotlyFigures, accumulate: bool) -> PlotlyPages | None
     return None
 
 
+def compose_pages(figures: MatplotlibFigures | PlotlyFigures, request: PlotRequest) -> PlotlyPages | None:
+    """
+    单图修改换进容器后，重新合成「全部页」：Plotly 多张图时按累积开关重新翻页，其余情况返回 None。
+
+    只有一张图时不用做什么：加过的曲线滑块由 ``PlotlyFigures.replaced`` 自动补装。
+
+    Raises
+    ------
+    ValueError
+        累积翻页时有页整张图层面的设置和第一页不同（库的 ``figures.page_mismatch``，值里有 ``pages``、``fields``）。
+    """
+    if not isinstance(figures, PlotlyFigures) or len(figures) < 2:
+        return None
+    accumulate = isinstance(request, CurveRequest) and request.accumulate
+    return figures.add_page_slider(mode='cumulative' if accumulate else 'single')
+
+
 def _axes(backend: Backend, x: AxisStyle | None = None, y: AxisStyle | None = None) -> AxesFormatter:
     """坐标轴样式 → 一根轴的回调。"""
     return AxesFormatter(axes=make_axes_formatter(x=x, y=y, backend=backend))

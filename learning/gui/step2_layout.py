@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 
 
 class MainWindow(QMainWindow):
+    """用嵌套布局排列基础输入控件与操作按钮。"""
     def __init__(self):
         super().__init__()
         self.setWindowTitle("PlotLib — Step 2")
@@ -89,6 +90,7 @@ class MainWindow(QMainWindow):
 
 
 def main():
+    """打开基础控件与布局示例。"""
     app = QApplication(sys.argv)
     window = MainWindow()
     window.show()

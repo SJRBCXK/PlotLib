@@ -182,10 +182,8 @@ class TickValues(TypedDict, total=False):
     minor_label_pad: float | None
 
 
-class AppearanceValues(TypedDict, total=False):
-    """字段省略或为 None 时采用对应的绘图默认值。"""
-
-    cmap: str | None
+class FigureAppearanceValues(TypedDict, total=False):
+    """批次和单图都支持的字体、线条、边框、图例与刻度设置。"""
     font_family: str | list[str] | None
     font_size: int | None
     font_weight: str | None
@@ -193,6 +191,11 @@ class AppearanceValues(TypedDict, total=False):
     frame: FrameValues
     legend: LegendValues
     ticks: TickValues
+
+
+class AppearanceValues(FigureAppearanceValues, total=False):
+    """绘图表单的外观值。省略字段时沿用对应的绘图默认值。"""
+    cmap: str | None
     plotrange: int | None  # None 表示保留全部数据点。
     figsize: list[float | None] | None  # 设置图尺寸时必须同时填写宽和高。
     dpi: float | None
@@ -249,3 +252,261 @@ class BarFormValues(PlotStyleValues):
     mode: str
     width: float
     styles: list[BarSeriesStyleEntry]
+
+
+type EditFigureKey = int | str
+type FigureKindValue = Literal["all", "group", "merged", "sample", "bars"]
+type BarDimensionValue = Literal["sample", "group", "channel"]
+type BarModeValue = Literal["group", "stack"]
+type EditAxisKey = Literal["x_axis", "y_axis", "y2_axis"]
+type EditLimits = tuple[float | None, float | None]
+type AxisRangeMode = Literal["inherit", "auto", "manual"]
+type MemberRows = int | tuple[int, int]
+
+
+class FigureRefValues(TypedDict):
+    """标识批次内的独立图，保留分图类别以区分同名图键。"""
+    kind: FigureKindValue
+    key: EditFigureKey
+
+
+class BatchEditDataValues(TypedDict):
+    """批次表单使用的来源名称、样品、通道和绘图分组快照。"""
+    dataset: DatasetOption
+    samples: list[SampleItem]
+    channels: list[ChannelItem]
+    groups: list[GroupItem]
+
+
+class BatchEditTargetValues(TypedDict):
+    """批次标识和读取时的版本。应用、撤销和恢复共用这份目标。"""
+    batch_id: int
+    revision: int
+
+
+class CurveBatchEditSubmitValues(BatchEditTargetValues):
+    """应用一份完整的曲线绘图设置。"""
+    kind: Literal["curve"]
+    form: CurveFormValues
+
+
+class BarBatchEditSubmitValues(BatchEditTargetValues):
+    """应用一份完整的柱状图绘图设置。"""
+    kind: Literal["bar"]
+    form: BarFormValues
+
+
+type BatchEditSubmitValues = CurveBatchEditSubmitValues | BarBatchEditSubmitValues
+
+
+class CurveBatchEditViewValues(CurveBatchEditSubmitValues):
+    """回填当前生效的曲线批次设置及历史状态。"""
+    data: BatchEditDataValues
+    can_undo: bool
+
+
+class BarBatchEditViewValues(BarBatchEditSubmitValues):
+    """回填当前生效的柱状图批次设置及历史状态。"""
+    data: BatchEditDataValues
+    can_undo: bool
+
+
+type BatchEditViewValues = CurveBatchEditViewValues | BarBatchEditViewValues
+
+
+class EditFieldValues[T](TypedDict):
+    """一个有效值及它是否含有单图覆盖。"""
+    value: T
+    edited: bool
+
+
+class AxisEditValues(TypedDict, total=False):
+    """单图轴设置。显式双空端点表示两端自动。"""
+    scale: str
+    limits: EditLimits
+    format: str
+    scaler: float
+    color: ColorValue
+
+
+class AxisEditStateValues(EditFieldValues[AxisEditValues]):
+    """合并批次和单图设置后的轴值，以及单图范围的取值方式。"""
+    range_mode: AxisRangeMode
+
+
+class ColorbarEditValues(TypedDict, total=False):
+    """颜色条样式，缺键保留已有设置，空标题隐藏标题。"""
+    cmap: str
+    limits: EditLimits
+    scale: str
+    title: str
+
+
+class LineEditValues(LineValues, total=False):
+    """单条折线的样式可另外覆盖其颜色。"""
+    color: ColorValue
+
+
+class ScatterEditValues(TypedDict, total=False):
+    """单条散点曲线可覆盖的样式字段。"""
+    color: ColorValue
+    marker: str
+    size: float
+    filled: bool
+    edge_color: ColorValue
+    edge_width: float
+    alpha: float
+
+
+class FigureEditFields(TypedDict):
+    """各类图的整图有效值，条件字段只在图支持时提供。"""
+    name: EditFieldValues[str | None]
+    figsize: EditFieldValues[tuple[float, float]]
+    cmap: EditFieldValues[str]
+    appearance: EditFieldValues[FigureAppearanceValues]
+    x_title: EditFieldValues[str | None]
+    y_title: EditFieldValues[str | None]
+    legend_title: EditFieldValues[str]
+    y_axis: AxisEditStateValues
+    x_axis: NotRequired[AxisEditStateValues]
+    y2_axis: NotRequired[AxisEditStateValues]
+    y2_title: NotRequired[EditFieldValues[str | None]]
+    colorbar: NotRequired[EditFieldValues[ColorbarEditValues]]
+    members: NotRequired[EditFieldValues[tuple[int, ...]]]
+    bar_mode: NotRequired[EditFieldValues[BarModeValue]]
+    bar_width: NotRequired[EditFieldValues[float]]
+
+
+class MemberEditStateValues(TypedDict):
+    """一个样品在本图生效的取行规则和配色。"""
+    rows: EditFieldValues[MemberRows | None]
+    color: EditFieldValues[ColorValue | None]
+
+
+class CurveEditStateValues(TypedDict):
+    """按实际样品号和图层标识回填的曲线样式及图例。"""
+    sample: int
+    layer: str
+    kind: Literal["line", "scatter"]
+    style: EditFieldValues[LineEditValues | ScatterEditValues]
+    label: EditFieldValues[str]
+
+
+class BarEditStateValues(TypedDict):
+    """按系列维度和原键回填的柱系列样式及图例。"""
+    series: BarDimensionValue
+    key: EditFigureKey
+    style: EditFieldValues[BarStyleValues]
+    label: EditFieldValues[str]
+
+
+class ScatterEditOptions(TypedDict):
+    """散点的映射占用。颜色映射要求使用实心标记。"""
+    color_mapped: bool
+    size_mapped: bool
+
+
+class FigureEditOptions(TypedDict):
+    """当前结果可选择的样品和可用的单图控件。"""
+    backend: Literal["matplotlib", "plotly"]
+    samples: list[SampleItem]
+    axes: list[EditAxisKey]
+    colorbar: bool
+    layer_count: int
+    scatter_mapping: dict[str, ScatterEditOptions]  # 按稳定图层标识查找。
+
+
+class FigureEditTargetValues(BatchEditTargetValues):
+    """单图编辑所需的批次版本和独立图身份。"""
+    ref: FigureRefValues
+
+
+class FigureEditViewValues(FigureEditTargetValues):
+    """当前生效的单图值、控件选项和历史状态。"""
+    figure: FigureEditFields
+    members: dict[int, MemberEditStateValues]
+    curves: list[CurveEditStateValues]
+    bars: list[BarEditStateValues]
+    options: FigureEditOptions
+    can_undo: bool
+
+
+class FigureEditChanges(TypedDict, total=False):
+    """已改动的整图字段。缺键保持现状，None 清除整个字段的覆盖。"""
+    name: str | None
+    figsize: tuple[float, float] | None
+    cmap: str | None
+    appearance: FigureAppearanceValues | None
+    x_axis: AxisEditValues | None
+    y_axis: AxisEditValues | None
+    y2_axis: AxisEditValues | None
+    x_title: str | None
+    y_title: str | None
+    y2_title: str | None
+    legend_title: str | None
+    colorbar: ColorbarEditValues | None
+    members: tuple[int, ...] | None
+    bar_mode: BarModeValue | None
+    bar_width: float | None
+
+
+class MemberEditChanges(TypedDict):
+    """按样品号提交新的取行规则或颜色。"""
+    sample: int
+    rows: NotRequired[MemberRows | None]
+    color: NotRequired[ColorValue | None]
+
+
+class CurveEditChanges(TypedDict):
+    """按样品号和图层标识提交曲线覆盖。"""
+    sample: int
+    layer: str
+    style: NotRequired[LineEditValues | ScatterEditValues | None]
+    label: NotRequired[str | None]
+
+
+class BarEditChanges(TypedDict):
+    """按系列维度和系列原键提交柱系列覆盖。"""
+    series: BarDimensionValue
+    key: EditFigureKey
+    style: NotRequired[BarStyleValues | None]
+    label: NotRequired[str | None]
+
+
+class FigureEditPatchValues(TypedDict, total=False):
+    """一次应用包含的四类变更，省略未改动的目标。"""
+    figure: FigureEditChanges
+    members: list[MemberEditChanges]
+    curves: list[CurveEditChanges]
+    bars: list[BarEditChanges]
+
+
+class FigureEditSubmitValues(FigureEditTargetValues):
+    """把一份局部修改提交给目标图。"""
+    patch: FigureEditPatchValues
+
+
+type EditIssueTarget = (tuple[Literal["figure"]] | tuple[Literal["member"], int]
+                        | tuple[Literal["curve"], int, str] | tuple[Literal["bar"], BarDimensionValue, EditFigureKey])
+
+
+class EditIssueValues(TypedDict):
+    """供界面定位的预检跳过项或单图字段错误。"""
+    ref: FigureRefValues
+    target: EditIssueTarget
+    fields: list[str]
+    code: str
+    queue_index: NotRequired[int]  # 从 0 开始。
+    values: NotRequired[dict[str, object]]  # 本地化所需的错误参数。
+
+
+class BatchEditConflictValues(TypedDict):
+    """待确认的批次候选及它会暂时跳过的单图修改。"""
+    confirmation: str
+    issues: list[EditIssueValues]
+
+
+class PageMismatchValues(TypedDict):
+    """累积合成失效时涉及的真实页键与整图设置名，供过时提示显示。"""
+    pages: list[EditFigureKey]
+    fields: list[str]

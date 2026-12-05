@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 
 
 class MainWindow(QMainWindow):
+    """展示如何用信号连接用户操作和界面响应。"""
     def __init__(self):
         super().__init__()
         self.setWindowTitle("PlotLib — Step 3")
@@ -122,6 +123,7 @@ class MainWindow(QMainWindow):
 
 
 def main():
+    """打开信号与槽的交互示例。"""
     app = QApplication(sys.argv)
     window = MainWindow()
     window.show()

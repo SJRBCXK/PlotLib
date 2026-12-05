@@ -6,21 +6,27 @@
 跟数据集有关的函数收 `DataSet` 或 `Group` 本身，不收编号：接线层自己 ``session.entry(编号)`` 取出来（读直接读）。
 """
 
+import copy
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import fields as dataclass_fields
+from dataclasses import is_dataclass
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 from plotlib.dataset import DataSet
 from plotlib.group import Group, GroupBuilder
 from plotlib.plan import channel_unit, sample_name
+from plotlib.plot_spec import AxisStyle, FigureRef
 
+from .forms import bar_values, curve_values, figure_ref_values
 from .i18n import ui_count, ui_text
-from .records import Batch, DatasetEntry, DerivedSource, FileSource
-from .requests import BarRequest
+from .records import Batch, DatasetEntry, DerivedSource, EditIssue, FileSource
+from .requests import BarRequest, PlotRequest
 from .session import Session
-from .view_types import (ChannelItem, DatasetItem, DatasetOption, FigureKey, GroupConfigValues, GroupItem,
-                         GroupOptions, GroupPlanner, PreviewColumnItem, ResultFigureItem, ResultItem, SampleItem,
-                         WindowState)
+from .view_types import (AxisRangeMode, BatchEditDataValues, BatchEditViewValues, ChannelItem, DatasetItem,
+                         DatasetOption, EditAxisKey, EditIssueTarget, EditIssueValues, FigureEditViewValues, FigureKey,
+                         GroupConfigValues, GroupItem, GroupOptions, GroupPlanner, PreviewColumnItem, ResultFigureItem,
+                         ResultItem, SampleItem, WindowState)
 
 type WindowKey = tuple[int, FigureKey]      # (批次编号, 图的键)；Plotly 的「全部页」键为 None
 
@@ -211,7 +217,7 @@ def figure_titles(batch: Batch) -> dict[FigureKey, str]:
     一批结果在目录里列出的条目：``{图的键: 图名}``，一个条目对应一个窗口。
 
     Matplotlib 一张图一条，图名是样品名或组名；画在一张图上（全部样品、合并分组、柱状图）时没有名字，用图类型。
-    Plotly 的一批在一个窗口里翻页显示（逐页列出留给 D04），只有一条，键为 None，名为「全部页」。
+    Plotly 批次在目录显示键为 ``None`` 的「全部页」。独立页仍使用结果容器里的真实图键，用于选页、打开和编辑。
     """
     request = batch.recipe.request
     if request.backend == 'plotly':
@@ -235,3 +241,130 @@ def _result_item(session: Session, batch: Batch, windows: Mapping[WindowKey, Win
             'title': ui_text('result.batch_title', id=batch.id, dataset=session.entry(dataset_id).name, detail=detail),
             'dataset': dataset_id,
             'figures': figures}
+
+
+# ============================================================================
+# 编辑窗口回填
+# ============================================================================
+
+_AXES: tuple[EditAxisKey, ...] = ('x_axis', 'y_axis', 'y2_axis')
+
+
+def figure_edit_view(session: Session, batch_id: int, ref: FigureRef) -> FigureEditViewValues:
+    """
+    单图编辑窗口的回填：批次 *batch_id* 里图 *ref* 当前每个字段的有效值，以及它是否来自单图修改。
+
+    - 轴的有效值是批次设置（``CurveRequest`` / ``BarRequest`` 的 ``x_axis`` 等）按字段叠加单图修改，
+      和库重画时的合并方式相同；``range_mode`` 按单图修改的 ``limits`` 分：没写是 ``'inherit'``，
+      ``(None, None)`` 是 ``'auto'``，其余是 ``'manual'``。
+    - 只给这张图有的字段：曲线图有 X 轴，有右侧图层才有右轴和右轴标题，有颜色映射才有颜色条；
+      柱状图只有 Y 轴，另有 ``bar_mode``、``bar_width``。
+    - 样式、范围、颜色里的 tuple 原样保留（``(None, None)`` 的范围要和「没写」分开）。
+
+    Raises
+    ------
+    KeyError
+        没有这个批次或这张图。
+    """
+    batch = session.batches[batch_id]
+    editor = session.figure_editor(batch_id, ref)
+    state = editor.state()
+    request = batch.recipe.request
+    axes = _edit_axes(request)
+    figure: dict[str, Any] = {}
+    for name, field in state.figure.items():
+        if name in _AXES:
+            if name in axes:
+                figure[name] = {'value': _plain(getattr(request, name).updated(field.value)), 'edited': field.edited,
+                                'range_mode': _range_mode(field.value)}
+        elif name == 'y2_title' and 'y2_axis' not in axes or name == 'colorbar' and field.value is None:
+            continue
+        elif name in ('colorbar', 'appearance'):
+            figure[name] = {'value': _plain(field.value), 'edited': field.edited}
+        else:
+            figure[name] = {'value': field.value, 'edited': field.edited}
+    mapped = {layer.id: {'color_mapped': layer.mapping.color is not None, 'size_mapped': layer.mapping.size is not None}
+              for layer in getattr(request, 'layers', ())
+              if layer.id is not None and layer.kind == 'scatter' and layer.mapping is not None}
+    return cast(FigureEditViewValues, {
+        'batch_id': batch_id,
+        'revision': batch.revision,
+        'ref': figure_ref_values(ref),
+        'figure': figure,
+        'members': {sample: {name: {'value': value.value, 'edited': value.edited} for name, value in fields.items()}
+                    for sample, fields in state.members.items()},
+        'curves': [{'sample': curve.sample, 'layer': curve.layer, 'kind': curve.kind,
+                    'style': {'value': _plain(curve.style.value), 'edited': curve.style.edited},
+                    'label': {'value': curve.label.value, 'edited': curve.label.edited}} for curve in state.curves],
+        'bars': [{'series': bar.series, 'key': bar.key,
+                  'style': {'value': _plain(bar.style.value), 'edited': bar.style.edited},
+                  'label': {'value': bar.label.value, 'edited': bar.label.edited}} for bar in state.bars],
+        'options': {'backend': request.backend,
+                    'samples': sample_items(session.entry(request.dataset_id).dataset),
+                    'axes': list(axes),
+                    'colorbar': 'colorbar' in figure,
+                    'layer_count': len(getattr(request, 'layers', ())),
+                    'scatter_mapping': mapped},
+        'can_undo': bool(editor.patches),
+    })
+
+
+def _edit_axes(request: PlotRequest) -> tuple[EditAxisKey, ...]:
+    """这批图有的轴：柱状图只有 Y 轴；曲线图有 X、Y 轴，有右侧图层时加右轴。"""
+    if isinstance(request, BarRequest):
+        return ('y_axis',)
+    return _AXES if any(layer.side == 'right' for layer in request.layers) else _AXES[:2]
+
+
+def _range_mode(own: AxisStyle) -> AxisRangeMode:
+    """单图修改里轴范围的写法：没写是沿用批次，两端都空是自动，其余是手动。"""
+    if own.limits is None:
+        return 'inherit'
+    return 'auto' if own.limits == (None, None) else 'manual'
+
+
+def _plain(style: object) -> dict[str, Any]:
+    """样式对象 → 字典：只写值不为 None 的字段，嵌套的样式对象同样转换，tuple 原样保留。"""
+    result: dict[str, Any] = {}
+    for f in dataclass_fields(cast(Any, style)):
+        value = getattr(style, f.name)
+        if value is None or f.name == 'dpi':        # dpi 跟着批次，单图不开放
+            continue
+        result[f.name] = _plain(value) if is_dataclass(value) else value
+    return result
+
+
+def batch_edit_view(session: Session, batch_id: int) -> BatchEditViewValues:
+    """
+    批次编辑窗口的回填：当前生效的完整表单值（图层带标识），以及固定的数据集、样品、通道和绘图时的分组快照。
+
+    分组用批次存的快照，画完以后数据集的分组再怎么改都不影响这批图；``can_undo`` 表示设置栈里有更早的设置。
+
+    Raises
+    ------
+    KeyError
+        没有这个批次。
+    """
+    batch = session.batches[batch_id]
+    request = batch.recipe.request
+    entry = session.entry(request.dataset_id)
+    data: BatchEditDataValues = {
+        'dataset': {'id': entry.id, 'name': entry.name},
+        'samples': sample_items(entry.dataset),
+        'channels': channel_items(entry.dataset),
+        'groups': group_items(Group(entry.dataset, copy.deepcopy(batch.recipe.groups_config))),
+    }
+    common = {'batch_id': batch_id, 'revision': batch.revision, 'data': data,
+              'can_undo': len(batch.recipe.requests) > 1}
+    if isinstance(request, BarRequest):
+        return cast(BatchEditViewValues, {**common, 'kind': 'bar', 'form': bar_values(request)})
+    return cast(BatchEditViewValues, {**common, 'kind': 'curve', 'form': curve_values(request)})
+
+
+def edit_issue_values(issue: EditIssue) -> EditIssueValues:
+    """批次预检的一项跳过 → 窗口要的值：图的身份、目标、字段、原因（``code``），有队列序号时带 ``queue_index``。"""
+    values: EditIssueValues = {'ref': figure_ref_values(issue.ref), 'target': cast(EditIssueTarget, issue.target),
+                               'fields': list(issue.fields), 'code': issue.reason}
+    if issue.index is not None:
+        values['queue_index'] = issue.index
+    return values

@@ -30,7 +30,9 @@ from plotlib_gui.panels.bar_plot_form import BarPlotForm
 from plotlib_gui.panels.collect import CollectWizard
 from plotlib_gui.panels.curve_plot_form import CurvePlotForm
 from plotlib_gui.panels.data_views import DataPreview, SampleTable
+from plotlib_gui.panels.edit_dialogs import BatchEditConflictDialog, FigurePageDialog
 from plotlib_gui.panels.feedback import ErrorDialog
+from plotlib_gui.panels.figure_edit import FigureEditDialog
 from plotlib_gui.panels.file_dialogs import ExportDialog, ImportDialog
 from plotlib_gui.panels.plot_style_dialog import PlotStyleDialog
 from plotlib_gui.panels.reorder import GroupWorkbenchDialog, ReorderDialog
@@ -54,6 +56,11 @@ _PREVIEWS = (
     ("results", "results-and-figures", None),
     ("results-cascade", "figures-cascade", None),
     ("bar", "bar", BarPlotForm),
+    ("edit-batch", "edit-batch", CurvePlotForm),
+    ("edit-figure", "edit-figure", FigureEditDialog),
+    ("edit-bar-figure", "edit-bar-figure", FigureEditDialog),
+    ("edit-conflict", "edit-conflict", BatchEditConflictDialog),
+    ("edit-pages", "edit-pages", FigurePageDialog),
     ("appearance", "appearance", PlotStyleDialog),
     ("data-preview", "data-preview", DataPreview),
     ("export", "export-png", ExportDialog),
@@ -124,6 +131,15 @@ def _capture_variants(window: MainWindow, state: str, capture: Callable[[str, QW
         dialog = _child(window, BarPlotForm)
         _child(dialog, QTabWidget, "barSettingsTabs").setCurrentIndex(1)
         capture("bar-series-styles", dialog)
+    elif state in ("edit-figure", "edit-bar-figure"):
+        dialog = _child(window, FigureEditDialog)
+        dialog._details.setCurrentIndex(1)
+        capture(f"{state}-axis", dialog)
+        dialog._tabs.setCurrentIndex(1)
+        capture(f"{state}-members" if state == "edit-figure" else f"{state}-series", dialog)
+        if state == "edit-figure":
+            dialog._tabs.setCurrentIndex(2)
+            capture("edit-figure-curves", dialog)
     elif state == "appearance":
         dialog = _child(window, PlotStyleDialog)
         settings = dialog.appearance.values()
@@ -272,7 +288,8 @@ def _render_previews(app: QApplication, output: Path, *, compact: bool) -> list[
             if state == "groups":
                 _child(window, QListWidget, "groupList").setCurrentRow(0)
             widget = _child(window, dialog_type) if dialog_type is not None else window
-            if compact and state in ("appearance", "data-preview", "derive", "collect", "error-details", "group-workbench"):
+            if compact and state in ("appearance", "data-preview", "derive", "collect", "error-details", "group-workbench",
+                                     "edit-batch", "edit-figure", "edit-bar-figure"):
                 widget.resize(widget.minimumSizeHint().expandedTo(widget.minimumSize()))
             capture(name, widget)
             _capture_variants(window, state, capture)
@@ -285,6 +302,7 @@ def _render_previews(app: QApplication, output: Path, *, compact: bool) -> list[
 
 
 def main() -> int:
+    """批量渲染指定语言、尺寸的示例，并替换已生成的截图。"""
     parser = argparse.ArgumentParser()
     parser.add_argument("--language", choices=LANGUAGES, default=DEFAULT_LANGUAGE)
     parser.add_argument("--compact", action="store_true")

@@ -675,9 +675,12 @@ class ResultTree(QWidget):
     hide_requested = Signal(int, object)
     delete_batch_requested = Signal(int)
     export_requested = Signal(int, str, object)  # batch ID, export scope, figure key
+    edit_batch_requested = Signal(int)
+    edit_figure_requested = Signal(int, object)
 
     def __init__(self):
         super().__init__()
+        self._editing_enabled = False
         self._rows: dict[_RowKey, QTreeWidgetItem] = {}
         self._window_statuses: dict[tuple[int, FigureKey], tuple[WindowState, bool]] = {}
         self._open_icon = _window_indicator(False)
@@ -706,6 +709,10 @@ class ResultTree(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 12, 16, 16)
         layout.addWidget(self._content)
+
+    def set_editing_enabled(self, enabled: bool):
+        """在接线层具备编辑动作后显示批次和图形编辑入口。"""
+        self._editing_enabled = enabled
 
     def set_results(self, batches: Sequence[ResultItem]):
         """重建批次及图形行，并恢复仍在目录中的选择与展开状态。"""
@@ -806,11 +813,16 @@ class ResultTree(QWidget):
         if len(key) == 2:
             batch_id, figure_key = key
             menu.addAction(ui_text("result.reopen"), lambda: self.open_requested.emit(batch_id, figure_key))
+            if self._editing_enabled:
+                label = "edit.choose_page" if figure_key is None else "edit.figure"
+                menu.addAction(ui_text(label), lambda: self.edit_figure_requested.emit(batch_id, figure_key))
             if item.data(0, _WINDOW_STATE_ROLE) == "visible":
                 menu.addAction(ui_text("result.hide_window"), lambda: self.hide_requested.emit(batch_id, figure_key))
             menu.addAction(ui_text("result.export_figure"), lambda: self.export_requested.emit(batch_id, "figure", figure_key))
         else:
             batch_id = key[0]
+            if self._editing_enabled:
+                menu.addAction(ui_text("edit.batch"), lambda: self.edit_batch_requested.emit(batch_id))
             menu.addAction(ui_text("result.export_batch"), lambda: self.export_requested.emit(batch_id, "batch", None))
             menu.addSeparator()
             menu.addAction(ui_text("result.delete_batch"), lambda: self.delete_batch_requested.emit(batch_id))

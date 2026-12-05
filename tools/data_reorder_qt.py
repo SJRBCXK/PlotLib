@@ -1336,6 +1336,7 @@ class ReorderMainWindow(QMainWindow):
 # ============================================================================
 
 def main():
+    """解析界面语言和 Qt 参数，启动独立样品重排工具。"""
     parser = argparse.ArgumentParser()
     parser.add_argument("--language", choices=LANGUAGES, default=DEFAULT_LANGUAGE)
     args, qt_args = parser.parse_known_args()

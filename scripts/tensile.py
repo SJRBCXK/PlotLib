@@ -1,3 +1,5 @@
+"""从拉伸数据提取断裂伸长率，并按样品绘制曲线。"""
+
 import matplotlib.pyplot as plt
 import numpy as np
 
@@ -25,7 +27,7 @@ Tensile_formatter = make_axes_formatter(
 
 
 def cal_EB(data):
-    """计算断裂伸长率：从强度峰值向后搜索应力下降拐点，返回对应应变"""
+    """从峰值应力向后搜索应力骤降位置，提取对应的应变。"""
     # 过滤 NaN 行（不同组行数不同时 expandata 会补 NaN）
     mask = ~np.isnan(data).any(axis=1)
     data = data[mask]

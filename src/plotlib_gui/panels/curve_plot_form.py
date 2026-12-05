@@ -10,7 +10,6 @@ from typing import cast
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
-    QDialog,
     QFrame,
     QHBoxLayout,
     QLineEdit,
@@ -26,12 +25,16 @@ from plotlib.plot_spec import CurveKind, Layer, ScatterMap
 from plotlib.plotter import DataPlotter
 from plotlib.style import COLORMAPS, COLOR_SCALES
 from plotlib_gui.i18n import ui_choices, ui_count, ui_text
+from plotlib_gui.panels.edit_history import EditDialog
 from plotlib_gui.panels.form_fields import ChoiceField, NumberField, blocked_signals
 from plotlib_gui.panels.plot_style_dialog import PlotStyleButton
 from plotlib_gui.theme.qt_theme import FormGrid, make_dialog_footer, make_input_row, make_label, make_panel, plain_tooltip
 from plotlib_gui.view_types import (
+    BatchEditTargetValues,
     ChannelItem,
     ColorbarValues,
+    CurveBatchEditSubmitValues,
+    CurveBatchEditViewValues,
     CurveFormValues,
     CurvePlotStyleValues,
     DatasetOption,
@@ -354,7 +357,8 @@ _BACKENDS = (("Matplotlib", "matplotlib"), ("Plotly", "plotly"))
 _CUSTOM = "custom"
 
 
-class _ColorbarFields(QWidget):
+class ColorbarFields(QWidget):
+    """供曲线绘图和单图编辑共用的颜色条控件。"""
     changed = Signal()
 
     def __init__(self):
@@ -419,14 +423,14 @@ class _ColorbarFields(QWidget):
 
 # Curve plot settings
 
-class CurvePlotForm(QDialog):
+class CurvePlotForm(EditDialog[BatchEditTargetValues]):
     """收集折线或散点的绘图设置并提交表单字典。"""
     changed = Signal(dict)
     dataset_changed = Signal(object)  # dataset ID or None
     plot_requested = Signal(dict)
 
     def __init__(self, parent: QWidget | None = None, *, default_kind: str = "line"):
-        super().__init__(parent)
+        super().__init__(parent, restore_key="edit.restore_batch")
         self.setWindowTitle(ui_text("curve.title"))
         self.setObjectName("curvePlotForm")
         self.setProperty("role", "formDialog")
@@ -468,7 +472,7 @@ class CurvePlotForm(QDialog):
         plot_options.add_row(ui_text("common.legend_title"), self._legend_mode)
         plot_options.add_row(None, self._legend_title)
 
-        self._colorbar = _ColorbarFields()
+        self._colorbar = ColorbarFields()
         self._colorbar_status = make_label(ui_text("curve.scatter_color_hint"), "empty")
         self._colorbar_status.setWordWrap(True)
         settings = QVBoxLayout()
@@ -510,13 +514,15 @@ class CurvePlotForm(QDialog):
         buttons.addWidget(self.plot_style)
         buttons.addWidget(self._input_status)
         buttons.addStretch()
+        buttons.addWidget(self._history)
         buttons.addWidget(close)
         buttons.addWidget(self._plot)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 24, 24, 24)
         layout.setSpacing(16)
-        layout.addWidget(make_label(ui_text("curve.title"), "heading"))
+        self._heading = make_label(ui_text("curve.title"), "heading")
+        layout.addWidget(self._heading)
         layout.addLayout(top)
         header_divider = make_panel("curveHeaderDivider")
         header_divider.setFixedHeight(1)
@@ -539,6 +545,22 @@ class CurvePlotForm(QDialog):
     def set_default_kind(self, kind: str) -> None:
         """切换后续新增图层的默认画法，保留当前草稿中的已有图层。"""
         self.layers.set_default_kind(kind)
+
+    def set_batch_view(self, view: CurveBatchEditViewValues):
+        """按批次快照回填曲线，固定数据集和后端，提交走批次编辑信号。"""
+        self._set_edit_target({"batch_id": view["batch_id"], "revision": view["revision"]}, view["can_undo"])
+        title = ui_text("edit.batch")
+        self.setWindowTitle(title)
+        self.setMinimumHeight(480)
+        self._heading.setText(title)
+        self._plot.setText(ui_text("common.apply"))
+        data = view["data"]
+        self.set_datasets([data["dataset"]])
+        self.set_channels(data["channels"])
+        self.set_groups(data["groups"])
+        self.set_values(view["form"])
+        self._dataset.setEnabled(False)
+        self._backend.setEnabled(False)
 
     def set_datasets(self, datasets: Sequence[DatasetOption]):
         """更新可供选择的数据集，并保留当前草稿的选择。"""
@@ -641,5 +663,10 @@ class CurvePlotForm(QDialog):
                               and channels_available)
 
     def _submit(self):
-        if self._plot.isEnabled():
+        if not self._plot.isEnabled():
+            return
+        if self._edit_target is None:
             self.plot_requested.emit(self.values())
+        else:
+            values: CurveBatchEditSubmitValues = {**self._edit_target, "kind": "curve", "form": self.values()}
+            self.apply_requested.emit(values)

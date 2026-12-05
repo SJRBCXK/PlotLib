@@ -290,11 +290,12 @@ QTabWidget#settingsTabs QTabBar::tab:selected {
     color: #ffffff;
 }
 
-QTabWidget#barSettingsTabs::pane, QTabWidget#plotStyleTabs::pane {
+QTabWidget#barSettingsTabs::pane, QTabWidget#plotStyleTabs::pane, QTabWidget[role="figureEditTabs"]::pane {
     border: 2px solid #0f172a;
 }
 
-QTabWidget#barSettingsTabs QTabBar::tab, QTabWidget#plotStyleTabs QTabBar::tab {
+QTabWidget#barSettingsTabs QTabBar::tab, QTabWidget#plotStyleTabs QTabBar::tab,
+QTabWidget[role="figureEditTabs"] QTabBar::tab {
     background-color: #f1f5f9;
     border: 2px solid #0f172a;
     border-bottom: 0;
@@ -303,11 +304,13 @@ QTabWidget#barSettingsTabs QTabBar::tab, QTabWidget#plotStyleTabs QTabBar::tab {
     font-weight: 600;
 }
 
-QTabWidget#barSettingsTabs QTabBar::tab:!last, QTabWidget#plotStyleTabs QTabBar::tab:!last {
+QTabWidget#barSettingsTabs QTabBar::tab:!last, QTabWidget#plotStyleTabs QTabBar::tab:!last,
+QTabWidget[role="figureEditTabs"] QTabBar::tab:!last {
     border-right-color: transparent;
 }
 
-QTabWidget#barSettingsTabs QTabBar::tab:selected, QTabWidget#plotStyleTabs QTabBar::tab:selected {
+QTabWidget#barSettingsTabs QTabBar::tab:selected, QTabWidget#plotStyleTabs QTabBar::tab:selected,
+QTabWidget[role="figureEditTabs"] QTabBar::tab:selected {
     background-color: #1e40af;
     color: #ffffff;
 }
@@ -321,7 +324,7 @@ QWidget[role="catalogPage"], QLabel[role="canvasPlaceholder"] {
 }
 
 QTreeWidget#datasetTree, QTreeWidget#resultTree, QTableView#sampleTable, QTableView#dataPreviewTable,
-QListWidget#groupList, QListWidget#layerOrder, QListWidget#barChannelOrder,
+QListWidget#groupList, QListWidget#layerOrder, QListWidget#barChannelOrder, QListWidget#editTargets,
 QListWidget[role="reorderChecklist"], QTableWidget[role="reorderTable"], QTableWidget[role="collectChannels"] {
     background-color: #f8fafc;
     border: 1px solid #e5e7eb;
@@ -357,14 +360,14 @@ QListWidget#appearanceSections::item {
 }
 
 QTreeWidget#datasetTree:focus, QTreeWidget#resultTree:focus, QTableView#dataPreviewTable:focus,
-QListWidget#groupList:focus, QListWidget#layerOrder:focus, QListWidget#barChannelOrder:focus,
+QListWidget#groupList:focus, QListWidget#layerOrder:focus, QListWidget#barChannelOrder:focus, QListWidget#editTargets:focus,
 QListWidget[role="reorderChecklist"]:focus, QTableWidget[role="reorderTable"]:focus,
 QTableWidget[role="collectChannels"]:focus {
     border-color: #3b82f6;
 }
 
 QTreeWidget#datasetTree::item, QTreeWidget#resultTree::item,
-QListWidget#layerOrder::item, QListWidget#barChannelOrder::item,
+QListWidget#layerOrder::item, QListWidget#barChannelOrder::item, QListWidget#editTargets::item,
 QListWidget[role="reorderChecklist"]::item {
     min-height: 28px;
     padding: 0 6px;
@@ -421,7 +424,7 @@ QPushButton#groupNewCard:hover, QPushButton#groupNewCard:focus {
 QTreeWidget#datasetTree::item:selected, QTreeWidget#resultTree::item:selected, QTableView#sampleTable::item:selected,
 QTableView#dataPreviewTable::item:selected,
 QListWidget#groupList::item:selected,
-QListWidget#layerOrder::item:selected, QListWidget#barChannelOrder::item:selected,
+QListWidget#layerOrder::item:selected, QListWidget#barChannelOrder::item:selected, QListWidget#editTargets::item:selected,
 QListWidget[role="reorderChecklist"]::item:selected, QTableWidget[role="reorderTable"]::item:selected,
 QTableWidget[role="collectChannels"]::item:selected {
     background-color: #1e40af;

@@ -80,6 +80,62 @@ def test_requests_round_trip_through_form_values():
     assert bar_values(bars[1])['styles'][0] == (2, {'color': [0, 128, 255], 'edge_width': 0.0, 'hatch': 'slash'})
 
 
+def test_layer_ids_pass_through_forms():
+    """
+    图层标识在设置与表单值之间原样往返。已有标识写入 ``id``，省略时由 Session 分配。
+    ``Layer`` 比较相等时不看标识，所以这里逐个核对标识本身。
+    """
+    request = CurveRequest(dataset_id=1, layers=(Layer(0, 1, id='L1'), Layer(0, 2), Layer(0, 2, id='L7')))
+    values = curve_values(request)
+    assert [layer.get('id', '缺') for layer in values['layers']] == ['L1', '缺', 'L7']
+    assert [layer.id for layer in curve_request(values).layers] == ['L1', None, 'L7']
+    values['layers'][1]['id'] = None                        # 面板写了 None：同样表示交给 Session 分配
+    assert [layer.id for layer in curve_request(values).layers] == ['L1', None, 'L7']
+
+
+def test_figure_patch_from_edit_values():
+    """
+    单图编辑窗口的局部修改转换成 ``FigurePatch`` 时保留字段语义：
+    - 缺键是没改（``_UNSET``），None 是清除单图修改，``''`` 是隐藏；
+    - list 转成 tuple；轴和颜色条范围的 ``(None, None)`` 原样保留，表示两端自动，不当成没填；
+    - 曲线样式按图层画法选 ``LineStyle`` 或 ``ScatterStyle``（标识不在这批图里时按折线，由编辑器报目标不在）；
+    - 图的身份和表单值来回转换。
+    """
+    from plotlib.figure_editor import (AppearanceChanges, BarChanges, CurveChanges, FigureChanges, FigurePatch,
+                                       MemberChanges)
+    from plotlib.plot_spec import FigureRef, ScatterStyle
+    from plotlib_gui.forms import figure_patch, figure_ref, figure_ref_values
+
+    values: view_types.FigureEditPatchValues = {
+        'figure': {'name': '新名', 'figsize': (5.0, 3.0), 'cmap': None, 'x_title': '', 'members': (2, 0),
+                   'appearance': {'font_size': 10, 'font_family': ['Arial', 'SimSun'], 'lines': {'width': 2.0}},
+                   'x_axis': {'limits': (None, None)}, 'y_axis': {'limits': (0.0, None), 'color': [255, 0, 0]},
+                   'colorbar': {'limits': (None, None), 'title': ''}},
+        'members': [{'sample': 0, 'rows': (2, 8), 'color': [0, 0, 255]}, {'sample': 2, 'rows': None}],
+        'curves': [{'sample': 0, 'layer': 'L1', 'style': {'width': 2.0, 'color': 'red'}, 'label': ''},
+                   {'sample': 0, 'layer': 'L2', 'style': {'marker': 'square', 'filled': False}},
+                   {'sample': 0, 'layer': 'L9', 'style': None}],
+        'bars': [{'series': 'channel', 'key': 1, 'style': {'hatch': 'dot', 'edge_color': [0, 0, 0]}, 'label': None}],
+    }
+    assert figure_patch(values, {'L1': 'line', 'L2': 'scatter'}) == FigurePatch(
+        figure=FigureChanges(name='新名', figsize=(5.0, 3.0), cmap=None, x_title='', members=(2, 0),
+                             appearance=AppearanceChanges(font_size=10, font_family=('Arial', 'SimSun'),
+                                                          lines=LineStyle(width=2.0)),
+                             x_axis=AxisStyle(limits=(None, None)), y_axis=AxisStyle(limits=(0.0, None),
+                                                                                     color=(255, 0, 0)),
+                             colorbar=ColorbarStyle(limits=(None, None), title='')),
+        members=(MemberChanges(sample=0, rows=(2, 8), color=(0, 0, 255)), MemberChanges(sample=2, rows=None)),
+        curves=(CurveChanges(sample=0, layer='L1', style=LineStyle(width=2.0, color='red'), label=''),
+                CurveChanges(sample=0, layer='L2', style=ScatterStyle(marker='square', filled=False)),
+                CurveChanges(sample=0, layer='L9', style=None)),
+        bars=(BarChanges(series='channel', key=1, style=BarStyle(hatch='dot', edge_color=(0, 0, 0)), label=None),))
+    assert figure_patch({}, {}) == FigurePatch()
+
+    for ref, ref_values in [(FigureRef('merged', 'main'), {'kind': 'merged', 'key': 'main'}),
+                            (FigureRef('sample', 0), {'kind': 'sample', 'key': 0})]:
+        assert figure_ref_values(ref) == ref_values and figure_ref(ref_values) == ref
+
+
 def test_panel_values_in_other_forms_convert_the_same():
     """面板发来的值不一定是规范形式：省略的键（含滑块累积）、显式 None、两端都空的范围、tuple，都转成同一个设置。"""
     loose: view_types.CurveFormValues = {

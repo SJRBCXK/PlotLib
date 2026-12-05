@@ -299,6 +299,14 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 
 画廊用 `--state derive` 和 `--state collect` 查看两个界面。总预览包含正常配置和冲突提示。 [总预览脚本](../../gui_preview/_preview_all_windows.py)
 
+#### 3.20 批次编辑与单图编辑（D04）
+
+批次编辑复用曲线与柱图表单，锁定来源数据集和绘图后端。每次应用提交当前完整表单。批次撤销和恢复由各自的历史按钮触发，出现预检跳过项时由确认窗口列出图、目标和原因。
+
+单图编辑的曲线图分为「图形」「成员」「曲线」，柱状图分为「图形」「系列」。图形页按能力提供宽高和比例锁、轴、外观及颜色条。成员用数据集的实际样品号，支持增删和上下移动。曲线和系列的编辑控件在首次选中目标时创建，切换目标保留草稿。每次应用只提交改动。选择「沿用批次轴设置」时恢复该轴的批次设置，选择「自动」时提交明确的自动范围。
+
+结果目录和图窗已接入编辑。成员行和整图成员列表的校验错误都定位到「成员」页，并保留草稿。批次预检提示和累积过时提示用当前界面语言显示字段名称。用 `--state edit-batch`、`--state edit-figure` 和 `--state edit-bar-figure` 查看画廊中的编辑窗。 [接线接口](#d04-批次与单图编辑)
+
 ### 以后（现在不画）
 
 - 数据前处理：导入向导（从一个文件夹的多个文件抽列拼表）、样品挑选与排序（现有两个 Qt 工具会并入这里）；
@@ -388,6 +396,33 @@ G4.5b 定义窗口状态三态，G4.5f 接入隐藏窗口及其目录显示。�
 同意保留无右轴图层时的 `y2_axis`，已同步到上方总表和组件约定。实测 `build_plotter()` 在没有右轴图层时正确绘制单轴图，加入右侧图层后会应用保存的范围。前端按定稿调整 `PlotStyleButton.values()`，Plotly 不支持的字段继续按现有规则过滤。验收覆盖无右轴提交、重新回填和恢复右轴后的范围。
 
 转换实现补充两点。逐键往返比较针对规范化后的载荷。读取 `type Name = Literal[...]` 定义的选项时，先解包别名的 `.__value__` 再调用 `get_args()`。柱图的 `Reduction` 只取其中的字符串 `Literal` 分支，沿用库的选项来源。其余分工按上面的复核执行，教学安排在接口定稿之后。
+
+### D04 批次与单图编辑
+
+本节约定新窗口和接线层之间的数据。现有绘图表单入口与提交信号继续使用。编辑目标携带 Session 读取时的批次 `revision`，独立图还携带 `FigureRefValues`。 [确认帖](../collab/threads/2026-12-06.md#d04-backend-window-contract-reply)
+
+| 类型 | 内容与约定 |
+| --- | --- |
+| `BatchEditTargetValues`、`FigureEditTargetValues` | `batch_id`、`revision`。单图另带 `ref`，其中 `kind` 为 `all`、`group`、`merged`、`sample`、`bars` 之一，`key` 为图的真实键。 |
+| `BatchEditViewValues` | 按 `kind` 分为 `curve` 和 `bar` 两类，分别回填完整 `CurveFormValues` 和 `BarFormValues`。`data` 包含固定数据集的名称、样品、通道与绘图时的分组快照，`can_undo` 指明是否已有批次改动。 |
+| `BatchEditSubmitValues` | 批次目标、`kind`、完整 `form`。现有图层随表单回传原 `id`，新增图层省略 `id`。 |
+| `FigureEditViewValues` | 单图目标、`can_undo`、`figure`、`members`、`curves`、`bars`、`options`。显示值用 `EditFieldValues` 表示，含有效 `value` 和是否有单图覆盖的 `edited`。按图能力提供右轴、色条和柱图专用字段。 |
+| `FigureEditOptions` | `backend`、候选 `samples`、可编辑 `axes`、`colorbar` 是否可编辑、`layer_count`、`scatter_mapping`。映射标记按图层标识返回，颜色映射禁用颜色并要求实心，大小映射禁用直径。 |
+| `FigureEditSubmitValues` | 单图目标及 `patch`。补丁可包含整图和部分目标的变更，成员以 `sample` 标识，曲线以 `(sample, layer)` 标识，柱系列以 `(series, key)` 标识。样品行数为正整数 `N` 或从零开始的半开区间。 |
+| `EditIssueValues` | `ref`、`target`、`fields`、`code`，可附从零开始的 `queue_index` 和本地化参数 `values`。图已消失时用 `target=("figure",)` 和 `code="figure_missing"`。 |
+| `BatchEditConflictValues`、`PageMismatchValues` | 批次待确认时回 `confirmation` 和 `issues`，接线层把接受或取消交给 Session。单图保存后若累积合成失败，另回 `pages` 和 `fields`，供「全部页」展示。 |
+
+单图补丁用缺键表达保持现状，`None` 清除整个字段的单图覆盖，`""` 隐藏标题或图例。样式字典只交改过的键。单图 `AxisEditValues.limits` 为二元组，`(None, None)` 明确表示自动范围，与现有批次轴表单的缺省规则独立。`AxisEditStateValues.range_mode` 按单图覆盖回 `inherit`、`auto` 或 `manual`，有效轴值由批次设置叠加单图设置。清除轴覆盖传整个轴字段为 `None`，也会还原该轴的其余覆盖。
+
+批次应用、撤销和恢复共用预检。确认时使用同一候选，取消或版本过期由 Session 释放候选。批次与单图撤销独立，跳过项继续留在原单图队列。硬错误保留窗口草稿。成功时回传带新 `revision` 的窗口值。
+
+| 接线入口 | 方法和信号 |
+| --- | --- |
+| `ResultTree` | 接好 `edit_batch_requested(batch_id)` 和 `edit_figure_requested(batch_id, key)` 后调用 `set_editing_enabled(True)`。`key=None` 表示打开选页窗口。 |
+| `CurvePlotForm`、`BarPlotForm` | `set_batch_view(view)` 回填进入批次编辑模式。`apply_requested` 传 `BatchEditSubmitValues`，`undo_requested`、`restore_requested` 传 `BatchEditTargetValues`。编辑成功后再调用 `set_batch_view(view)` 更新版本和按钮状态。 |
+| `FigureEditDialog` | `FigureEditDialog(view, parent)` 打开，`set_view(view)` 成功后回填。`apply_requested` 传 `FigureEditSubmitValues`，`undo_requested`、`restore_requested` 传 `FigureEditTargetValues`。`show_issue(issue)` 保留草稿并定位错误。 |
+| `FigureWindow` | `edit_requested(window_id)` 沿用窗口内部编号。接好后调用 `set_editing_enabled(True, choose_page=key is None)`；画布轴区双击由接线层判定后调用 `request_edit()`。`set_page_mismatch(mismatch)` 展示累积画面过时说明并提供 `open_page_requested(window_id)`，成功刷新后传 `None` 清除提示。 |
+| `BatchEditConflictDialog`、`FigurePageDialog` | 前者 `BatchEditConflictDialog(conflict, parent, titles=...)` 展示跳过项，接受或取消后仍由接线使用原 `confirmation`。后者 `FigurePageDialog(pages, parent, initial_key=..., for_edit=...)` 接收真实页键与标题，按顺序显示；接受时通过 `selected_key()` 取键。 |
 
 ## 5. 界面文案与多语言
 

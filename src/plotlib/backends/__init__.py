@@ -16,8 +16,8 @@ class ReadOnlyAfterInit:
     """
     构造完成后不再接受属性赋值和删除的混入类，两个后端共用。
 
-    结果 `~plotlib.plot_spec.DrawnFigure` 引用画它的后端，重画或合成翻页图时沿用它的外观；
-    后端只读，才能保证同一个后端画出的图外观始终相同。子类在 ``__init__`` 末尾调用 ``_seal()``。
+    `~plotlib.plot_spec.DrawnFigure` 保留渲染它的后端。实例属性在构造后只读，使重画或合成翻页图时
+    能沿用原来的后端配置。子类在 ``__init__`` 末尾调用 ``_seal()``。
     """
 
     _sealed = False

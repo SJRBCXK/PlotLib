@@ -1,3 +1,5 @@
+"""示范按样品和通道筛选阻抗谱，再逐样品计算阻抗模。"""
+
 from plotlib.dataloader import Dataloader
 from plotlib.dataset import DataSet
 from plotlib.processor import DataProcessLayer as DPL
@@ -5,7 +7,7 @@ from plotlib.processor import DataTransformer as DT
 
 COLUMNS_PER_SAMPLE = 8  # 每个样品的列数（含 1 列标识）
 
-# 选择第1组和第3组
+# 传入两组样品号，演示在同一维度上重复选择。
 Group = [0,2,1,8,7]
 Group2 = [3,4,5,6,9]
 

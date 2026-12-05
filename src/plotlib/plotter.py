@@ -15,7 +15,7 @@ from .dataset import DataSet
 from .fonts import _default_family
 from .group import Group
 from .errors import PlotlibValueError
-from .figure_editor import CurveOrigin
+from .figure_editor import BarOrigin, CurveOrigin
 from .batch import BarErrors, plan_bars, plan_batch, resolve_groups
 from .plot_spec import (_FORMATTER_BACKEND_ATTR, Appearance, AxesFormatter, BarDimension, BarMode, BarStyle,
                         ColorbarStyle, DrawnFigure, FigureFormatter, Figures, FigureSpec,
@@ -110,7 +110,7 @@ class DataPlotter[F: Figures = MatplotlibFigures | PlotlyFigures]:
     """
 
     # 按 backend 的字面量决定结果容器的类型；backend 是 `Backend` 类型的变量时得到联合类型。
-    # 普通 str 在类型检查时报错（L44 用户定写法 A，和 make_axes_formatter 一致），运行时照常按名字校验。
+    # 类型检查要求 backend 的值限定为支持的名称，运行时仍会校验名称。
     # 三个重载的参数表与实现相同，改参数时四处一起改。
     @overload
     def __init__(
@@ -284,7 +284,7 @@ class DataPlotter[F: Figures = MatplotlibFigures | PlotlyFigures]:
         每张计划单独画一张图，由后端打包成结果容器返回，*origin* 是本次调用的记录。
 
         某张图失败时，关闭本次调用中已画好的图再抛出，绘图器没有要回滚的状态。
-        曲线图的 ``origin`` 是 `~plotlib.figure_editor.CurveOrigin`；柱状图暂为 ``None``。
+        曲线图的 ``origin`` 是 `~plotlib.figure_editor.CurveOrigin`，柱状图是 `~plotlib.figure_editor.BarOrigin`。
         """
         drawn = []
         try:
@@ -505,7 +505,10 @@ class DataPlotter[F: Figures = MatplotlibFigures | PlotlyFigures]:
                          self.channel_y if channels is None else channels, x=x, series=series, reduce=reduce,
                          errors=errors, mode=mode, width=width, styles=styles, plotrange=self.plotrange,
                          legend_title=legend_title)
-        return self._render([spec], self.figsize or (10, 8), formatters, figure_formatter)
+        figsize = self.figsize or (10, 8)
+        origin = BarOrigin(spec=spec, series=series, renderer=self.backend, figsize=figsize,
+                           formatters=dict(formatters), figure_formatter=figure_formatter)
+        return self._render([spec], figsize, formatters, figure_formatter, origin=origin)
 
 
 def _check_formatters(formatters: dict[str, AxesFormatter], has_right: bool, backend: str,

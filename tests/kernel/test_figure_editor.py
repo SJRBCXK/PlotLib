@@ -1,4 +1,4 @@
-"""验证单图编辑（L41）：调用记录 origin、修改队列的类型，以及 FigureEditor 的队列和重放。
+"""验证单图编辑的调用记录、修改队列、两种后端重画和 Plotly 滑块。
 
 数据来自 conftest.py 的 eis_dataset：3 个样品 S0～S2，通道 0 是频率 [1, 10, 100]，
 通道 1 是 Zs'（S0 为 [10, 20, 30]，S1、S2 是它的 2、3 倍），通道 2 是 Zs''（负数）。
@@ -6,7 +6,7 @@
 from dataclasses import FrozenInstanceError, fields
 
 import pytest
-from conftest import raises_key, xy_curves
+from conftest import bar_specs, raises_key, xy_curves
 
 from plotlib.group import Group
 from plotlib.plot_spec import FigureRef, Layer
@@ -18,8 +18,7 @@ def test_plot_records_origin(eis_dataset):
     plot() 的结果带上本次调用的记录 CurveOrigin：
     - 数据集存引用（就是传进来的那个对象）；图层带上补齐的通道和标识；
     - 每张图的成员表和共享范围与批量计划 plan_batch 一致；
-    - 图的身份 FigureRef 带分图方式：总图和合并分组的图键都是 'main'，但身份不同；
-    plot_bars() 的 origin 仍是 None（柱状图的记录在第 5 步定义）。
+    - 图的身份 FigureRef 带分图方式：总图和合并分组的图键都是 'main'，但身份不同。
     """
     from plotlib.figure_editor import CurveOrigin
     from plotlib.batch import plan_batch
@@ -43,7 +42,6 @@ def test_plot_records_origin(eis_dataset):
         assert origin.ranges == batch.ranges, kind
         refs[kind] = origin.ref(keys[0])
     assert refs['all'] != refs['merged']
-    assert DataPlotter(eis_dataset).plot_bars(channels=[1], reduce='mean').origin is None
 
 
 def test_patch_fields_default_unchanged():
@@ -69,7 +67,7 @@ def test_patch_fields_default_unchanged():
 
 
 # ══════════════════════════════════════════════
-# FigureEditor：队列核心和计划层字段（L41 第 4a 步）
+# 修改队列与单图计划字段
 # ══════════════════════════════════════════════
 def outline(spec):
     """一张图的计划里，和单图修改有关的部分：图例标题、图名、轴标题，每条曲线的 (样品号, 行数, 图例文字, 样式, 色带位置)。"""
@@ -135,16 +133,22 @@ def test_editor_targets_follow_layer_ids(eis_dataset):
 
 
 def test_editor_figure_identity(eis_dataset):
-    """总图和合并分组的图键都是 'main'，编辑器的身份不同；柱状图没有调用记录，不能编辑。"""
+    """
+    总图、合并分组和柱状图的图键都是 'main'，编辑器的身份各不相同；
+    不是绘图方法返回的容器（没有调用记录）不能编辑。
+    """
     from plotlib.errors import PlotlibValueError
     from plotlib.figure_editor import FigureEditor
 
     plotter = DataPlotter(eis_dataset, groups=Group(eis_dataset, {'A': {'num': [0, 1]}}))
     whole = FigureEditor.from_figures(plotter.plot(), 'main')
     merged = FigureEditor.from_figures(plotter.plot(by='group', merge_groups=True), 'main')
-    assert (whole.ref, merged.ref) == (FigureRef('all', 'main'), FigureRef('merged', 'main'))
+    bars = FigureEditor.from_figures(plotter.plot_bars(channels=[1], reduce='mean'), 'main')
+    assert (whole.ref, merged.ref, bars.ref) == (FigureRef('all', 'main'), FigureRef('merged', 'main'),
+                                                 FigureRef('bars', 'main'))
+    bare = plotter.backend.collect([plotter.plot()['main']])
     with raises_key(PlotlibValueError, 'figure_editor.no_origin'):
-        FigureEditor.from_figures(DataPlotter(eis_dataset).plot_bars(channels=[1], reduce='mean'), 'main')
+        FigureEditor.from_figures(bare, 'main')
 
 
 def test_editor_color_priority(eis_dataset):
@@ -277,7 +281,7 @@ def test_editor_validation(eis_dataset):
 
 
 # ══════════════════════════════════════════════
-# FigureEditor：渲染层字段和回填（L41 第 4b 步）
+# 渲染参数与有效值回填
 # ══════════════════════════════════════════════
 BACKENDS = ('matplotlib', 'plotly')
 
@@ -416,7 +420,7 @@ def test_editor_state(eis_dataset):
 
 
 # ══════════════════════════════════════════════
-# 曲线滑块补装（L41 第 4c 步）
+# 换图后保留曲线滑块
 # ══════════════════════════════════════════════
 def test_curve_slider_reinstalled_after_replace(eis_dataset):
     """
@@ -578,3 +582,311 @@ def test_editor_new_members_take_positions_in_sample_figures(eis_dataset):
     numpy_members = (np.int64(0), 1)      # E11：NumPy 整数也收
     editor.apply(FigurePatch(figure=FigureChanges(members=numpy_members)))     # pyright: ignore[reportArgumentType]
     assert [(c.sample_idx, c.color_position) for c in xy_curves(editor.preview().spec)] == [(0, 0.0), (1, 0.5)]
+
+
+# ══════════════════════════════════════════════
+# 柱状图编辑
+# 柱状图的数据：类别是样品 S0～S2，系列是通道 1、2，每格取均值（通道 1 为 20、40、60），误差棒是多行之间的标准差
+# ══════════════════════════════════════════════
+def bar_figures(dataset, **kwargs):
+    """dataset 上的柱状图；*kwargs* 里 backend 交给 DataPlotter，其余交给 plot_bars。"""
+    backend = kwargs.pop('backend', 'matplotlib')
+    return DataPlotter(dataset, backend=backend).plot_bars(channels=[1, 2], reduce='mean', errors='std', **kwargs)
+
+
+def test_bar_editor_without_changes_matches_original(eis_dataset):
+    """
+    plot_bars() 的结果带上调用记录 BarOrigin，身份是 FigureRef('bars', 'main')；
+    不做修改时重放的计划和原图逐字段相同，两个后端都用原来的后端和尺寸照原样重画。
+    """
+    from test_plot_plan import assert_same_spec
+
+    from plotlib.figure_editor import BarOrigin, FigureEditor
+
+    for backend in BACKENDS:
+        figures = bar_figures(eis_dataset, backend=backend)
+        assert isinstance(figures.origin, BarOrigin), backend
+        editor = FigureEditor.from_figures(figures, 'main')
+        assert editor.ref == FigureRef('bars', 'main')
+        assert_same_spec(editor.preview().spec, figures['main'].spec, backend)
+        result = editor.draw()
+        assert result.skipped == () and result.drawn.renderer is figures['main'].renderer
+        assert result.drawn.figsize == figures['main'].figsize == (10, 8)
+        assert_same_spec(result.drawn.spec, figures['main'].spec, backend)
+
+
+def test_bar_editor_series_and_layout(eis_dataset):
+    """
+    系列样式按字段合并在批次样式之上（单图修改 > 批次 styles > 组的颜色和纹理），图例文字替换；
+    并排或堆叠、柱宽替换；轴标题和图例标题照常改。柱高、误差、类别不变；清除样式回到批次。
+    """
+    import numpy as np
+
+    from plotlib.figure_editor import BarChanges, FigureChanges, FigureEditor, FigurePatch
+    from plotlib.plot_spec import BarStyle
+
+    figures = bar_figures(eis_dataset, styles={1: BarStyle(edge_color='black')})
+    original = figures['main'].spec
+    editor = FigureEditor.from_figures(figures, 'main')
+    editor.apply(FigurePatch(figure=FigureChanges(bar_mode='stack', bar_width=0.5, y_title='阻抗', legend_title='通道'),
+                             bars=(BarChanges(series='channel', key=1, style=BarStyle(color='red'), label='实部'),)))
+    editor.apply(FigurePatch(bars=(BarChanges(series='channel', key=1, style=BarStyle(hatch='dot')),)))
+    spec = editor.preview().spec
+    assert (spec.y_unit, spec.legend_title) == ('阻抗', '通道')
+    assert [(b.key, b.label, b.style, b.mode, b.width) for b in bar_specs(spec)] == [
+        (1, '实部', BarStyle(color='red', edge_color='black', hatch='dot'), 'stack', 0.5),
+        (2, original.curves[1].label, BarStyle(), 'stack', 0.5)]
+    for edited, base in zip(bar_specs(spec), bar_specs(original)):
+        assert edited.errors is not None and base.errors is not None
+        assert np.array_equal(edited.heights, base.heights) and np.array_equal(edited.errors, base.errors)
+        assert edited.categories == base.categories == ['S0', 'S1', 'S2']
+    assert list(bar_specs(spec)[0].heights) == [20, 40, 60]
+
+    editor.apply(FigurePatch(bars=(BarChanges(series='channel', key=1, style=None),)))
+    assert [b.style for b in bar_specs(editor.preview().spec)] == [BarStyle(edge_color='black'), BarStyle()]
+
+    groups = Group(eis_dataset, {'A': {'num': [0, 1], 'color': 'red'}, 'B': {'num': [2]}})
+    figures = DataPlotter(eis_dataset, groups=groups).plot_bars(channels=[1], x='channel', series='group',
+                                                                reduce='mean')
+    editor = FigureEditor.from_figures(figures, 'main')
+    editor.apply(FigurePatch(bars=(BarChanges(series='group', key='A', style=BarStyle(hatch='dot')),
+                                   BarChanges(series='group', key='B', style=BarStyle(color='blue')))))
+    assert [(b.key, b.style.color, b.style.hatch) for b in bar_specs(editor.preview().spec)] == [
+        ('A', 'red', 'dot'), ('B', 'blue', None)]
+
+
+def test_bar_editor_validation(eis_dataset):
+    """
+    柱状图只开放适用的字段：成员、X 轴（类别轴）、右轴、颜色条，以及成员和曲线的修改写了都报错；
+    曲线图不能写柱状图的字段。mode、width 照 plot_bars 的规则校验；系列要在这张图里，样式要是合法的 BarStyle，
+    图例文字要是字符串。报错都指出图、目标和字段，不进队列。
+    """
+    from plotlib.errors import PlotlibValueError
+    from plotlib.figure_editor import (BarChanges, CurveChanges, FigureChanges, FigureEditor, FigurePatch,
+                                       MemberChanges)
+    from plotlib.plot_spec import AxisStyle, BarStyle, ColorbarStyle, LineStyle
+
+    editor = FigureEditor.from_figures(bar_figures(eis_dataset), 'main')
+    series = ('bar', 'channel', 1)
+    for patch, key, target, field in [
+        (FigurePatch(figure=FigureChanges(members=(0,))), 'figure_editor.not_for_bars', ('figure',), 'members'),
+        (FigurePatch(figure=FigureChanges(x_axis=AxisStyle(scale='log'))), 'figure_editor.not_for_bars',
+         ('figure',), 'x_axis'),
+        (FigurePatch(figure=FigureChanges(y2_axis=AxisStyle())), 'figure_editor.not_for_bars', ('figure',), 'y2_axis'),
+        (FigurePatch(figure=FigureChanges(y2_title='右')), 'figure_editor.not_for_bars', ('figure',), 'y2_title'),
+        (FigurePatch(figure=FigureChanges(colorbar=ColorbarStyle())), 'figure_editor.not_for_bars',
+         ('figure',), 'colorbar'),
+        (FigurePatch(members=(MemberChanges(sample=0, rows=2),)), 'figure_editor.not_for_bars', ('member', 0), 'rows'),
+        (FigurePatch(curves=(CurveChanges(sample=0, layer='#0', label='x'),)), 'figure_editor.not_for_bars',
+         ('curve', 0, '#0'), 'label'),
+        (FigurePatch(figure=FigureChanges(bar_mode='side')), 'figure_editor.invalid', ('figure',), 'bar_mode'),  # pyright: ignore[reportArgumentType]
+        (FigurePatch(figure=FigureChanges(bar_width=0)), 'figure_editor.invalid', ('figure',), 'bar_width'),
+        (FigurePatch(figure=FigureChanges(bar_width=1.5)), 'figure_editor.invalid', ('figure',), 'bar_width'),
+        (FigurePatch(figure=FigureChanges(bar_width=True)), 'figure_editor.invalid', ('figure',), 'bar_width'),
+        (FigurePatch(bars=(BarChanges(series='channel', key=9, label='x'),)), 'figure_editor.target_missing',
+         ('bar', 'channel', 9), 'label'),
+        (FigurePatch(bars=(BarChanges(series='sample', key=0, label='x'),)), 'figure_editor.target_missing',
+         ('bar', 'sample', 0), 'label'),
+        (FigurePatch(bars=(BarChanges(series='channel', key=1, style=LineStyle()),)),  # pyright: ignore[reportArgumentType]
+         'figure_editor.invalid', series, 'style'),
+        (FigurePatch(bars=(BarChanges(series='channel', key=1, style=BarStyle(hatch='bad')),)),
+         'figure_editor.invalid', series, 'style'),
+        (FigurePatch(bars=(BarChanges(series='channel', key=1, label=3),)),  # pyright: ignore[reportArgumentType]
+         'figure_editor.text_type', series, 'label'),
+    ]:
+        with raises_key(PlotlibValueError, key, figure='main', target=target, field=field):
+            editor.apply(patch)
+    assert editor.patches == ()
+
+    curves = FigureEditor.from_figures(DataPlotter(eis_dataset).plot(), 'main')
+    for patch, target, field in [
+        (FigurePatch(figure=FigureChanges(bar_mode='stack')), ('figure',), 'bar_mode'),
+        (FigurePatch(figure=FigureChanges(bar_width=0.5)), ('figure',), 'bar_width'),
+        (FigurePatch(bars=(BarChanges(series='channel', key=1, label='x'),)), series, 'label'),
+    ]:
+        with raises_key(PlotlibValueError, 'figure_editor.bars_only', figure='main', target=target, field=field):
+            curves.apply(patch)
+    assert curves.patches == ()
+
+
+def test_bar_editor_replay_skips_missing_series(eis_dataset):
+    """批次换了通道或系列维度后重放旧队列，目标系列不在的修改进跳过清单（series_missing），其余照常生效。"""
+    from plotlib.figure_editor import BarChanges, FigureChanges, FigureEditor, FigurePatch, SkippedChange
+    from plotlib.plot_spec import BarStyle
+
+    editor = FigureEditor.from_figures(bar_figures(eis_dataset), 'main')
+    editor.apply(FigurePatch(figure=FigureChanges(bar_width=0.5),
+                             bars=(BarChanges(series='channel', key=2, style=BarStyle(hatch='dot'), label='虚部'),)))
+    plotter = DataPlotter(eis_dataset)
+    for figures in (plotter.plot_bars(channels=[1], reduce='mean'),
+                    plotter.plot_bars(channels=[1, 2], x='channel', series='sample', reduce='mean')):
+        replay = FigureEditor.from_figures(figures, 'main', patches=editor.patches).preview()
+        assert replay.skipped == (SkippedChange(0, ('bar', 'channel', 2), ('style', 'label'), 'series_missing'),)
+        assert {b.width for b in bar_specs(replay.spec)} == {0.5}
+
+
+def test_bar_editor_draw(eis_dataset):
+    """
+    重画柱状图，两个后端一致：图例文字写 '' 的系列不进图例；堆叠和柱宽照改后的画；
+    Y 轴修改生成回调、接在批次回调之后。
+    """
+    from plotlib.figure_editor import BarChanges, FigureChanges, FigureEditor, FigurePatch
+    from plotlib.plot_spec import AxisStyle
+
+    for backend in BACKENDS:
+        figures = bar_figures(eis_dataset, backend=backend)
+        editor = FigureEditor.from_figures(figures, 'main')
+        editor.apply(FigurePatch(figure=FigureChanges(bar_mode='stack', bar_width=0.5,
+                                                      y_axis=AxisStyle(limits=(-100, 100))),
+                                 bars=(BarChanges(series='channel', key=1, label=''),)))
+        drawn = editor.draw().drawn
+        if backend == 'matplotlib':
+            legend = [text.get_text() for text in drawn.axes['left'].get_legend().get_texts()]
+            widths = {patch.get_width() for container in (drawn.artist(1), drawn.artist(2)) for patch in container}
+            layout = None
+        else:
+            legend = [trace.name for trace in drawn.fig.data if trace.type == 'bar' and trace.showlegend is not False]
+            widths = {1 - drawn.fig.layout.bargap}
+            layout = drawn.fig.layout.barmode
+        assert legend == [figures['main'].spec.curves[1].label], backend
+        assert widths == {0.5} and layout in (None, 'relative'), backend
+        assert axis_limits(drawn)[1] == (-100, 100), backend
+
+
+def test_bar_editor_state(eis_dataset):
+    """
+    柱状图的回填：整张图给出适用的字段（含 bar_mode、bar_width），每个系列给出维度、键、样式和图例文字，
+    以及它们是否来自单图修改；没有成员和曲线。
+    """
+    from plotlib.figure_editor import BarChanges, FieldState, FigureChanges, FigureEditor, FigurePatch
+    from plotlib.plot_spec import BarStyle
+
+    figures = bar_figures(eis_dataset, styles={2: BarStyle(hatch='x')}, mode='stack')
+    editor = FigureEditor.from_figures(figures, 'main')
+    editor.apply(FigurePatch(figure=FigureChanges(bar_width=0.5),
+                             bars=(BarChanges(series='channel', key=1, style=BarStyle(color='red'), label=''),)))
+    state = editor.state()
+    assert set(state.figure) == {'figsize', 'cmap', 'appearance', 'y_axis', 'x_title', 'y_title', 'legend_title',
+                                 'name', 'bar_mode', 'bar_width'}
+    assert (state.figure['bar_mode'], state.figure['bar_width']) == (FieldState('stack', False), FieldState(0.5, True))
+    assert (state.members, state.curves) == ({}, ())
+    assert [(b.series, b.key, b.style, b.label) for b in state.bars] == [
+        ('channel', 1, FieldState(BarStyle(color='red'), True), FieldState('', True)),
+        ('channel', 2, FieldState(BarStyle(hatch='x'), False), FieldState(figures['main'].spec.curves[1].label, False))]
+
+
+# ══════════════════════════════════════════════
+# Plotly 独立页编辑和重新合成
+# 多页：编辑非首页，换进容器后重新合成
+# ══════════════════════════════════════════════
+def plotly_pages(dataset):
+    """Plotly 按组分图，三组三页，A、B、C 依次是样品 0、1、2。"""
+    groups = Group(dataset, {'A': {'num': [0]}, 'B': {'num': [1]}, 'C': {'num': [2]}})
+    return DataPlotter(dataset, groups=groups, backend='plotly').plot(by='group')
+
+
+def test_page_edit_then_recompose(eis_dataset):
+    """
+    编辑非首页 B 的成员、行数、图名、图例标题和曲线样式，换进容器后重新合成：
+    单页模式各页就是容器里的图，累积模式的合成图带着修改，档位标签和图例标题用 B 的新值；原容器不变。
+    """
+    from typing import cast
+
+    from plotlib.figure_editor import CurveChanges, FigureChanges, FigureEditor, FigurePatch, MemberChanges
+    from plotlib.plot_spec import LineStyle
+
+    figures = plotly_pages(eis_dataset)
+    editor = FigureEditor.from_figures(figures, 'B')
+    editor.apply(FigurePatch(figure=FigureChanges(members=(1, 0), name='乙', legend_title='第二组'),
+                             members=(MemberChanges(sample=1, rows=2),),
+                             curves=(CurveChanges(sample=0, layer='#0', style=LineStyle(width=6)),)))
+    edited = figures.replaced('B', editor.draw().drawn)
+
+    single = edited.add_page_slider()
+    assert single.labels == ('A', '乙', 'C')
+    assert [page is drawn.fig for page, drawn in zip(single.figures, edited.values())] == [True] * 3
+
+    stacked = edited.add_page_slider('cumulative')
+    fig = stacked.fig
+    assert fig is not None and stacked.labels == ('A', '乙', 'C')
+    traces = cast(tuple, fig.data)
+    assert [(trace.name, len(trace.x)) for trace in traces] == [('S0', 3), ('S1', 2), ('S0', 3), ('S2', 3)]
+    width = edited['B'].fig.data[1].line.width              # B 页的样品 0 改了线宽，别的线沿用模板
+    assert width is not None and [trace.line.width for trace in traces] == [None, None, width, None]
+    steps = fig.to_dict()['layout']['sliders'][0]['steps']
+    assert [step['label'] for step in steps] == ['A', '乙', 'C']
+    assert steps[1]['args'][1]['legend.title.text'] == '第二组'
+    assert [trace.name for trace in figures['B'].fig.data] == ['S1']        # 原容器不变
+
+
+def test_page_edit_figure_level_blocks_cumulative(eis_dataset):
+    """
+    整张图层面的修改只能留在单页：改了的页累积合成时报错，列出是哪几页、哪几项设置（第一页为准），
+    单页模式照常；清除修改后又能合成。改的是第一页时，列出其余各页。
+    每个样品一页（双 Y 轴，三页 0、1、2），编辑第 1 页；改颜色条的那组左轴是颜色映射散点。
+    """
+    from plotlib.errors import PlotlibValueError
+    from plotlib.figure_editor import AppearanceChanges, FigureChanges, FigureEditor, FigurePatch
+    from plotlib.plot_spec import AxisStyle, ColorbarStyle, ScatterMap
+
+    plotter = DataPlotter(eis_dataset, backend='plotly')
+    plain = plotter.plot([Layer(0, 1), Layer(0, 2, side='right')], by='sample')
+    mapped = plotter.plot([Layer(0, 1, kind='scatter', mapping=ScatterMap(color=0)), Layer(0, 2, side='right')],
+                          by='sample')
+    cases = [('figsize', (5, 3), 'figsize'), ('cmap', 'viridis', 'renderer'),
+             ('appearance', AppearanceChanges(font_size=10), 'renderer'),
+             ('x_axis', AxisStyle(scale='log'), 'formatters'), ('y_axis', AxisStyle(limits=(0, 100)), 'formatters'),
+             ('y2_axis', AxisStyle(limits=(-100, 0)), 'formatters'),
+             ('x_title', '频率', 'x_unit'), ('y_title', '实部', 'y_unit'), ('y2_title', '虚部', 'y2_unit'),
+             ('colorbar', ColorbarStyle(cmap='magma'), 'colorbar')]
+    for name, value, setting in cases:
+        figures = mapped if name == 'colorbar' else plain
+        editor = FigureEditor.from_figures(figures, 1)
+        editor.apply(FigurePatch(figure=FigureChanges(**{name: value})))
+        edited = figures.replaced(1, editor.draw().drawn)
+        with raises_key(PlotlibValueError, 'figures.page_mismatch', pages=[1], first=0, fields=[setting]):
+            edited.add_page_slider('cumulative')
+        assert edited.add_page_slider().figures[1] is edited[1].fig, name
+
+        editor.apply(FigurePatch(figure=FigureChanges(**{name: None})))
+        assert figures.replaced(1, editor.draw().drawn).add_page_slider('cumulative').fig is not None, name
+
+    editor = FigureEditor.from_figures(plain, 0)
+    editor.apply(FigurePatch(figure=FigureChanges(figsize=(5, 3), x_title='频率')))
+    with raises_key(PlotlibValueError, 'figures.page_mismatch', pages=[1, 2], first=0,
+                    fields=['figsize', 'x_unit']):
+        plain.replaced(0, editor.draw().drawn).add_page_slider('cumulative')
+
+
+# ══════════════════════════════════════════════
+# 第三方复验（12-06，第 5、6 步）的回归
+# ══════════════════════════════════════════════
+def test_editor_bool_targets_are_not_keys(eis_dataset):
+    """
+    布尔值不是样品号或系列键（True == 1、False == 0，但不能借此命中样品 1、0 或通道 1），
+    和 _is_sample、_is_int、html_export 的初始页同一口径：新修改报目标不在，重放旧队列时进跳过清单。
+    """
+    import numpy as np
+
+    from plotlib.errors import PlotlibValueError
+    from plotlib.figure_editor import (BarChanges, CurveChanges, FigureEditor, FigurePatch, MemberChanges,
+                                       SkippedChange)
+
+    curves = FigureEditor.from_figures(DataPlotter(eis_dataset).plot(), 'main')
+    bars = FigureEditor.from_figures(bar_figures(eis_dataset), 'main')
+    for editor, patch, target, field in [
+        (curves, FigurePatch(members=(MemberChanges(sample=True, rows=2),)), ('member', True), 'rows'),
+        (curves, FigurePatch(members=(MemberChanges(sample=np.bool_(False), color='red'),)),  # pyright: ignore[reportArgumentType]
+         ('member', np.bool_(False)), 'color'),
+        (curves, FigurePatch(curves=(CurveChanges(sample=False, layer='#0', label='x'),)), ('curve', False, '#0'),
+         'label'),
+        (bars, FigurePatch(bars=(BarChanges(series='channel', key=True, label='x'),)), ('bar', 'channel', True),
+         'label'),
+    ]:
+        with raises_key(PlotlibValueError, 'figure_editor.target_missing', figure='main', target=target, field=field):
+            editor.apply(patch)
+    assert curves.patches == bars.patches == ()
+
+    queued = (FigurePatch(bars=(BarChanges(series='channel', key=True, label='x'),)),)
+    assert FigureEditor.from_figures(bar_figures(eis_dataset), 'main', patches=queued).preview().skipped == (
+        SkippedChange(0, ('bar', 'channel', True), ('label',), 'series_missing'),)

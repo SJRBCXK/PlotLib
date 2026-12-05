@@ -10,7 +10,6 @@ from typing import cast
 
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (
-    QDialog,
     QFrame,
     QHBoxLayout,
     QLineEdit,
@@ -26,13 +25,17 @@ from PySide6.QtWidgets import (
 from plotlib.plotter import DataPlotter
 from plotlib.style import HATCHES
 from plotlib_gui.i18n import ui_choices, ui_text
+from plotlib_gui.panels.edit_history import EditDialog
 from plotlib_gui.panels.form_fields import STYLE_LABELS, ChoiceField, ColorField, NumberField, blocked_signals, style_icon
 from plotlib_gui.panels.plot_style_dialog import PlotStyleButton
 from plotlib_gui.theme.qt_theme import FormGrid, make_dialog_footer, make_input_row, make_label, plain_tooltip
 from plotlib_gui.view_types import (
+    BarBatchEditSubmitValues,
+    BarBatchEditViewValues,
     BarFormValues,
     BarSeriesStyleEntry,
     BarStyleValues,
+    BatchEditTargetValues,
     ChannelItem,
     ColorValue,
     DatasetOption,
@@ -345,14 +348,14 @@ _MODES = (("bar.mode_group", "group"), ("bar.mode_stack", "stack"))
 _DEFAULT_WIDTH = float(signature(DataPlotter.plot_bars).parameters["width"].default)
 
 
-class BarPlotForm(QDialog):
+class BarPlotForm(EditDialog[BatchEditTargetValues]):
     """收集柱状图绘制所需的选项和系列覆盖。"""
     changed = Signal(dict)
     dataset_changed = Signal(object)
     plot_requested = Signal(dict)
 
     def __init__(self, parent: QWidget | None = None):
-        super().__init__(parent)
+        super().__init__(parent, restore_key="edit.restore_batch")
         self.setWindowTitle(ui_text("bar.title"))
         self.setObjectName("barPlotForm")
         self.setProperty("role", "formDialog")
@@ -442,13 +445,15 @@ class BarPlotForm(QDialog):
         buttons.addWidget(self.plot_style)
         buttons.addWidget(self._input_status)
         buttons.addStretch()
+        buttons.addWidget(self._history)
         buttons.addWidget(close)
         buttons.addWidget(self._plot)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 24, 24, 24)
         layout.setSpacing(16)
-        layout.addWidget(make_label(ui_text("bar.title"), "heading"))
+        self._heading = make_label(ui_text("bar.title"), "heading")
+        layout.addWidget(self._heading)
         layout.addLayout(top)
         layout.addWidget(self._tabs, 1)
         layout.addWidget(footer)
@@ -469,6 +474,23 @@ class BarPlotForm(QDialog):
         self._datasets = list(datasets)
         self._select_dataset(self._dataset.currentData())
         self._refresh_controls()
+
+    def set_batch_view(self, view: BarBatchEditViewValues):
+        """按绘图时的样品、分组和通道回填柱图，提交走批次编辑信号。"""
+        self._set_edit_target({"batch_id": view["batch_id"], "revision": view["revision"]}, view["can_undo"])
+        title = ui_text("edit.batch")
+        self.setWindowTitle(title)
+        self.setMinimumHeight(480)
+        self._heading.setText(title)
+        self._plot.setText(ui_text("common.apply"))
+        data = view["data"]
+        self.set_datasets([data["dataset"]])
+        self.set_channels(data["channels"])
+        self.set_samples(data["samples"])
+        self.set_groups(data["groups"])
+        self.set_values(view["form"])
+        self._dataset.setEnabled(False)
+        self._backend.setEnabled(False)
 
     def set_channels(self, channels: Sequence[ChannelItem]):
         """给当前数据集提供可绘制的通道选项。"""
@@ -586,5 +608,10 @@ class BarPlotForm(QDialog):
         self._plot.setEnabled(ready and not hint and dataset_available)
 
     def _submit(self):
-        if self._plot.isEnabled():
+        if not self._plot.isEnabled():
+            return
+        if self._edit_target is None:
             self.plot_requested.emit(self.values())
+        else:
+            values: BarBatchEditSubmitValues = {**self._edit_target, "kind": "bar", "form": self.values()}
+            self.apply_requested.emit(values)

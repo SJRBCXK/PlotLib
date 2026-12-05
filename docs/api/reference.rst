@@ -117,6 +117,33 @@ Plotly 对应 :class:`~plotlib.backends.plotly_backend.PlotlyFigures`。每个 `
    plot_spec.DrawnFigure
    available_fonts
 
+单图编辑
+--------
+
+从 ``plotlib.figure_editor`` 导入编辑器及其载荷类型。编辑器从已有绘图结果重建一张图，
+按顺序应用每次提交的改动。用 :doc:`plotting` 中的单图编辑示例了解读取当前值、替换和撤销的用法。
+
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   figure_editor.FigureEditor
+   figure_editor.FigurePatch
+   figure_editor.FigureChanges
+   figure_editor.AppearanceChanges
+   figure_editor.MemberChanges
+   figure_editor.CurveChanges
+   figure_editor.BarChanges
+   figure_editor.EditPlan
+   figure_editor.EditResult
+   figure_editor.EditState
+   figure_editor.FieldState
+   figure_editor.CurveState
+   figure_editor.BarState
+   figure_editor.SkippedChange
+   figure_editor.CurveOrigin
+   figure_editor.BarOrigin
+
 样式对象
 --------
 

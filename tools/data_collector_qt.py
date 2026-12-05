@@ -614,6 +614,7 @@ class CollectorWizard(QWizard):
 # ============================================================================
 
 def main():
+    """启动独立的原始文件收集向导。"""
     app = QApplication(sys.argv)
     wizard = CollectorWizard()
     wizard.show()

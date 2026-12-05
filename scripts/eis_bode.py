@@ -101,6 +101,7 @@ def rev_camp(*slices):
 
 
 def f_peak(data):
+    """查找首列的局部峰值，返回峰值及其在第二列的频率。"""
     result_data_indice,_= sp.signal.find_peaks(data[:,0].ravel())
     result_tan_values = data[result_data_indice,0].ravel()
     result_freq_values = data[result_data_indice,1].ravel()

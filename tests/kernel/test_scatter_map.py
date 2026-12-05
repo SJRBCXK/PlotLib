@@ -13,10 +13,12 @@
 """
 import re
 import warnings
+from typing import cast
 
 import matplotlib.pyplot as plt
 import numpy as np
 import plotly.colors as plyc
+import plotly.graph_objects as go
 import pytest
 from conftest import map_data
 from matplotlib.colorbar import Colorbar
@@ -88,7 +90,7 @@ def test_scatter_map_backends():
     viridis = plt.get_cmap('viridis')
 
     # matplotlib
-    drawn = plotter('matplotlib').plot(BOTH).figures['main']
+    drawn = plotter('matplotlib').plot(BOTH)['main']
     colorbar = drawn.axes['colorbar']
     assert (colorbar.norm.vmin, colorbar.norm.vmax) == (1, 3)
     assert (colorbar.cmap.name, colorbar.ax.get_ylabel()) == ('viridis', 'T(K)')
@@ -100,7 +102,7 @@ def test_scatter_map_backends():
         np.testing.assert_allclose(points.get_sizes(), np.square(diameters))
 
     # Plotly
-    fig = plotter('plotly').plot(BOTH).figures['main'].fig
+    fig = plotter('plotly').plot(BOTH)['main'].fig
     axis = fig.layout.coloraxis
     assert (axis.cmin, axis.cmax, axis.colorbar.title.text) == (1, 3, 'T(K)')
     assert [(round(at, 9), hue) for at, hue in axis.colorscale] == \
@@ -115,10 +117,10 @@ def test_scatter_map_backends():
     decades = DataSet().form_array(np.array([[1, 1, 1], [2, 2, 10], [3, 3, 1000]]), ['S0'] * 3,
                                    ['x', 'y', 'f(Hz)'], 0, repeat_times=3)
     log = Layer(kind='scatter', mapping=ScatterMap(color=2))
-    drawn = plotter('matplotlib', decades).plot(log, colorbar=ColorbarStyle(scale='log')).figures['main']
+    drawn = plotter('matplotlib', decades).plot(log, colorbar=ColorbarStyle(scale='log'))['main']
     assert isinstance(drawn.axes['colorbar'].norm, LogNorm)
     np.testing.assert_allclose(mpl_faces(drawn.artists[0]), viridis([0, 1 / 3, 1]))
-    fig = plotter('plotly', decades).plot(log, colorbar=ColorbarStyle(scale='log')).figures['main'].fig
+    fig = plotter('plotly', decades).plot(log, colorbar=ColorbarStyle(scale='log'))['main'].fig
     axis, trace = fig.layout.coloraxis, fig.data[0]
     assert (axis.cmin, axis.cmax) == pytest.approx((0, 3))
     assert list(trace.marker.color) == pytest.approx([0, 1, 3])
@@ -129,32 +131,32 @@ def test_scatter_map_backends():
     # 颜色值全部相同：都画成中间色
     flat = DataSet().form_array(np.array([[1, 1, 5], [2, 2, 5]]), ['S0'] * 3, ['x', 'y', 'T(K)'], 0, repeat_times=3)
     same = Layer(kind='scatter', mapping=ScatterMap(color=2))
-    points = plotter('matplotlib', flat).plot(same).figures['main'].artists[0]
+    points = plotter('matplotlib', flat).plot(same)['main'].artists[0]
     np.testing.assert_allclose(mpl_faces(points), viridis([0.5, 0.5]))
-    axis = plotter('plotly', flat).plot(same).figures['main'].fig.layout.coloraxis
+    axis = plotter('plotly', flat).plot(same)['main'].fig.layout.coloraxis
     assert axis.cmin < axis.cmax and (axis.cmin + axis.cmax) / 2 == pytest.approx(5)
 
     # 极端数据配手动 limits：超出范围的点取端点颜色，matplotlib 绘制时不发溢出警告（复验：norm 不截断时会溢出）
     extreme = DataSet().form_array(np.array([[1, 1, -1.5e308], [2, 2, 0], [3, 3, 1.5e308]]), ['S0'] * 3,
                                    ['x', 'y', 'T(K)'], 0, repeat_times=3)
     points = plotter('matplotlib', extreme).plot(
-        Layer(kind='scatter', mapping=ScatterMap(color=2)), colorbar=ColorbarStyle(limits=(-1, 1))).figures['main'].artists[0]
+        Layer(kind='scatter', mapping=ScatterMap(color=2)), colorbar=ColorbarStyle(limits=(-1, 1)))['main'].artists[0]
     with warnings.catch_warnings():
         warnings.simplefilter('error')
         np.testing.assert_allclose(mpl_faces(points), viridis([0, 0.5, 1]))
 
     # 通过 meta 引用标签，以保留单位里的 Plotly 模板标记原文。
     # 颜色条标题为空时，悬停仍用颜色通道的列标题标明数值含义。
-    trace = plotter('plotly').plot(BOTH, colorbar=ColorbarStyle(title='')).figures['main'].fig.data[0]
+    trace = plotter('plotly').plot(BOTH, colorbar=ColorbarStyle(title=''))['main'].fig.data[0]
     assert '<br>%{meta[0]}: %{customdata' in trace.hovertemplate and list(trace.meta) == ['T(K)']
     marked = map_data()
     marked.units = ['x(mm)', 'y(mm)', 'E(%)', 'T %{y} K'] * 2
-    trace = plotter('plotly', marked).plot(BOTH).figures['main'].fig.data[0]
+    trace = plotter('plotly', marked).plot(BOTH)['main'].fig.data[0]
     assert 'T %{y} K' not in trace.hovertemplate and list(trace.meta) == ['T %{y} K']
     # 列标题和颜色条标题都是空的：只显示数值，不留一个孤零零的冒号
     untitled = map_data()
     untitled.units = ['x(mm)', 'y(mm)', 'E(%)', ''] * 2
-    trace = plotter('plotly', untitled).plot(BOTH, colorbar=ColorbarStyle(title='')).figures['main'].fig.data[0]
+    trace = plotter('plotly', untitled).plot(BOTH, colorbar=ColorbarStyle(title=''))['main'].fig.data[0]
     assert '<br>%{customdata' in trace.hovertemplate and ': %{customdata' not in trace.hovertemplate
     assert trace.meta is None
 
@@ -192,33 +194,33 @@ def test_scatter_map_colorbar_placement():
     def tight(fig, axes):
         fig.tight_layout()
 
-    mpl_check(plotter('matplotlib').plot(color).figures['main'], packed=True)
-    mpl_check(plotter('matplotlib').plot([color, right], by='sample').figures[3], packed=True)
+    mpl_check(plotter('matplotlib').plot(color)['main'], packed=True)
+    mpl_check(plotter('matplotlib').plot([color, right], by='sample')[3], packed=True)
     small = DataPlotter(map_data(), channel_x=0, channel_y=1, figsize=(6, 4))
-    mpl_check(small.plot(color, figure_formatter=tight).figures['main'], packed=False)
-    mpl_check(plotter('matplotlib').plot([color, right], by='sample', figure_formatter=tight).figures[3], packed=False)
+    mpl_check(small.plot(color, figure_formatter=tight)['main'], packed=False)
+    mpl_check(plotter('matplotlib').plot([color, right], by='sample', figure_formatter=tight)[3], packed=False)
 
     # 回调把右轴隐藏（复验：隐藏轴的 get_tightbbox() 是 None，定位器曾报错）：右轴回调里、整图回调里都能画
     def hide(ax, fig):
         ax.set_visible(False)
 
     hidden = plotter('matplotlib').plot([color, right], by='sample',
-                                        formatters={'right': AxesFormatter(axes=hide)}).figures[3]
+                                        formatters={'right': AxesFormatter(axes=hide)})[3]
     hidden.fig.canvas.draw()
     hidden = plotter('matplotlib').plot([color, right], by='sample',
-                                        figure_formatter=lambda fig, axes: axes['right'].set_visible(False)).figures[3]
+                                        figure_formatter=lambda fig, axes: axes['right'].set_visible(False))[3]
     hidden.fig.canvas.draw()
 
     # 放不下：绘图区宽度不小于图宽的 25%（颜色条可以出界，但图还在）
     crowded = DataPlotter(map_data(), channel_x=0, channel_y=1, figsize=(6, 4), legend=LegendStyle(font_size=28))
-    drawn = crowded.plot(color).figures['main']
+    drawn = crowded.plot(color)['main']
     drawn.fig.canvas.draw()
     assert drawn.axes['left'].get_window_extent(drawn.fig.canvas.get_renderer()).width >= 0.25 * drawn.fig.bbox.width
 
-    colorbar_left, legend_right, _ = svg_right_side(plotter('plotly').plot(color).figures['main'].fig)
+    colorbar_left, legend_right, _ = svg_right_side(plotter('plotly').plot(color)['main'].fig)
     assert legend_right <= colorbar_left
     colorbar_left, legend_right, y2_right = svg_right_side(
-        plotter('plotly').plot([color, right], by='sample').figures[3].fig)
+        plotter('plotly').plot([color, right], by='sample')[3].fig)
     assert y2_right is not None and y2_right <= colorbar_left
     assert legend_right <= colorbar_left
 
@@ -226,11 +228,11 @@ def test_scatter_map_colorbar_placement():
     named = map_data()
     named.names = ['Control sample'] * 4 + ['Treatment sample'] * 4
     bigger = AxesFormatter(legend=make_legend_formatter(LegendStyle(font_size=16), backend='plotly'))
-    fig = plotter('plotly', named).plot(color, formatters=bigger).figures['main'].fig
+    fig = plotter('plotly', named).plot(color, formatters=bigger)['main'].fig
     colorbar_left, legend_right, _ = svg_right_side(fig)
     assert legend_right <= colorbar_left
     moved = AxesFormatter(legend=make_legend_formatter(LegendStyle(position='outside right'), backend='plotly'))
-    fig = plotter('plotly', named).plot([color, right], by='sample', formatters=moved).figures[3].fig
+    fig = plotter('plotly', named).plot([color, right], by='sample', formatters=moved)[3].fig
     colorbar_left, legend_right, y2_right = svg_right_side(fig)
     assert legend_right <= colorbar_left and y2_right is not None and y2_right <= colorbar_left
 
@@ -239,12 +241,14 @@ def test_scatter_map_colorbar_placement():
     long_name = 'Thermally conditioned sample batch'
     groups = Group(data, {'A': {'num': [3]}, long_name: {'num': [0]}})
     figures = DataPlotter(data, groups=groups, channel_x=0, channel_y=1, backend='plotly').plot(
-        color, by='group', legend_title='{name}').figures
-    fig = figures['A'].fig
-    for trace in fig.data:                                          # 翻到第二页（同 add_page_slider 的一档）
-        trace.visible = any(trace is artist for artist in figures[long_name].artists)
-    fig.update_layout(legend_title_text=long_name)
-    colorbar_left, legend_right, _ = svg_right_side(fig)
+        color, by='group', legend_title='{name}')
+    colorbar_left, legend_right, _ = svg_right_side(figures[long_name].fig)    # 每页一张图，按自己的标题排
+    assert legend_right <= colorbar_left
+    stacked = cast(go.Figure, figures.add_page_slider('cumulative').fig)       # 累积合成图要按各页的标题预留
+    for trace in stacked.data:                                      # 翻到第二档（第一、二页都显示）
+        trace.visible = True
+    stacked.update_layout(legend_title_text=long_name)
+    colorbar_left, legend_right, _ = svg_right_side(stacked)
     assert legend_right <= colorbar_left
 
 
@@ -254,7 +258,7 @@ def test_scatter_map_colorbar_placement():
 def test_scatter_map_formatters():
     """
     散点回调在颜色映射层上写 color、filled=False，在大小映射层上写 size 报错（会让颜色条或大小失去意义），
-    报错时不留图、figures 不变；其余字段（描边色、标记、透明度）照常，映射的颜色不变。
+    报错时不留图；其余字段（描边色、标记、透明度）照常，映射的颜色不变。
     只映射大小的层可以写 color。原生回调不受限制：先用原生回调改大小，再用回调工厂改描边，大小保持原生回调改的。
     """
     sized = Layer(kind='scatter', mapping=ScatterMap(size=SIZE))
@@ -263,18 +267,18 @@ def test_scatter_map_formatters():
             return make_scatter_formatter(style, backend=backend)
 
         drawer = plotter(backend)
-        before, opened = drawer.figures, plt.get_fignums()
+        opened = plt.get_fignums()
         for layer, style, field in [(BOTH, ScatterStyle(color='red'), 'color'),
                                     (BOTH, ScatterStyle(filled=False), 'filled'),
                                     (BOTH, ScatterStyle(size=8), 'size'),
                                     (sized, ScatterStyle(size=8), 'size')]:
             with pytest.raises(ValueError, match=field):
                 drawer.plot(layer, formatters=AxesFormatter(scatter=fmt(style)))
-            assert drawer.figures is before and plt.get_fignums() == opened, (backend, field)
+            assert plt.get_fignums() == opened, (backend, field)
 
         # 映射层上改描边、标记、透明度：映射的颜色不变
         others = AxesFormatter(scatter=fmt(ScatterStyle(edge_color='black', marker='square', alpha=0.5)))
-        drawn = drawer.plot(BOTH, formatters=others).figures['main']
+        drawn = drawer.plot(BOTH, formatters=others)['main']
         if backend == 'matplotlib':
             points = drawn.artists[1]
             mapped = np.asarray(plt.get_cmap('viridis')(Normalize(1, 3)([1, 2])))
@@ -286,7 +290,7 @@ def test_scatter_map_formatters():
             assert marker.opacity == 0.5
 
         # 只映射大小：可以写 color
-        drawn = drawer.plot(sized, formatters=AxesFormatter(scatter=fmt(ScatterStyle(color='red')))).figures['main']
+        drawn = drawer.plot(sized, formatters=AxesFormatter(scatter=fmt(ScatterStyle(color='red'))))['main']
         if backend == 'matplotlib':
             assert tuple(drawn.artists[0].get_facecolor()[0]) == to_rgba('red')
         else:
@@ -301,7 +305,7 @@ def test_scatter_map_formatters():
                     item.update(marker_size=10)
 
         chain = combine_formatters(native, fmt(ScatterStyle(edge_color='black')))
-        drawn = drawer.plot(BOTH, formatters=AxesFormatter(scatter=chain)).figures['main']
+        drawn = drawer.plot(BOTH, formatters=AxesFormatter(scatter=chain))['main']
         if backend == 'matplotlib':
             assert drawn.artists[1].get_sizes().tolist() == [100]
         else:
@@ -315,43 +319,41 @@ def test_scatter_map_result():
     """
     axes['colorbar']：matplotlib 是 Colorbar 对象，Plotly 是 'coloraxis'；没有颜色映射时没有这一项。
     图例仍是一个样品一条。分组分图时各图颜色范围相同：matplotlib 每张图一个颜色条，
-    Plotly 各页在同一个 Figure 里共用一个 coloraxis。画失败时关掉这次的图，figures 保持上一次的结果。
+    Plotly 每页一张图，各用一个 coloraxis，范围是整批统一算好的。画失败时关掉这次的图，之前返回的结果不受影响。
     """
     color = Layer(kind='scatter', mapping=ScatterMap(color=COLOR))
     for backend in BACKENDS:
-        drawn = plotter(backend).plot(color).figures['main']
+        drawn = plotter(backend).plot(color)['main']
         if backend == 'matplotlib':
             assert isinstance(drawn.axes['colorbar'], Colorbar)
             assert [text.get_text() for text in drawn.axes['left'].get_legend().get_texts()] == ['S0', 'S3']
         else:
             assert drawn.axes['colorbar'] == 'coloraxis'
             assert [trace.name for trace in drawn.fig.data] == ['S0', 'S3'] and drawn.fig.layout.showlegend
-        assert 'colorbar' not in plotter(backend).plot(Layer(kind='scatter')).figures['main'].axes
+        assert 'colorbar' not in plotter(backend).plot(Layer(kind='scatter'))['main'].axes
 
     data = map_data()
     groups = Group(data, {'A': {'num': [3]}, 'B': {'num': [0]}})
-    figures = DataPlotter(data, groups=groups, channel_x=0, channel_y=1).plot(color, by='group').figures
+    figures = DataPlotter(data, groups=groups, channel_x=0, channel_y=1).plot(color, by='group')
     assert [(f.axes['colorbar'].norm.vmin, f.axes['colorbar'].norm.vmax) for f in figures.values()] == [(1, 40)] * 2
-    figures = DataPlotter(data, groups=groups, channel_x=0, channel_y=1, backend='plotly').plot(color, by='group').figures
-    fig = figures['A'].fig
-    assert figures['B'].fig is fig
-    assert {trace.marker.coloraxis for trace in fig.data} == {'coloraxis'}
-    assert 'coloraxis2' not in fig.layout.to_plotly_json()
+    figures = DataPlotter(data, groups=groups, channel_x=0, channel_y=1, backend='plotly').plot(color, by='group')
+    for drawn in figures.values():
+        axis = drawn.fig.layout.coloraxis.to_plotly_json()
+        assert (axis['cmin'], axis['cmax']) == (1, 40)
+        assert {trace.marker.coloraxis for trace in drawn.fig.data} == {'coloraxis'}
+        assert 'coloraxis2' not in drawn.fig.layout.to_plotly_json()
 
     # 某个样品的颜色全缺（这一组散点一个点也不画）：图例照样列出它；Plotly 切到只有它的一页时，颜色条和图例都还在
     # （复审：Plotly 不给空 trace 画图例，整页没有颜色数据时也不画颜色条）。按实际渲染核对
     missing = map_data()
     missing.data[0, 7] = np.nan                                     # 样品 0 的颜色通道只剩 NaN
-    drawn = plotter('matplotlib', missing).plot(color).figures['main']
+    drawn = plotter('matplotlib', missing).plot(color)['main']
     assert [text.get_text() for text in drawn.axes['left'].get_legend().get_texts()] == ['S0', 'S3']
-    svg = plotly_svg(plotter('plotly', missing).plot(color).figures['main'].fig)
+    svg = plotly_svg(plotter('plotly', missing).plot(color)['main'].fig)
     assert len(re.findall(r'class="traces"', svg)) == 2 and 'cbcoloraxis' in svg
     groups = Group(missing, {'A': {'num': [3]}, 'B': {'num': [0]}})
-    figures = DataPlotter(missing, groups=groups, channel_x=0, channel_y=1, backend='plotly').plot(color, by='group').figures
-    fig = figures['A'].fig
-    for trace in fig.data:                                          # 翻到 B 页（同 add_page_slider 的一档）
-        trace.visible = any(trace is artist for artist in figures['B'].artists)
-    svg = plotly_svg(fig)
+    figures = DataPlotter(missing, groups=groups, channel_x=0, channel_y=1, backend='plotly').plot(color, by='group')
+    svg = plotly_svg(figures['B'].fig)                              # 只有样品 0 的那一页
     assert len(re.findall(r'class="traces"', svg)) == 1 and 'cbcoloraxis' in svg
     assert svg.count('class="point"') == 0                          # 占位不画出点
 
@@ -360,18 +362,18 @@ def test_scatter_map_result():
     for backend_name, fmt in (('svg', 'svg'), ('pdf', 'pdf')):
         plt.switch_backend(backend_name)
         try:
-            drawn = plotter('matplotlib').plot(color).figures['main']
+            drawn = plotter('matplotlib').plot(color)['main']
             drawn.fig.savefig(io.BytesIO(), format=fmt)
         finally:
             plt.switch_backend('Agg')
 
     drawer = plotter('matplotlib')
-    drawer.plot(color)
-    before, opened = drawer.figures, plt.get_fignums()
+    drawn = drawer.plot(color)['main']
+    opened = plt.get_fignums()
 
     def broken(fig, axes):
         raise RuntimeError('figure_formatter 出错')
 
     with pytest.raises(RuntimeError, match='出错'):
         drawer.plot(color, figure_formatter=broken)
-    assert drawer.figures is before and plt.get_fignums() == opened
+    assert plt.get_fignums() == opened and plt.fignum_exists(drawn.fig.number)

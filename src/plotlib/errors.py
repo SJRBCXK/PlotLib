@@ -68,6 +68,10 @@ class PlotlibKeyError(PlotlibError, KeyError):
     """按键或名称查找时缺少所需条目。"""
 
 
+class PlotlibAttributeError(PlotlibError, AttributeError):
+    """对象的属性在创建后不能修改。"""
+
+
 class PlotlibNotImplementedError(PlotlibError, NotImplementedError):
     """所选后端尚未实现该操作。"""
 

@@ -1,0 +1,215 @@
+<!doctype html>
+<!--
+  Plotly 单页翻页的网页模板。
+
+  每页是一张独立的 Plotly 图，按自己的固定像素尺寸排版，外层容器按宿主区域等比缩放并居中；
+  翻页条固定在网页底部，不参与缩放。打开时只画初始页，其余页第一次翻到时再画，画过的页保留。
+  各页的图数据、Plotly 配置和界面文字以 JSON 写在页面里，Plotly.js 只引入一份。
+
+  由 html_export.build_fit_html 替换模板占位符。新增占位符需要在导出函数中提供对应值。
+  模板里的字面量美元符号需要写成两次；脚本里不要用美元符号。
+-->
+<html lang="$lang">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>$title</title>
+$plotlyjs
+<style>
+/* 页面占满宿主窗口：上面是缩放区域，下面是翻页条。 */
+html, body { width: 100%; height: 100%; margin: 0; padding: 0; overflow: hidden; background: #ffffff; }
+body {
+  display: flex;
+  flex-direction: column;
+  font-family: system-ui, "Segoe UI", "Microsoft YaHei", sans-serif;
+}
+#fit-host { position: relative; flex: 1 1 auto; min-height: 0; overflow: hidden; }
+
+/* 容器按当前页的固定尺寸排版，以左上角为缩放原点。 */
+#fit-canvas {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  overflow: hidden;
+  visibility: hidden;   /* 首次缩放完成后显示。 */
+}
+#fit-stage { display: flex; align-items: center; gap: ${gap}px; width: 100%; height: 100%; }
+#fit-plot { flex: 0 0 auto; }
+#fit-side { flex: 0 0 ${side_width}px; }
+
+/* 翻页条：浅蓝灰底、直角、蓝色焦点。 */
+#pager {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 16px;
+  background: #f3f5f8;
+  border-top: 1px solid #d6dce4;
+  color: #1f2933;
+  font-size: 14px;
+}
+#pager-row { display: flex; align-items: center; gap: 12px; }
+#pager-range { flex: 1 1 auto; min-width: 80px; margin: 0; accent-color: #2563eb; }
+#pager-label {
+  flex: 0 1 auto;
+  max-width: 40%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+#pager-count { flex: 0 0 auto; color: #52606d; white-space: nowrap; }
+#pager-ticks { display: flex; gap: 4px; }
+#pager-ticks[hidden] { display: none; }
+#pager-ticks button {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  padding: 2px 6px;
+  border: 1px solid #d6dce4;
+  border-radius: 0;
+  background: #ffffff;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+#pager-ticks button[aria-current="true"] { background: #dbe7fb; border-color: #2563eb; }
+#pager :focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
+</style>
+</head>
+<body>
+<div id="fit-host">
+  <main id="fit-canvas" data-initial="$initial" data-gap="$gap" data-side-width="$side_width">
+    <div id="fit-stage">
+      <div id="fit-plot"></div>
+$side_block
+    </div>
+  </main>
+</div>
+<nav id="pager" aria-label="$pager_name">
+  <div id="pager-row">
+    <input id="pager-range" type="range" min="0" step="1" value="0" aria-label="$pager_name">
+    <span id="pager-label"></span>
+    <span id="pager-count" aria-live="polite"></span>
+  </div>
+  <div id="pager-ticks" hidden></div>
+</nav>
+<script type="application/json" id="pager-data">$pages_json</script>
+<script type="application/json" id="pager-config">$config_json</script>
+<script type="application/json" id="pager-text">$text_json</script>
+<script>
+(function () {
+  "use strict";
+  var TICK_LIMIT = 8;   // 页数不超过它时显示每页的档位按钮，页多时只保留当前页名和页码。
+  var pages = JSON.parse(document.getElementById("pager-data").textContent);
+  var config = JSON.parse(document.getElementById("pager-config").textContent);
+  var texts = JSON.parse(document.getElementById("pager-text").textContent);
+  var host = document.getElementById("fit-host");
+  var canvas = document.getElementById("fit-canvas");
+  var plot = document.getElementById("fit-plot");
+  var side = document.getElementById("fit-side");
+  var range = document.getElementById("pager-range");
+  var label = document.getElementById("pager-label");
+  var counter = document.getElementById("pager-count");
+  var ticks = document.getElementById("pager-ticks");
+  var gap = Number(canvas.getAttribute("data-gap"));
+  var sideWidth = Number(canvas.getAttribute("data-side-width"));
+  var mounted = [];
+  var buttons = [];
+  var current = -1;
+  var width = 0;
+  var height = 0;
+  var pending = false;
+
+  function fit() {
+    pending = false;
+    var hostWidth = host.clientWidth;
+    var hostHeight = host.clientHeight;
+    if (!(width > 0 && height > 0 && hostWidth > 0 && hostHeight > 0)) return;
+    // 取横向和纵向缩放比例中的较小值，使当前页完整显示。
+    var scale = Math.min(hostWidth / width, hostHeight / height);
+    canvas.style.left = Math.max(0, (hostWidth - width * scale) / 2) + "px";
+    canvas.style.top = Math.max(0, (hostHeight - height * scale) / 2) + "px";
+    canvas.style.transform = "scale(" + scale + ")";
+    canvas.style.visibility = "visible";
+  }
+
+  // 将连续的调整请求合并为每帧一次。
+  function scheduleFit() {
+    if (!pending) {
+      pending = true;
+      requestAnimationFrame(fit);
+    }
+  }
+
+  // 第一次翻到某页时才画它。
+  function mount(index) {
+    var page = pages[index];
+    var div = document.createElement("div");
+    div.className = "plotly-graph-div";    // 和单张图的页面一样，侧栏脚本按这个类名找图
+    div.style.width = page.width + "px";
+    div.style.height = page.height + "px";
+    plot.appendChild(div);
+    Plotly.newPlot(div, page.figure.data, page.figure.layout, config);
+    mounted[index] = div;
+  }
+
+  function show(index) {
+    index = Math.max(0, Math.min(pages.length - 1, index));
+    if (index === current) return;
+    if (!mounted[index]) mount(index);
+    for (var i = 0; i < mounted.length; i++) {
+      if (mounted[i]) mounted[i].style.display = i === index ? "" : "none";
+    }
+    current = index;
+    var page = pages[index];
+    width = page.width + (side ? gap + sideWidth : 0);
+    height = page.height;
+    canvas.style.width = width + "px";
+    canvas.style.height = height + "px";
+    plot.style.width = page.width + "px";
+    plot.style.height = page.height + "px";
+
+    var count = texts.counter.replace("{current}", String(index + 1)).replace("{total}", String(pages.length));
+    range.value = String(index);
+    range.setAttribute("aria-valuetext", page.label + ", " + count);
+    label.textContent = page.label;
+    label.title = page.label;
+    counter.textContent = count;
+    for (var j = 0; j < buttons.length; j++) {
+      buttons[j].setAttribute("aria-current", j === index ? "true" : "false");
+    }
+    fit();
+  }
+
+  range.max = String(pages.length - 1);
+  range.addEventListener("input", function () { show(Number(range.value)); });
+  if (pages.length <= TICK_LIMIT) {
+    pages.forEach(function (page, index) {
+      var button = document.createElement("button");
+      button.type = "button";
+      button.textContent = page.label;
+      button.title = page.label;
+      button.addEventListener("click", function () { show(index); });
+      ticks.appendChild(button);
+      buttons.push(button);
+    });
+    ticks.hidden = false;
+  }
+
+  show(Number(canvas.getAttribute("data-initial")));
+  addEventListener("resize", scheduleFit);
+  addEventListener("load", scheduleFit);
+  // 监听宿主区域的尺寸变化，例如嵌入框调整。
+  if (typeof ResizeObserver !== "undefined") {
+    new ResizeObserver(scheduleFit).observe(host);
+  }
+})();
+</script>
+</body>
+</html>

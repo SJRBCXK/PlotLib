@@ -6,7 +6,7 @@
 Plotly 的柱子位置由 Plotly.js 自己排，用 Kaleido 渲染成 SVG 后按像素核对。
 """
 import re
-from typing import Any
+from typing import Any, cast
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -136,13 +136,13 @@ def test_bar_missing_and_stack():
     误差棒画在每段远离 0 的一端：A 在 S0 的顶端是 1；C 在 S1 的底端是 -2 + -3 = -5。
     """
     plotter = DataPlotter(stack_data())
-    group = plotter.plot_bars([0, 1, 2], width=0.6).figures['main']
+    group = plotter.plot_bars([0, 1, 2], width=0.6)['main']
     assert mpl_geometry(group) == [['-0.20/0.00/1.00', '0.80/0.00/-2.00'],
                                    ['0.00/0.00/3.00', '1.00/-/nan'],
                                    ['0.20/0.00/-4.00', '1.20/0.00/-3.00']]
     assert [r.get_width() for r in group.artists[0].patches] == pytest.approx([0.2, 0.2])
 
-    stack = plotter.plot_bars([0, 1, 2], mode='stack', width=0.6, errors={0: 3, 2: 4}).figures['main']
+    stack = plotter.plot_bars([0, 1, 2], mode='stack', width=0.6, errors={0: 3, 2: 4})['main']
     assert mpl_geometry(stack) == [['0.00/0.00/1.00', '1.00/0.00/-2.00'],
                                    ['0.00/1.00/3.00', '1.00/-/nan'],
                                    ['0.00/0.00/-4.00', '1.00/-2.00/-3.00']]
@@ -169,12 +169,12 @@ def test_bar_plotly_layout_and_render():
     plotter = DataPlotter(stack_data(), backend='plotly')
     modes: list[tuple[BarMode, str]] = [('group', 'group'), ('stack', 'relative')]
     for mode, barmode in modes:
-        layout = plotter.plot_bars([0, 1, 2], mode=mode, width=0.6).figures['main'].fig.layout
+        layout = plotter.plot_bars([0, 1, 2], mode=mode, width=0.6)['main'].fig.layout
         assert (layout.barmode, layout.bargap, layout.bargroupgap) == (barmode, pytest.approx(0.4), 0)
 
     hatch = make_bar_formatter(BarStyle(hatch='x'), backend='plotly')
     fig = plotter.plot_bars([0, 1, 2], width=0.6, errors={0: 3, 2: 4}, styles=BarStyle(capsize=3),
-                            formatters=AxesFormatter(bars=hatch)).figures['main'].fig
+                            formatters=AxesFormatter(bars=hatch))['main'].fig
     a, b, c, legend = svg_traces(fig)
     spacing = a['bars'][1][0] - a['bars'][0][0]
     assert a['bars'][0][1] == pytest.approx(0.2 * spacing, abs=0.5)
@@ -190,17 +190,17 @@ def test_bar_plotly_layout_and_render():
     # （实际 SVG 里两条误差棒都在最后一组柱之后），两个方向都不被遮住
     both_ways = DataSet().form_array(np.array([[3, 1, 2, 2]]), ['S0'] * 4, ['A', 'B', 'dA', 'dB'], 0, repeat_times=4)
     stacked = DataPlotter(both_ways, backend='plotly').plot_bars([0, 1], mode='stack', errors={0: 2, 1: 3})
-    svg = stacked.figures['main'].fig.to_image(format='svg').decode()
+    svg = stacked['main'].fig.to_image(format='svg').decode()
     assert svg.count('class="yerror"') == 2
     assert svg.find('class="yerror"') > svg.rfind('<g class="trace bars"')
-    error_y = [trace.error_y for trace in stacked.figures['main'].fig.data if trace.type == 'scatter']
+    error_y = [trace.error_y for trace in stacked['main'].fig.data if trace.type == 'scatter']
     assert [list(e.array) for e in error_y] == [[2], [2]]                   # 位置是每段的末端：3、4
-    assert [list(t.y) for t in stacked.figures['main'].fig.data if t.type == 'scatter'] == [[3], [4]]
+    assert [list(t.y) for t in stacked['main'].fig.data if t.type == 'scatter'] == [[3], [4]]
     # 误差棒的位置是画的时候算好的：点图例隐藏一段后 Plotly 会重新堆叠，误差棒却留在原处。
     # 仅带误差棒的堆叠图禁用图例的单击和双击显隐。
-    legend = stacked.figures['main'].fig.layout.legend
+    legend = stacked['main'].fig.layout.legend
     assert (legend.itemclick, legend.itemdoubleclick) == (False, False)
-    plain = DataPlotter(both_ways, backend='plotly').plot_bars([0, 1], mode='stack').figures['main'].fig.layout.legend
+    plain = DataPlotter(both_ways, backend='plotly').plot_bars([0, 1], mode='stack')['main'].fig.layout.legend
     assert (plain.itemclick, plain.itemdoubleclick) == (None, None)
 
 
@@ -212,7 +212,7 @@ def test_bar_category_ticks():
     data = DataSet().form_array(np.array([[1.0]]), ['S'], ['F(N)'], 0)
     data.expandata(DataSet().form_array(np.array([[2.0]]), ['S'], ['F(N)'], 1))
 
-    drawn = DataPlotter(data).plot_bars(0).figures['main']
+    drawn = DataPlotter(data).plot_bars(0)['main']
     ax = drawn.axes['left']
     drawn.fig.canvas.draw()
     assert list(ax.get_xticks()) == [0, 1]
@@ -220,7 +220,7 @@ def test_bar_category_ticks():
     assert len(ax.xaxis.get_minorticklocs()) == 0 and len(ax.yaxis.get_minorticklocs()) > 0
     assert ax.get_xlabel() == ''
 
-    fig = DataPlotter(data, backend='plotly').plot_bars(0).figures['main'].fig
+    fig = DataPlotter(data, backend='plotly').plot_bars(0)['main'].fig
     assert (tuple(fig.layout.xaxis.tickvals), tuple(fig.layout.xaxis.ticktext)) == ((0, 1), ('S', 'S'))
     assert tuple(fig.data[0].x) == (0, 1)
     assert fig.layout.xaxis.minor.ticks == ''
@@ -243,10 +243,10 @@ def test_bar_styles():
     groups = Group(data, {'G1': {'num': [3, 0], 'hatch': 'dot'}, 'G2': {'num': [0], 'color': 'red'}})
     for backend in BACKENDS:
         plotter = DataPlotter(data, groups=groups, backend=backend)
-        cmap: Any = plotter.backend.cmap          # matplotlib 是 Colormap，Plotly 是色带列表
+        cmap: Any = cast(Any, plotter.backend).cmap       # matplotlib 是 Colormap，Plotly 是色带列表
         layouts: list[dict[str, Any]] = [dict(), dict(x='channel', series='sample'), dict(x='channel', series='group')]
         for kwargs in layouts:
-            drawn = plotter.plot_bars([1, 0], reduce='mean', **kwargs).figures['main']
+            drawn = plotter.plot_bars([1, 0], reduce='mean', **kwargs)['main']
             for bar, artist in zip(drawn.spec.curves, drawn.artists):
                 if bar.style.color == 'red':                    # G2 写了颜色
                     expected = 'red'
@@ -265,7 +265,7 @@ def test_bar_styles():
 
         black_white = BarStyle(color='white', edge_color='red', edge_width=2, hatch='slash')
         drawn = plotter.plot_bars([1, 0], reduce='mean', styles={1: black_white, 0: BarStyle(hatch='none')}
-                                  ).figures['main']
+                                  )['main']
         styled, cleared = drawn.artists
         if backend == 'matplotlib':
             patch = styled.patches[0]
@@ -282,7 +282,7 @@ def test_bar_styles():
 
     # 误差棒线宽在画的时候也作用到端帽上（与回调一致）：竖线、端帽都是 4 磅
     drawn = DataPlotter(data).plot_bars(0, reduce='first', errors={0: 3},
-                                        styles=BarStyle(error_width=4, capsize=3)).figures['main']
+                                        styles=BarStyle(error_width=4, capsize=3))['main']
     _, caplines, barlines = drawn.artists[0].errorbar.lines
     assert barlines[0].get_linewidth()[0] == 4 and [cap.get_markeredgewidth() for cap in caplines] == [4, 4]
 
@@ -315,7 +315,7 @@ def test_bar_formatter_combinations():
                  make_bar_formatter(BarStyle(hatch='x', edge_color='green', edge_width=1.44), backend=backend),
                  make_bar_formatter(BarStyle(error_color='red', error_width=3), backend=backend)]
         drawn = DataPlotter(data, backend=backend).plot_bars(
-            [0, 2], errors={0: 3, 2: 4}, formatters=AxesFormatter(bars=combine_formatters(*steps))).figures['main']
+            [0, 2], errors={0: 3, 2: 4}, formatters=AxesFormatter(bars=combine_formatters(*steps)))['main']
         if backend == 'matplotlib':
             patch = drawn.artists[0].patches[0]
             assert (patch.get_facecolor(), patch.get_edgecolor()) == (to_rgba('blue'), to_rgba('green'))
@@ -335,7 +335,7 @@ def test_bar_formatter_combinations():
         rename = make_bar_formatter(custom=[(lambda c: c.set_label('X')) if backend == 'matplotlib'
                                             else (lambda t: t.update(name='X'))], backend=backend)
         drawn = DataPlotter(data, backend=backend).plot_bars(
-            [0, 2], formatters=AxesFormatter(bars=rename)).figures['main']
+            [0, 2], formatters=AxesFormatter(bars=rename))['main']
         if backend == 'matplotlib':
             assert [text.get_text() for text in drawn.axes['left'].get_legend().get_texts()] == ['X', 'X']
         else:
@@ -344,13 +344,13 @@ def test_bar_formatter_combinations():
         # 柱状图回调更新堆叠图中独立误差棒 trace 的样式。
         if backend == 'plotly':
             fig = DataPlotter(data, backend=backend).plot_bars(
-                [0, 2], mode='stack', errors={0: 3, 2: 4}, formatters=AxesFormatter(bars=steps[2])).figures['main'].fig
+                [0, 2], mode='stack', errors={0: 3, 2: 4}, formatters=AxesFormatter(bars=steps[2]))['main'].fig
             assert {(t.error_y.color, round(t.error_y.thickness, 3)) for t in fig.data if t.type == 'scatter'} == \
                 {('red', round(3 * 100 / 72, 3))}
 
         clear = make_bar_formatter(BarStyle(hatch='none'), backend=backend)
         drawn = DataPlotter(data, backend=backend).plot_bars(
-            [0, 2], formatters=AxesFormatter(bars=combine_formatters(steps[1], clear))).figures['main']
+            [0, 2], formatters=AxesFormatter(bars=combine_formatters(steps[1], clear)))['main']
         if backend == 'matplotlib':
             patch = drawn.artists[0].patches[0]
             assert not patch.get_hatch() and patch.get_edgecolor() == to_rgba('green')
@@ -371,13 +371,13 @@ def test_bar_y_title_and_legend():
     for backend in BACKENDS:
         plotter = DataPlotter(data, backend=backend)
         for channels, title in (([0], 'F(N)'), ([0, 2], 'F(N)'), ([0, 1], '')):
-            drawn = plotter.plot_bars(channels, reduce='mean').figures['main']
+            drawn = plotter.plot_bars(channels, reduce='mean')['main']
             shown = (drawn.axes['left'].get_ylabel() if backend == 'matplotlib'
                      else drawn.fig.layout.yaxis.title.text or '')
             assert shown == title, (backend, channels)
 
         for legend_title, expected in (('auto', ''), ('Channel', 'Channel')):
-            drawn = plotter.plot_bars([1, 0], reduce='mean', legend_title=legend_title).figures['main']
+            drawn = plotter.plot_bars([1, 0], reduce='mean', legend_title=legend_title)['main']
             if backend == 'matplotlib':
                 legend = drawn.axes['left'].get_legend()
                 entries = [text.get_text() for text in legend.get_texts()]
@@ -390,9 +390,9 @@ def test_bar_y_title_and_legend():
     # 图例不漏项：只有一个系列时 Plotly 也显示图例（否则写了 legend_title 也看不到）；
     # 标签以 '_' 开头时 matplotlib 自动收集图例会跳过它，柱状图按系列显式生成图例
     underscored = DataSet().form_array(np.array([[1.0, 2.0]]), ['S0', 'S0'], ['_Pa', 'F(N)'], 0, repeat_times=2)
-    drawn = DataPlotter(underscored).plot_bars([0, 1], legend_title='T').figures['main']
+    drawn = DataPlotter(underscored).plot_bars([0, 1], legend_title='T')['main']
     assert [text.get_text() for text in drawn.axes['left'].get_legend().get_texts()] == ['_Pa', 'F(N)']
-    fig = DataPlotter(underscored, backend='plotly').plot_bars(0, legend_title='T').figures['main'].fig
+    fig = DataPlotter(underscored, backend='plotly').plot_bars(0, legend_title='T')['main'].fig
     assert fig.layout.showlegend is True and fig.layout.legend.title.text == 'T'
 
 
@@ -400,18 +400,17 @@ def test_bar_y_title_and_legend():
 # 12. 取结果、失败后的状态
 # ══════════════════════════════════════════════
 def test_bar_result_and_failure():
-    """artist(key) 按系列的键取（原通道号、样品号）；画失败时关掉这次的图，figures 保持上一次的结果。"""
+    """artist(key) 按系列的键取（原通道号、样品号）；画失败时关掉这次的图，之前返回的结果不受影响。"""
     plotter = DataPlotter(bar_data())
-    drawn = plotter.plot_bars([1, 0], reduce='mean').figures['main']
+    drawn = plotter.plot_bars([1, 0], reduce='mean')['main']
     assert drawn.artist(1) is drawn.artists[0] and drawn.artist(0) is drawn.artists[1]
     with pytest.raises(KeyError):
         drawn.artist(2)
-    by_sample = plotter.plot_bars([1, 0], x='channel', series='sample', reduce='mean').figures['main']
+    by_sample = plotter.plot_bars([1, 0], x='channel', series='sample', reduce='mean')['main']
     assert by_sample.artist(3) is by_sample.artists[1]
-    curves = DataPlotter(bar_data()).plot().figures['main']
+    curves = DataPlotter(bar_data()).plot()['main']
     assert curves.artist(sample_idx=0) is curves.artist(0)          # 曲线图原来的关键字写法仍然可用
 
-    before = plotter.figures
     figures_before = plt.get_fignums()
 
     def broken(fig, axes):
@@ -419,5 +418,5 @@ def test_bar_result_and_failure():
 
     with pytest.raises(RuntimeError, match='出错'):
         plotter.plot_bars(0, reduce='mean', figure_formatter=broken)
-    assert plotter.figures is before
     assert plt.get_fignums() == figures_before
+    assert plt.fignum_exists(drawn.fig.number)

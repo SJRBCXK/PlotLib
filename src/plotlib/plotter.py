@@ -1,30 +1,49 @@
 """为矩形数据和分组提供统一的批量绘图入口。
 
-先构造绘图器，再按需要调用曲线或柱状图入口。每次成功绘图后可通过 ``figures`` 按图键读取结果。
+先构造绘图器，再按需要调用曲线或柱状图入口。每次绘图返回一个结果容器，按图键读取每张图。
 
-`DataPlotter` 将数据选择和分组转换为绘图计划，由所选后端渲染。
-绘图结果保存在 ``DataPlotter.figures``。
+`DataPlotter` 将数据选择和分组转换为绘图计划，由所选后端渲染，再由后端把结果打包成容器：
+Matplotlib 是 `~plotlib.backends.matplotlib_backend.MatplotlibFigures`，
+Plotly 是 `~plotlib.backends.plotly_backend.PlotlyFigures`。绘图器本身不保存结果，可以反复绘图。
 """
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
-from typing import Any
+from typing import TYPE_CHECKING, Literal, Protocol, cast, overload
 
 from .backends import get_backend
 from .dataset import DataSet
 from .fonts import _default_family
 from .group import Group
-from .errors import PlotlibNotImplementedError, PlotlibRuntimeError, PlotlibValueError
+from .errors import PlotlibValueError
 from .plan import BarErrors, plan_bars, plan_figures, resolve_groups
 from .plot_spec import (_FORMATTER_BACKEND_ATTR, Appearance, AxesFormatter, BarDimension, BarMode, BarStyle,
-                        ColorbarStyle, DrawnFigure, FigureSpec,
+                        ColorbarStyle, DrawnFigure, FigureFormatter, Figures, FigureSpec,
                         FrameStyle, Layer, LegendStyle, LineStyle, Members, TickStyle)
 from .processor import Reduction
+from .style import Backend
 
-# 整图回调在各轴回调之后接收图形和坐标轴映射。
-type FigureFormatter = Callable[[Any, dict[str, Any]], Any]
+if TYPE_CHECKING:
+    # 仅用于类型提示：只用 Matplotlib 时不导入 Plotly。
+    # 因此运行时读不到 DataPlotter 类型参数的默认值（会报 NameError），库里也不读它。
+    from .backends.matplotlib_backend import MatplotlibFigures
+    from .backends.plotly_backend import PlotlyFigures
 
 
-class DataPlotter:
+class _Renderer[F: Figures](Protocol):
+    """绘图器眼中的后端：逐张画图、失败时释放、把一次绘图的结果打包成容器 *F*。"""
+
+    @property
+    def name(self) -> str: ...
+
+    def draw(self, spec: FigureSpec, figsize: tuple, formatters: dict[str, AxesFormatter] | None = None,
+             figure_formatter: FigureFormatter | None = None) -> DrawnFigure: ...
+
+    def close(self, drawn: DrawnFigure) -> None: ...
+
+    def collect(self, drawn: Sequence[DrawnFigure], *, origin: object = None) -> F: ...
+
+
+class DataPlotter[F: Figures = MatplotlibFigures | PlotlyFigures]:
     """
     使用 Matplotlib 或 Plotly 绘制多样品科学数据。
 
@@ -33,13 +52,13 @@ class DataPlotter:
     - *by*：哪些样品进哪张图。``'all'`` 全部样品一张，``'group'`` 按分组（分开或合并），``'sample'`` 每个样品一张；
     - *layers*：每个样品画哪几条。一个 `~plotlib.plot_spec.Layer` 写取哪两个通道、画成折线还是散点、挂左轴还是右轴。
 
-    每次绘图会更新 ``figures``。绘图方法返回 ``self``，支持链式调用。
+    绘图方法返回这次的结果容器（按后端是 ``MatplotlibFigures`` 或 ``PlotlyFigures``），按图键取每张图的
+    `~plotlib.plot_spec.DrawnFigure`，可用 ``figures[key].artist(样品号)`` 获取指定样品的绘图对象。
+    绘图器不保存结果，同一个绘图器可以反复绘图，各次结果互不影响。
+    *backend* 写成字面量时，类型检查器能推断出具体的容器类型。
 
     Attributes
     ----------
-    figures : dict
-        最近一次绘图的结果，格式为 ``{图键: DrawnFigure}``。
-        可用 ``figures[key].artist(样品号)`` 获取指定样品的绘图对象。
     dataset : DataSet
         绘图用的数据集。
     groups : Group
@@ -72,20 +91,83 @@ class DataPlotter:
     See Also
     --------
     plotlib.formatters : 生成格式化回调的工厂函数。
+    plotlib.plot_spec.Figures : 一次绘图的结果容器。
     plotlib.plot_spec.DrawnFigure : 每张图的结果。
 
     Examples
     --------
     >>> plotter = DataPlotter(dataset, channel_x=0, channel_y=1)
-    >>> plotter.plot(Layer(neglog_y=True))
-    >>> import matplotlib.pyplot as plt
-    >>> plt.show()
+    >>> figures = plotter.plot(Layer(neglog_y=True))
+    >>> figures['main'].fig.savefig('all.png')
 
     换成 Plotly 交互图，只改 ``backend``：
 
     >>> fig = DataPlotter(dataset, backend='plotly').plot().add_slider()
     """
 
+    # 按 backend 的字面量决定结果容器的类型；backend 是 `Backend` 类型的变量时得到联合类型。
+    # 普通 str 在类型检查时报错（L44 用户定写法 A，和 make_axes_formatter 一致），运行时照常按名字校验。
+    # 三个重载的参数表与实现相同，改参数时四处一起改。
+    @overload
+    def __init__(
+        self: DataPlotter[MatplotlibFigures],
+        dataset: DataSet,
+        groups: Group | None = ...,
+        cmap: str | None = ...,
+        font_family: str | Sequence[str] | None = ...,
+        font_size: int = ...,
+        font_weight: str = ...,
+        lines: LineStyle | None = ...,
+        frame: FrameStyle | None = ...,
+        legend: LegendStyle | None = ...,
+        ticks: TickStyle | None = ...,
+        plotrange: int | None = ...,
+        channel_x: int = ...,
+        channel_y: int = ...,
+        figsize: tuple[float, float] | None = ...,
+        dpi: float = ...,
+        backend: Literal['matplotlib'] = ...,
+    ) -> None: ...
+    @overload
+    def __init__(
+        self: DataPlotter[PlotlyFigures],
+        dataset: DataSet,
+        groups: Group | None = ...,
+        cmap: str | None = ...,
+        font_family: str | Sequence[str] | None = ...,
+        font_size: int = ...,
+        font_weight: str = ...,
+        lines: LineStyle | None = ...,
+        frame: FrameStyle | None = ...,
+        legend: LegendStyle | None = ...,
+        ticks: TickStyle | None = ...,
+        plotrange: int | None = ...,
+        channel_x: int = ...,
+        channel_y: int = ...,
+        figsize: tuple[float, float] | None = ...,
+        dpi: float = ...,
+        backend: Literal['plotly'] = ...,
+    ) -> None: ...
+    @overload
+    def __init__(
+        self: DataPlotter[MatplotlibFigures | PlotlyFigures],
+        dataset: DataSet,
+        groups: Group | None = ...,
+        cmap: str | None = ...,
+        font_family: str | Sequence[str] | None = ...,
+        font_size: int = ...,
+        font_weight: str = ...,
+        lines: LineStyle | None = ...,
+        frame: FrameStyle | None = ...,
+        legend: LegendStyle | None = ...,
+        ticks: TickStyle | None = ...,
+        plotrange: int | None = ...,
+        channel_x: int = ...,
+        channel_y: int = ...,
+        figsize: tuple[float, float] | None = ...,
+        dpi: float = ...,
+        backend: Backend = ...,
+    ) -> None: ...
     def __init__(
         self,
         dataset: DataSet,
@@ -146,7 +228,9 @@ class DataPlotter:
             渲染分辨率（每英寸像素数）。后端按它把字号、线宽（磅）和 *figsize* （英寸）换成实际大小，
             所以两个后端画出的比例一致。
         backend : {'matplotlib', 'plotly'}, default: 'matplotlib'
-            绘图后端：静态图或交互图。
+            绘图后端：静态图或交互图。决定绘图方法返回
+            `~plotlib.backends.matplotlib_backend.MatplotlibFigures` 还是
+            `~plotlib.backends.plotly_backend.PlotlyFigures`。
 
         Raises
         ------
@@ -175,12 +259,11 @@ class DataPlotter:
         appearance = Appearance(font_family=font_family, font_size=font_size, font_weight=font_weight,
                                 lines=lines or LineStyle(), frame=frame or FrameStyle(),
                                 legend=legend or LegendStyle(), ticks=ticks or TickStyle(), dpi=dpi)
-        self.backend = get_backend(backend, appearance, cmap)
+        # get_backend 返回两种后端之一；它的 collect 返回的容器类型就是重载按 backend 推断出的 F
+        self.backend = cast(_Renderer[F], get_backend(backend, appearance, cmap))
 
         self.dataset: DataSet = dataset
         self.groups = groups  # 只读：通过 names / sample_ids / options 读取，不修改
-        # 绘图结果：{计划的 key: DrawnFigure}，四种绘图方法同一形状
-        self.figures: dict[str | int, DrawnFigure] = {}
         self.plotrange = plotrange
         self.channel_x = channel_x
         self.channel_y = channel_y
@@ -192,119 +275,22 @@ class DataPlotter:
 
     def _render(self, specs: list[FigureSpec], figsize: tuple,
                 formatters: dict[str, AxesFormatter],
-                figure_formatter: FigureFormatter | None = None) -> DataPlotter:
+                figure_formatter: FigureFormatter | None = None) -> F:
         """
-        渲染绘图计划并将结果保存到 ``self.figures``，返回 ``self``。
+        每张计划单独画一张图，由后端打包成结果容器返回。
 
-        支持 ``draw_pages`` 的后端在同一个 Figure 中渲染多页。其他后端为每项计划创建一张图。
-
-        全部渲染成功后才替换 ``self.figures``。逐图渲染时，若某张图失败，
-        通过后端提供的 ``close`` 方法关闭本次调用中已完成的图。
+        某张图失败时，关闭本次调用中已画好的图再抛出，绘图器没有要回滚的状态。
+        结果的 ``origin`` 暂为 ``None``，本次调用的冻结记录由单图编辑（L41）定义后填入。
         """
-        draw_pages = getattr(self.backend, 'draw_pages', None)
-        if draw_pages is not None and len(specs) > 1:
-            drawn = draw_pages(specs, figsize, formatters, figure_formatter)
-        else:
-            drawn = []
-            try:
-                for spec in specs:
-                    drawn.append(self.backend.draw(spec, figsize, formatters, figure_formatter))
-            except BaseException:
-                if (close := getattr(self.backend, 'close', None)) is not None:
-                    for page in drawn:
-                        close(page)
-                raise
-        self.figures = {page.spec.key: page for page in drawn}
-        return self
-
-    # ========================================================================
-    # 交互：画完之后的可选操作（只有支持它的后端有）
-    # ========================================================================
-
-    def add_slider(self, mode: str = 'cumulative', slider_formatter=None):
-        """
-        为单页 Plotly 图添加曲线滑块，每个档位对应一条曲线。
-
-        滑块只控制绘图计划中的曲线。通过 ``figure_formatter`` 添加的参考线保留自身的可见性。
-        多页图使用 `add_page_slider`。
-
-        Parameters
-        ----------
-        mode : {'cumulative', 'single'}, default: 'cumulative'
-            ``'cumulative'``：每档显示第一条到当前这条线；``'single'``：每档只显示当前这条线。
-        slider_formatter : callable, optional
-            ``slider_formatter(slider)``，接收安装好的 ``plotly.graph_objects.layout.Slider`` 并原地修改，
-            在默认外观之后执行（如改当前值的前缀）。
-
-        Returns
-        -------
-        `plotly.graph_objects.Figure`
-            加好滑块的图（原地修改），可直接交给 `plotlib.html_export.write_fit_html`。
-            重复调用只保留一个滑块。
-
-        Raises
-        ------
-        NotImplementedError
-            当前后端没有滑块（matplotlib）。
-        RuntimeError
-            还没画图；或当前结果不止一页。
-
-        Examples
-        --------
-        >>> fig = DataPlotter(data, backend='plotly').plot().add_slider(mode='single')
-        """
-        add_slider = self._slider_method('add_slider')
-        if len(self.figures) != 1:
-            raise PlotlibRuntimeError('plotter.slider_pages', count=len(self.figures))
-        [drawn] = self.figures.values()
-        return add_slider(drawn.fig, mode, slider_formatter, curves=drawn.artists)
-
-    def add_page_slider(self, mode: str = 'single', slider_formatter=None):
-        """
-        为多页 Plotly 图添加翻页滑块，每个档位对应一页。
-
-        档位标签为组名或样品名。切换页时更新图标题和图例标题。
-        各页之外的轨迹（例如整图回调添加的参考线）保留自身的可见性。
-
-        Parameters
-        ----------
-        mode : {'single', 'cumulative'}, default: 'single'
-            ``'single'``：每档只显示当前页；``'cumulative'``：每档显示第一页到当前页。
-        slider_formatter : callable, optional
-            ``slider_formatter(slider)``，接收安装好的滑块并原地修改，在默认外观之后执行。
-            当前值默认无前缀。
-
-        Returns
-        -------
-        `plotly.graph_objects.Figure`
-            加好滑块的图（各页共用的那一个，原地修改）。
-
-        Raises
-        ------
-        NotImplementedError
-            当前后端没有滑块（matplotlib）。
-        RuntimeError
-            还没画图；或当前结果只有一页（请用 `add_slider`）。
-
-        Examples
-        --------
-        >>> fig = DataPlotter(data, backend='plotly').plot(by='sample').add_page_slider()
-        """
-        add_page_slider = self._slider_method('add_page_slider')
-        if len(self.figures) == 1:
-            raise PlotlibRuntimeError('plotter.page_slider_single')
-        return add_page_slider(list(self.figures.values()), mode, slider_formatter)
-
-    def _slider_method(self, name: str):
-        """两种滑块共用的检查：后端有没有这个方法（不按后端名字判断）、是否已经画过图。返回后端的这个方法。"""
-        method = getattr(self.backend, name, None)
-        if method is None:
-            raise PlotlibNotImplementedError('plotter.slider_backend', backend=self.backend.name)
-        if not self.figures:
-            raise PlotlibRuntimeError('plotter.slider_before_plot')
-        if any(drawn.spec.layout == 'bars' for drawn in self.figures.values()):
-            raise PlotlibRuntimeError('plotter.slider_bars')
-        return method
+        drawn = []
+        try:
+            for spec in specs:
+                drawn.append(self.backend.draw(spec, figsize, formatters, figure_formatter))
+        except BaseException:
+            for page in drawn:
+                self.backend.close(page)
+            raise
+        return self.backend.collect(drawn, origin=None)
 
     # ========================================================================
     # 绘图方法：计划 → 打包回调 → _render
@@ -320,7 +306,7 @@ class DataPlotter:
              figure_formatter: FigureFormatter | None = None,
              legend_title: str | None = 'auto',
              colorbar: ColorbarStyle | None = None,
-             ) -> DataPlotter:
+             ) -> F:
         """
         绘制折线和散点图。*by* 指定样品的分图方式，*layers* 指定每个图层的通道、画法和 Y 轴。
 
@@ -353,8 +339,8 @@ class DataPlotter:
 
         Returns
         -------
-        DataPlotter
-            ``self``，可以链式调用。``figures`` 的键：``'all'`` 和合并模式是 ``'main'``，分离模式是组名，
+        MatplotlibFigures or PlotlyFigures
+            这次的结果容器，每张计划一张独立的图。键：``'all'`` 和合并模式是 ``'main'``，分离模式是组名，
             ``'sample'`` 是样品号。``figures[key].artist(样品号, 轴)`` 取这根轴上该样品的第一个图层，
             同一轴多层时用 ``figures[key].artists``，同一样品各层的顺序与 *layers* 一致。
 
@@ -376,15 +362,15 @@ class DataPlotter:
         全部样品一张图，Y 轴对数：
 
         >>> plotter = DataPlotter(data, channel_x=0, channel_y=1)
-        >>> plotter.plot(formatters=AxesFormatter(axes=make_axes_formatter(y=AxisStyle(scale='log'))))
+        >>> figures = plotter.plot(formatters=AxesFormatter(axes=make_axes_formatter(y=AxisStyle(scale='log'))))
 
         按分组画散点，每组一张：
 
-        >>> DataPlotter(data, groups=groups).plot(Layer(kind='scatter'), by='group')
+        >>> figures = DataPlotter(data, groups=groups).plot(Layer(kind='scatter'), by='group')
 
         每个样品一张 Nyquist 图（Zs' 对 Zs''，Zs'' 为负）：
 
-        >>> plotter.plot(Layer(1, 2, neglog_y=True), by='sample')
+        >>> figures = plotter.plot(Layer(1, 2, neglog_y=True), by='sample')
 
         每个样品一张双 Y 轴图，左轴实测点、右轴另一个量：
 
@@ -426,7 +412,7 @@ class DataPlotter:
                   formatters: AxesFormatter | dict[str, AxesFormatter] | None = None,
                   figure_formatter: FigureFormatter | None = None,
                   legend_title: str | None = 'auto',
-                  ) -> DataPlotter:
+                  ) -> F:
         """
         在 X 轴上排列类别，在每个类别内并排或堆叠各系列。
 
@@ -467,8 +453,8 @@ class DataPlotter:
 
         Returns
         -------
-        DataPlotter
-            ``self``。结果是一张 ``figures['main']``；``figures['main'].artist(key)`` 按系列的键取：
+        MatplotlibFigures or PlotlyFigures
+            这次的结果容器，只有一张图 ``figures['main']``；``figures['main'].artist(key)`` 按系列的键取：
             样品号、原数据集里的通道号或组名。
 
         Raises

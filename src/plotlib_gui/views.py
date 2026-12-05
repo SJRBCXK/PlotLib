@@ -201,7 +201,7 @@ def result_items(session: Session, windows: Mapping[WindowKey, WindowState],
     Returns
     -------
     list of ResultItem
-        Matplotlib 的批次按图的键逐张列出；Plotly 的一批画在同一个多页图里，只列一条键为 None 的「全部页」。
+        Matplotlib 的批次按图的键逐张列出；Plotly 的一批在一个「全部页」窗口里翻页显示，只列一条键为 None 的「全部页」。
     """
     return [_result_item(session, batch, windows, active) for batch in session.batches.values()]
 
@@ -211,7 +211,7 @@ def figure_titles(batch: Batch) -> dict[FigureKey, str]:
     一批结果在目录里列出的条目：``{图的键: 图名}``，一个条目对应一个窗口。
 
     Matplotlib 一张图一条，图名是样品名或组名；画在一张图上（全部样品、合并分组、柱状图）时没有名字，用图类型。
-    Plotly 的一批画在同一个多页图里，只有一条，键为 None，名为「全部页」。
+    Plotly 的一批在一个窗口里翻页显示（逐页列出留给 D04），只有一条，键为 None，名为「全部页」。
     """
     request = batch.recipe.request
     if request.backend == 'plotly':

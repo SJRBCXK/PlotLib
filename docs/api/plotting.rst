@@ -3,7 +3,12 @@
 
 :class:`~plotlib.DataPlotter` 接收 :class:`~plotlib.DataSet`。折线和散点用
 :meth:`~plotlib.DataPlotter.plot`，柱状图用 :meth:`~plotlib.DataPlotter.plot_bars`。
-两种方法均返回绘图器。每次绘图后可从 ``plotter.figures`` 读取该次结果。
+两种方法都返回本次绘图的只读结果容器。按图键取出 :class:`~plotlib.plot_spec.DrawnFigure`，
+再通过 ``.fig`` 访问原生图形。复用同一个绘图器时，每次调用返回各自的结果容器。
+
+从 1.0 升级时，请把 ``plotter.plot(...).figures[key]`` 改为 ``plotter.plot(...)[key]``。
+原先分两步调用的代码可以用 ``figures = plotter.plot(...)`` 接住结果，再读取 ``figures[key]``。
+``plot_bars()`` 同样迁移。Matplotlib 的结果可用 ``figures.close()`` 关闭其中的所有图窗。
 
 折线与散点图层
 --------------
@@ -27,7 +32,7 @@
 
    layers = [Layer(0, 1), Layer(0, 2, kind="scatter", side="right")]
    result = DataPlotter(data).plot(layers, by="sample")
-   print(list(result.figures[0].axes))
+   print(list(result[0].axes))
 
 .. testoutput:: plots
 
@@ -47,7 +52,7 @@
 .. testcode:: plots
 
    bars = DataPlotter(data).plot_bars(channels=[1], reduce="mean", errors="std")
-   axis = bars.figures["main"].axes["left"]
+   axis = bars["main"].axes["left"]
    print([float(bar.get_height()) for bar in axis.patches])
 
 .. testoutput:: plots
@@ -71,10 +76,9 @@
 交互滑块与 HTML
 ---------------
 
-使用 ``backend="plotly"`` 生成交互图。单页图用 :meth:`~plotlib.DataPlotter.add_slider`，
-按样品或分组分出的多页图用 :meth:`~plotlib.DataPlotter.add_page_slider`。
-两种滑块都返回原生 Figure。``single`` 显示当前档，``cumulative`` 从第一档累积到当前档。
-多页图共享坐标轴，整图回调作用于共享的 Figure。
+使用 ``backend="plotly"`` 生成交互图。每个图键都对应一张独立图。
+绘图结果只有一张图时，调用 ``PlotlyFigures.add_slider()`` 给它添加曲线滑块，返回原生 Figure。
+``single`` 显示当前曲线，默认的 ``cumulative`` 从第一条累积到当前曲线。
 
 .. testcode:: plots
 
@@ -90,24 +94,37 @@
    2
    True
 
-下面把两个样品分别作为一页。累积模式在第一档显示样品 0，在第二档同时显示两个样品。
+结果有两张或更多张图时，调用 ``PlotlyFigures.add_page_slider()`` 得到 ``PlotlyPages``。
+默认的 ``single`` 在网页中一次显示一张独立图，每页保留自己的坐标轴、单位和尺寸，``pages.fig`` 为 ``None``。
+``cumulative`` 将各页重画到一张共享坐标轴的图 ``pages.fig``。第一档只显示第一页，之后每档在前一档上叠加一页。
+各页的轴、单位和外观等整图设置必须兼容。``slider_formatter`` 用于曲线滑块和累积翻页。
 
 .. testcode:: plots
 
-   pages = DataPlotter(data, backend="plotly").plot(by="sample").add_page_slider(mode="cumulative")
-   steps = pages.layout.sliders[0].steps
+   figures = DataPlotter(data, backend="plotly").plot(by="sample")
+   pages = figures.add_page_slider()
+   print(pages.keys, pages.fig is None)
+   html = build_fit_html(pages, initial_page=1)
+   print('id="pager-range"' in html)
+
+   stacked = figures.add_page_slider(mode="cumulative")
+   steps = stacked.fig.layout.sliders[0].steps
    print([list(step.args[0]["visible"]) for step in steps])
 
 .. testoutput:: plots
 
+   (0, 1) True
+   True
    [[True, False], [True, True]]
 
-使用 :func:`~plotlib.html_export.write_fit_html` 将 Figure 保存为可离线打开的网页。
-默认内嵌 Plotly.js，页面会按图形的固定宽高同比缩放，可附加 HTML 侧栏。
-省略 ``title`` 时，网页标题随 :ref:`库语言 <library-language>` 选择。也可以像示例一样指定标题。
+使用 :func:`~plotlib.html_export.write_fit_html` 将原生 Figure 或 ``PlotlyPages`` 保存为可离线打开的网页。
+默认内嵌 Plotly.js，页面按图形的固定宽高等比缩放，可附加 HTML 侧栏。
+导出翻页结果时，可用 ``initial_page`` 指定打开时显示的图键。省略 ``title`` 时，
+网页标题随 :ref:`库语言 <library-language>` 选择。
 
 .. code-block:: python
 
    from plotlib.html_export import write_fit_html
 
    write_fit_html(interactive, "curves.html", title="样品曲线")
+   write_fit_html(pages, "pages.html", initial_page=1)

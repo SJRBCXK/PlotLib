@@ -8,7 +8,7 @@
 
 | 路径 | 是什么 |
 | --- | --- |
-| `src/plotlib/` | 库（1.0.0）：读数、选择与变换、分组、绘图计划、Matplotlib / Plotly 两个后端 |
+| `src/plotlib/` | 库（2.0.0）：读数、选择与变换、分组、绘图计划、Matplotlib / Plotly 两个后端 |
 | `src/plotlib_gui/` | 桌面程序：库的调用方，和 `scripts/` 地位相同；后端模块与前端模块的分工见第 5、6 节 |
 | `src/plotlib_prep/` | 数据预清洗与格式化：把各种原始文件收集成库能读的标准 CSV；只依赖 pandas，不导入 Qt 和 `plotlib` |
 | `gui_preview/` | 桌面程序开发预览，入口见第 8 节 |

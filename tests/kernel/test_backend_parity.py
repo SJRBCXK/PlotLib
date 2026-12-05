@@ -14,6 +14,7 @@ import pytest
 
 pytest.importorskip("plotly")
 
+from plotlib.backends.plotly_backend import PlotlyFigures
 from plotlib.formatters import (combine_formatters, make_axes_formatter, make_bar_formatter, make_legend_formatter,
                                 make_lines_formatter, make_scatter_formatter)
 from plotlib.group import Group
@@ -53,7 +54,7 @@ def assert_same_curves(traces, lines):
 def test_groups_must_be_group_object(eis_dataset, backend):
     """传字典 → TypeError，提示先用 Group 包装（类型标注只在编辑器里提醒，运行时要自己检查）。"""
     with pytest.raises(TypeError, match="Group"):
-        DataPlotter(eis_dataset, groups={'A': {'num': [0, 1]}}, backend=backend)  # pyright: ignore[reportArgumentType]
+        DataPlotter(eis_dataset, groups={'A': {'num': [0, 1]}}, backend=backend)  # pyright: ignore[reportArgumentType, reportCallIssue]
 
 
 @BACKENDS
@@ -84,17 +85,17 @@ def test_default_groups_is_empty_group(eis_dataset, backend):
 ], ids=['multiline', 'groups', 'xy', 'dual_y'])
 def test_result_shape_is_uniform(eis_dataset, backend, draw, keys, axes):
     """
-    两个后端、四种方法的结果同一形状：figures 的键是计划的 key；每张图（Plotly 是每页）是 DrawnFigure，
+    两个后端、四种方法的结果同一形状：结果容器的键是计划的 key；每张图是画它的后端画的 DrawnFigure，
     线与 spec.curves 一一对应；axes 单轴图为 {'left'}，双 Y 轴图为 {'left', 'right'}。
-    Plotly 各页对同一 Figure 的复用由 ``test_pages_share_one_figure`` 检查。
+    Plotly 也是每个键一张独立的图，由 ``test_one_figure_per_key`` 检查。
     """
     from plotlib.plot_spec import DrawnFigure
 
-    plotter = draw(DataPlotter(eis_dataset, groups=Group(eis_dataset, overlap_config()), backend=backend))
-    assert plotter.backend.name == backend
-    assert list(plotter.figures) == keys
-    for key, drawn in plotter.figures.items():
-        assert isinstance(drawn, DrawnFigure) and drawn.spec.key == key
+    figures = draw(DataPlotter(eis_dataset, groups=Group(eis_dataset, overlap_config()), backend=backend))
+    assert figures.backend_name == backend
+    assert list(figures) == keys
+    for key, drawn in figures.items():
+        assert isinstance(drawn, DrawnFigure) and drawn.spec.key == key and drawn.renderer.name == backend
         assert len(drawn.artists) == len(drawn.spec.curves)
         assert set(drawn.axes) == axes
 
@@ -108,17 +109,17 @@ def test_result_shape_is_uniform(eis_dataset, backend, draw, keys, axes):
 ], ids=['objects', 'merge', 'separate', 'xy', 'dual_y'])
 def test_same_figures_and_curves(eis_dataset, draw):
     """
-    图的 key 相同，每张图（Plotly 是每页）的曲线条数、顺序、标签、数据相同（去重、先到先得等规则本身在 test_plot_plan.py）。
-    按页比较，不比原生 Figure 的个数：多张计划时 matplotlib 是多张图，Plotly 是一个 Figure 多页（6.8）。
+    图的 key 相同，每张图的曲线条数、顺序、标签、数据相同（去重、先到先得等规则本身在 test_plot_plan.py）。
+    两个后端都是每张计划一张图。
     """
     groups = Group(eis_dataset, overlap_config())
     mpl = draw(DataPlotter(eis_dataset, groups=groups, channel_x=FREQ, channel_y=ZS_RE))
     ply = draw(DataPlotter(eis_dataset, groups=groups, channel_x=FREQ, channel_y=ZS_RE,
                            backend='plotly'))
 
-    assert list(ply.figures) == list(mpl.figures)
-    for key, drawn in mpl.figures.items():
-        assert_same_curves(ply.figures[key].artists, drawn.artists)
+    assert list(ply) == list(mpl)
+    for key, drawn in mpl.items():
+        assert_same_curves(ply[key].artists, drawn.artists)
 
 
 # ══════════════════════════════════════════════
@@ -138,7 +139,7 @@ def test_right_formatters_only_touch_right_axis(eis_dataset, backend):
             'right': AxesFormatter(axes=make_axes_formatter(y=AxisStyle(limits=(-5, 0)), backend=backend),
                                    lines=make_lines_formatter(LineStyle(color='green'), backend=backend)),
         },
-    ).figures[0]
+    )[0]
     left, right = drawn.artist(0), drawn.artist(0, 'right')
 
     if backend == 'matplotlib':
@@ -210,7 +211,7 @@ def test_axes_formatter_keeps_tick_width(eis_dataset, backend):
 
     log_x = make_axes_formatter(x=AxisStyle(scale='log'), backend=backend)
     drawn = DataPlotter(eis_dataset, ticks=TickStyle(width=5), backend=backend).plot(
-        formatters=AxesFormatter(axes=log_x)).figures['main']
+        formatters=AxesFormatter(axes=log_x))['main']
 
     if backend == 'matplotlib':
         drawn.fig.canvas.draw()
@@ -236,7 +237,7 @@ def test_axes_formatter_ticks_only_touch_its_axis(eis_dataset, backend):
         [Layer(0, 1), Layer(FREQ, ZS_IM, side='right')],
         by='sample',
         formatters={'right': AxesFormatter(axes=right_ticks)},
-    ).figures[0]
+    )[0]
 
     if backend == 'matplotlib':
         drawn.fig.canvas.draw()
@@ -258,7 +259,7 @@ def test_combine_formatters_same_kind(eis_dataset, backend):
     counts = []
     fmt = combine_formatters(make_lines_formatter(LineStyle(width=5), backend=backend), None,
                              lambda lines: counts.append(len(lines)))
-    drawn = DataPlotter(eis_dataset, backend=backend).plot(formatters=AxesFormatter(lines=fmt)).figures['main']
+    drawn = DataPlotter(eis_dataset, backend=backend).plot(formatters=AxesFormatter(lines=fmt))['main']
 
     # 线宽 5 磅：matplotlib 就是 5，Plotly 按 dpi 100 换成像素（样式对象化起两个后端都用磅）
     widths = [a.get_linewidth() if backend == 'matplotlib' else a.line.width for a in drawn.artists]
@@ -273,7 +274,7 @@ def test_group_marker_applies_to_scatter(eis_dataset, backend):
     artist = DataPlotter(eis_dataset, groups=groups, backend=backend).plot(
         Layer(kind='scatter'),
         by='group',
-    ).figures['A'].artist(0)
+    )['A'].artist(0)
 
     if backend == 'matplotlib':
         from matplotlib.markers import MarkerStyle
@@ -301,12 +302,12 @@ def test_scatter_follows_group_rules(eis_dataset, backend):
         return list(artist.x), list(artist.y), artist.name
 
     plotter = DataPlotter(eis_dataset, channel_x=FREQ, channel_y=ZS_RE, backend=backend)
-    assert [points(a) for a in plotter.plot(Layer(kind='scatter')).figures['main'].artists] == \
+    assert [points(a) for a in plotter.plot(Layer(kind='scatter'))['main'].artists] == \
         [([1, 10, 100], [10 * k, 20 * k, 30 * k], f'S{k - 1}') for k in (1, 2, 3)]
 
     grouped = DataPlotter(eis_dataset, groups=Group(eis_dataset, overlap_config()), backend=backend)
-    assert list(grouped.plot(Layer(kind='scatter'), by='group').figures) == ['A', 'B']
-    merged = grouped.plot(Layer(kind='scatter'), by='group', merge_groups=True).figures['main']
+    assert list(grouped.plot(Layer(kind='scatter'), by='group')) == ['A', 'B']
+    merged = grouped.plot(Layer(kind='scatter'), by='group', merge_groups=True)['main']
     assert [points(a)[2] for a in merged.artists] == ['S0', 'S1', 'S2']
 
 
@@ -327,12 +328,12 @@ def test_line_and_scatter_formatters_are_separate(eis_dataset, backend):
             'left': AxesFormatter(lines=make_lines_formatter(LineStyle(width=4), backend=backend)),
             'right': AxesFormatter(lines=make_lines_formatter(LineStyle(color='green'), backend=backend)),
         },
-    ).figures[0]
+    )[0]
     line, dots = drawn.artist(0), drawn.artist(0, 'right')
     scatter = DataPlotter(eis_dataset, backend=backend).plot(
         Layer(kind='scatter'),
         formatters=AxesFormatter(scatter=make_scatter_formatter(ScatterStyle(color='black', size=9), backend=backend)),
-    ).figures['main'].artist(0)
+    )['main'].artist(0)
 
     if backend == 'matplotlib':
         from matplotlib.colors import to_rgba
@@ -362,7 +363,7 @@ def test_layers_and_formatter_scope(eis_dataset, backend):
     formatters = {'left': AxesFormatter(lines=record('left lines'), scatter=record('left scatter')),
                   'right': AxesFormatter(axes=make_axes_formatter(x=AxisStyle(limits=(2, 50)), backend=backend),
                                          lines=record('right lines'), scatter=record('right scatter'))}
-    pages = DataPlotter(eis_dataset, backend=backend).plot(layers, by='sample', formatters=formatters).figures
+    pages = DataPlotter(eis_dataset, backend=backend).plot(layers, by='sample', formatters=formatters)
 
     assert list(pages) == [0, 1, 2]
     for k, page in pages.items():
@@ -396,11 +397,11 @@ def test_scatter_defaults_and_hollow(eis_dataset, backend):
     from plotlib.plot_spec import ScatterStyle
 
     plotter = DataPlotter(eis_dataset, backend=backend, lines=LineStyle(width=5, marker_size=24))
-    plain = plotter.plot(Layer(kind='scatter')).figures['main'].artist(0)
+    plain = plotter.plot(Layer(kind='scatter'))['main'].artist(0)
     hollow = plotter.plot(
         Layer(kind='scatter'),
         formatters=AxesFormatter(scatter=make_scatter_formatter(ScatterStyle(filled=False), backend=backend)),
-    ).figures['main'].artist(0)
+    )['main'].artist(0)
 
     if backend == 'matplotlib':
         assert (plain.get_sizes().tolist(), plain.get_linewidths().tolist()) == ([36], [1])
@@ -428,10 +429,10 @@ def test_scatter_refill_and_line_markers(eis_dataset, backend):
     from plotlib.plot_spec import ScatterStyle
 
     plotter = DataPlotter(eis_dataset, backend=backend)
-    plain = plotter.plot(Layer(kind='scatter')).figures['main'].artist(0)
+    plain = plotter.plot(Layer(kind='scatter'))['main'].artist(0)
     fmt = lambda style: make_scatter_formatter(style, backend=backend)      # noqa: E731
     refill = combine_formatters(fmt(ScatterStyle(filled=False, edge_color='black')), fmt(ScatterStyle(filled=True)))
-    points = plotter.plot(Layer(kind='scatter'), formatters=AxesFormatter(scatter=refill)).figures['main'].artist(0)
+    points = plotter.plot(Layer(kind='scatter'), formatters=AxesFormatter(scatter=refill))['main'].artist(0)
     if backend == 'matplotlib':
         np.testing.assert_allclose(points.get_facecolor()[0], plain.get_facecolor()[0])
         np.testing.assert_allclose(points.get_edgecolor()[0], (0, 0, 0, 1))
@@ -447,7 +448,7 @@ def test_scatter_refill_and_line_markers(eis_dataset, backend):
         points = plotter.plot(
             Layer(kind='scatter'),
             formatters=AxesFormatter(scatter=combine_formatters(*chain)),
-        ).figures['main'].artist(0)
+        )['main'].artist(0)
         if backend == 'matplotlib':
             np.testing.assert_allclose(points.get_facecolor()[0], (1, 0, 0, 1))
         else:
@@ -462,7 +463,7 @@ def test_scatter_refill_and_line_markers(eis_dataset, backend):
     points = plotter.plot(
         Layer(kind='scatter'),
         formatters=AxesFormatter(scatter=combine_formatters(*chain)),
-    ).figures['main'].artist(0)
+    )['main'].artist(0)
     if backend == 'matplotlib':
         np.testing.assert_allclose(points.get_facecolor()[:, :3], [to_rgba(c)[:3] for c in colors])
     else:
@@ -478,7 +479,7 @@ def test_scatter_refill_and_line_markers(eis_dataset, backend):
                     Layer(kind='scatter'),
                     by='group',
                     formatters=AxesFormatter(scatter=fmt(ScatterStyle(filled=filled))),
-                ).figures['A'].artist(0)
+                )['A'].artist(0)
             if backend == 'matplotlib':                                     # 线形标记靠描边显示
                 assert np.asarray(points.get_edgecolor()).shape == (1, 4) and points.get_edgecolor()[0][3] == 1
 
@@ -501,22 +502,17 @@ def test_scatter_refill_and_line_markers(eis_dataset, backend):
 ], ids=['multiline_default', 'multiline_text', 'groups_name', 'xy_name', 'dual_y_default', 'dual_y_none'])
 def test_legend_title_drawn(eis_dataset, backend, draw, expected):
     """
-    每张图（Plotly 是每页）的图例标题就是计划写的；没有就不画。
-    Plotly 多页共用一个图例：第一页的标题画完就在，其余页的在翻到那一页时换上（读翻页滑块每一档改的图例标题）。
+    每张图的图例标题就是计划写的；没有就不画。Plotly 每页是一张独立的图，各自带着自己的图例标题
+    （累积翻页的合成图翻页时换图例标题，由 ``test_page_slider`` 检查）。
     """
-    plotter = draw(DataPlotter(eis_dataset, groups=Group(eis_dataset, overlap_config()), backend=backend))
+    figures = draw(DataPlotter(eis_dataset, groups=Group(eis_dataset, overlap_config()), backend=backend))
 
     if backend == 'matplotlib':
-        titles = [drawn.axes['left'].get_legend().get_title().get_text() or None
-                  for drawn in plotter.figures.values()]
-    elif len(plotter.figures) == 1:
-        [drawn] = plotter.figures.values()
-        titles = [drawn.fig.layout.legend.title.text]
+        titles = [drawn.axes['left'].get_legend().get_title().get_text() or None for drawn in figures.values()]
     else:
-        steps = plotter.add_page_slider().layout.sliders[0].steps
-        titles = [step.args[1]['legend.title.text'] or None for step in steps]
+        titles = [drawn.fig.layout.legend.title.text or None for drawn in figures.values()]
 
-    assert dict(zip(plotter.figures, titles)) == expected
+    assert dict(zip(figures, titles)) == expected
 
 
 @BACKENDS
@@ -537,7 +533,7 @@ def test_legend_lists_every_curve(eis_dataset, backend):
              (lambda: plotter.plot(by='sample', legend_title='T'), (['_S0'],) * 2),
              (lambda: plotter.plot(dual, by='sample'), ([left, right], [right, left]))]
     for draw, (in_matplotlib, in_plotly) in cases:
-        drawn = next(iter(draw().figures.values()))
+        drawn = next(iter(draw().values()))
         if backend == 'matplotlib':
             assert [text.get_text() for text in drawn.axes['left'].get_legend().get_texts()] == in_matplotlib
         else:
@@ -554,13 +550,13 @@ def test_legend_lists_every_curve(eis_dataset, backend):
         for hidden in ('_nolegend_', None):
             hide_first = make_lines_formatter(
                 custom=[lambda line, hidden=hidden: line.get_label() == '_S0' and line.set_label(hidden)])
-            drawn = plotter.plot(formatters=AxesFormatter(axes=add_reference, lines=hide_first)).figures['main']
+            drawn = plotter.plot(formatters=AxesFormatter(axes=add_reference, lines=hide_first))['main']
             assert [text.get_text() for text in drawn.axes['left'].get_legend().get_texts()] == ['', 'S2', 'ref']
 
     # 线条回调改了曲线名，图例跟着改（matplotlib 重建图例时读对象当前的标签）
     rename = make_lines_formatter(custom=[(lambda line: line.set_label('X')) if backend == 'matplotlib'
                                           else (lambda trace: trace.update(name='X'))], backend=backend)
-    drawn = plotter.plot(formatters=AxesFormatter(lines=rename)).figures['main']
+    drawn = plotter.plot(formatters=AxesFormatter(lines=rename))['main']
     if backend == 'matplotlib':
         assert [text.get_text() for text in drawn.axes['left'].get_legend().get_texts()] == ['X'] * 3
     else:
@@ -578,16 +574,16 @@ def test_numeric_sample_names(make_dataset, backend):
     """
     rows = [[1, 10, -1], [10, 20, -2]]
     ds = make_dataset(EIS_UNITS, {'101': rows, '102': rows})
-    plotter = DataPlotter(ds, backend=backend).plot([Layer(0, 1), Layer(FREQ, ZS_IM, side='right')], by='sample')
+    figures = DataPlotter(ds, backend=backend).plot([Layer(0, 1), Layer(FREQ, ZS_IM, side='right')], by='sample')
 
     if backend == 'matplotlib':
-        titles = [drawn.axes['left'].get_legend().get_title().get_text() for drawn in plotter.figures.values()]
+        titles = [drawn.axes['left'].get_legend().get_title().get_text() for drawn in figures.values()]
     else:
-        steps = plotter.add_page_slider().layout.sliders[0].steps
-        titles = [step.args[1]['legend.title.text'] for step in steps]
-        assert [step.label for step in steps] == ['101', '102']
-        curve_steps = DataPlotter(ds, backend=backend).plot().add_slider().layout.sliders[0].steps
-        assert [step.label for step in curve_steps] == ['101', '102']
+        assert isinstance(figures, PlotlyFigures)
+        titles = [drawn.fig.layout.legend.title.text for drawn in figures.values()]
+        assert figures.add_page_slider().labels == ('101', '102')
+        curve_fig = DataPlotter(ds, backend='plotly').plot().add_slider()
+        assert [step['label'] for step in curve_fig.to_dict()['layout']['sliders'][0]['steps']] == ['101', '102']
     assert titles == ['101', '102']
 
 
@@ -601,11 +597,11 @@ def test_global_marker(eis_dataset, backend):
     groups = Group(eis_dataset, {'A': {'num': [0], 'marker': 'square'}, 'B': {'num': [1, 2]}})
     plotter = DataPlotter(eis_dataset, groups=groups, backend=backend, lines=LineStyle(marker='diamond'))
 
-    lines = plotter.plot().figures['main'].artists
-    grouped = plotter.plot(by='group', merge_groups=True).figures['main']
+    lines = plotter.plot()['main'].artists
+    grouped = plotter.plot(by='group', merge_groups=True)['main']
     scatter = DataPlotter(eis_dataset, backend=backend, lines=LineStyle(marker='diamond')).plot(
         Layer(kind='scatter'),
-    ).figures['main'].artist(0)
+    )['main'].artist(0)
     if backend == 'matplotlib':
         from matplotlib.markers import MarkerStyle
         assert [line.get_marker() for line in lines] == ['D'] * 3

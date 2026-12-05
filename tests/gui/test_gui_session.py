@@ -2,7 +2,7 @@
 
 以会话操作作为入口检查提交与回滚。需要核对导入边界时用独立解释器检查 Qt 模块。
 
-build_plotter 是「设置 → 库调用」的翻译；检验方法是拿同样的意思手写一遍脚本，直接调用库，两边画出的结果应当一致。
+draw_request 是「设置 → 库调用」的翻译；检验方法是拿同样的意思手写一遍脚本，直接调用库，两边画出的结果应当一致。
 """
 
 import subprocess
@@ -20,7 +20,7 @@ from plotlib.plot_spec import ScatterMap
 from plotlib_gui.records import DerivedSource
 from plotlib_gui.requests import BarRequest, CurveRequest, PlotAppearanceSettings
 from plotlib_gui.session import Session
-from plotlib_gui.translate import build_plotter
+from plotlib_gui.translate import draw_request
 
 UNITS = ["t(s)", "V(V)", "I(A)"]       # 通道 0、1、2
 
@@ -37,10 +37,10 @@ def make_groups(dataset):
     return Group(dataset, {'A': {'num': [0, 1], 'linestyle': 'dash'}, 'B': {'num': [2, 3]}})
 
 
-def summary(plotter):
+def summary(figures):
     """把画出的结果整理成可比较的形式：图的键、版式、尺寸，每条曲线的类型、标签、轴、数据、线宽，各轴的范围，颜色条。"""
     out = []
-    for key, drawn in plotter.figures.items():
+    for key, drawn in figures.items():
         drawn.fig.canvas.draw()
         curves = []
         for curve, artist in zip(drawn.spec.curves, drawn.artists):
@@ -58,8 +58,8 @@ def axes(x=None, y=None):
     return AxesFormatter(axes=make_axes_formatter(x=x, y=y))
 
 
-def test_build_plotter_matches_direct_calls(dataset):
-    """同一个意思：走 build_plotter 和手写库调用，画出的结果一致。场景覆盖外观、坐标轴、右轴、颜色条的取舍和柱状图。"""
+def test_draw_request_matches_direct_calls(dataset):
+    """同一个意思：走 draw_request 和手写库调用，画出的结果一致。场景覆盖外观、坐标轴、右轴、颜色条的取舍和柱状图。"""
     groups = make_groups(dataset)
     xlim, y2lim = AxisStyle(limits=(0, 3)), AxisStyle(limits=(-2, 2))
     size_only = Layer(0, 1, kind='scatter', mapping=ScatterMap(size=2))
@@ -96,7 +96,8 @@ def test_build_plotter_matches_direct_calls(dataset):
                                                         formatters={'left': axes(y=y2lim)})),
     ]
     for request, direct in scenarios:
-        assert summary(build_plotter(dataset, groups, request)) == summary(direct()), request
+        figures, pages = draw_request(dataset, groups, request)
+        assert pages is None and summary(figures) == summary(direct()), request
         plt.close('all')
 
 
@@ -105,40 +106,50 @@ def sliders(fig):
     return [[(step.label, step.args) for step in slider.steps] for slider in fig.layout.sliders]
 
 
-def test_build_plotter_adds_plotly_sliders(dataset, make_dataset):
+def test_draw_request_adds_plotly_sliders(dataset, make_dataset):
     """
-    Plotly 的滑块和手写库调用一致。多页（GUI 用一个窗口显示整批）总带翻页滑块，累积开关决定逐页还是累积；
-    单页只在开启累积、曲线多于一条时加累积的曲线滑块。Matplotlib 忽略这个开关。
+    Plotly 的翻页和滑块与手写库调用一致。多张图（GUI 用一个「全部页」窗口显示整批）总要翻页：累积开关关时单页翻页
+    （各页就是结果里的独立图，不加滑块），开时累积翻页（合成图带翻页滑块）；只有一张图时，只在开启累积、
+    曲线多于一条时给它加累积的曲线滑块。Matplotlib 忽略这个开关。
     """
     groups = make_groups(dataset)
     one_sample = make_dataset(UNITS, {"S0": np.column_stack([np.arange(5.0)] * 3).tolist()}, fmt='txt')
     plotly = lambda: DataPlotter(dataset, groups, backend='plotly')
-    scenarios = [   # 数据集、按什么分图、累积开关、档数（0 表示没有滑块）、手写的库调用
-        (dataset, 'sample', False, 4, lambda: plotly().plot(by='sample').add_page_slider(mode='single')),
-        (dataset, 'sample', True, 4, lambda: plotly().plot(by='sample').add_page_slider(mode='cumulative')),
-        (dataset, 'all', False, 0, None),
-        (dataset, 'all', True, 4, lambda: plotly().plot(by='all').add_slider(mode='cumulative')),
-        (one_sample, 'all', True, 0, None),       # 只有一条曲线
-    ]
-    for data, by, accumulate, steps, direct in scenarios:
+
+    def draw(data, by, accumulate):
         request = CurveRequest(dataset_id=1, backend='plotly', by=by, accumulate=accumulate)
-        plotter = build_plotter(data, Group(data, {}), request) if data is one_sample else \
-            build_plotter(data, groups, request)
-        [fig] = {id(drawn.fig): drawn.fig for drawn in plotter.figures.values()}.values()    # 各页共用一个 Figure
-        built = sliders(fig)
-        assert [len(slider) for slider in built] == ([steps] if steps else []), request
+        return draw_request(data, Group(data, {}) if data is one_sample else groups, request)
+
+    figures, pages = draw(dataset, 'sample', False)
+    assert pages is not None and (pages.mode, pages.fig) == ('single', None)
+    assert all(page is drawn.fig for page, drawn in zip(pages.figures, figures.values()))
+    assert len(pages.figures) == 4 and all(sliders(page) == [] for page in pages.figures)
+    _, pages = draw(dataset, 'sample', True)
+    assert pages is not None and pages.mode == 'cumulative'
+    built = sliders(pages.fig)
+    assert [len(slider) for slider in built] == [4]
+    assert built == sliders(plotly().plot(by='sample').add_page_slider(mode='cumulative').fig)
+
+    scenarios = [   # 数据集、累积开关、档数（0 表示没有滑块）、手写的库调用；都按 by='all' 画成一张图
+        (dataset, False, 0, None),
+        (dataset, True, 4, lambda: plotly().plot(by='all').add_slider(mode='cumulative')),
+        (one_sample, True, 0, None),       # 只有一条曲线
+    ]
+    for data, accumulate, steps, direct in scenarios:
+        figures, pages = draw(data, 'all', accumulate)
+        [drawn] = figures.values()
+        built = sliders(drawn.fig)
+        assert pages is None and [len(slider) for slider in built] == ([steps] if steps else []), accumulate
         if direct is not None:
-            assert built == sliders(direct()), request
-    # 逐页和累积的档位确实不同，上面的对照能分辨模式传没传对
-    assert sliders(plotly().plot(by='sample').add_page_slider(mode='single')) != \
-        sliders(plotly().plot(by='sample').add_page_slider(mode='cumulative'))
+            assert built == sliders(direct()), accumulate
     # Matplotlib：开关打开也照常画（给它加滑块库会报错）
     for by in ('sample', 'all'):
-        build_plotter(dataset, groups, CurveRequest(dataset_id=1, by=by, accumulate=True))
+        figures, pages = draw_request(dataset, groups, CurveRequest(dataset_id=1, by=by, accumulate=True))
+        assert pages is None and figures.backend_name == 'matplotlib'
     plt.close('all')
 
 
-def test_build_plotter_passes_library_errors_through(dataset):
+def test_draw_request_passes_library_errors_through(dataset):
     """不合法的设置由库报错，原样传上来；失败不留图。"""
     empty = Group(dataset, {})
     cases = [
@@ -149,7 +160,7 @@ def test_build_plotter_passes_library_errors_through(dataset):
     for groups, request in cases:
         before = plt.get_fignums()
         with pytest.raises(ValueError):
-            build_plotter(dataset, groups, request)
+            draw_request(dataset, groups, request)
         assert plt.get_fignums() == before, request
 
 
@@ -295,7 +306,7 @@ def test_batch_redraws_with_groups_at_plot_time(tmp_path):
     a = session.load(write_file(tmp_path, 'a.csv', 4), columns_per_sample=4)
     session.entry(a).groups.add({'A': {'num': [0, 1], 'linestyle': 'dash'}})
     batch_id = session.plot(CurveRequest(dataset_id=a, by='group'))
-    drawn_then = summary(DataPlotterLike(session.batches[batch_id].figures))
+    drawn_then = summary(session.batches[batch_id].figures)
 
     # 画完以后改分组（原地修改）、再导入一个不同的数据集
     session.entry(a).groups.set({'A': {'num': [2, 3], 'linestyle': 'dot'}})
@@ -305,15 +316,8 @@ def test_batch_redraws_with_groups_at_plot_time(tmp_path):
     recipe = session.batches[batch_id].recipe
     assert recipe.groups_config == {'A': {'num': [0, 1], 'linestyle': 'dash'}}     # 快照没有跟着变
     entry = session.entry(recipe.dataset_id)
-    redrawn = build_plotter(entry.dataset, Group(entry.dataset, recipe.groups_config), recipe.request)
+    redrawn, _ = draw_request(entry.dataset, Group(entry.dataset, recipe.groups_config), recipe.request)
     assert summary(redrawn) == drawn_then
-
-
-class DataPlotterLike:
-    """summary 只读 figures；批次里存的是 figures，不是 DataPlotter。"""
-
-    def __init__(self, figures):
-        self.figures = figures
 
 
 def test_session_dataset_group_batch_actions(tmp_path):

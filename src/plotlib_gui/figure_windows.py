@@ -21,6 +21,7 @@ from PySide6.QtGui import QResizeEvent, QWindow  # noqa: E402
 from PySide6.QtWebEngineWidgets import QWebEngineView  # noqa: E402
 from PySide6.QtWidgets import QMdiArea, QMdiSubWindow, QWidget  # noqa: E402
 
+from plotlib.backends.plotly_backend import PlotlyPages  # noqa: E402
 from plotlib.html_export import build_fit_html, figure_size  # noqa: E402
 
 from .panels.figure_window import FigureWindow  # noqa: E402
@@ -33,8 +34,16 @@ WINDOW_LIMIT = 20   # 同时可见的窗口上限，隐藏窗口不计入。
 # 以下延时的单位为毫秒。
 REFRESH_DELAYS = (0, 100, 200, 300, 400, 500, 700)
 
-type PlotFigure = Figure | go.Figure    # 库画好的图对象（``DrawnFigure.fig``）
+# 库画好的图对象（``DrawnFigure.fig``），或 Plotly 多张图的翻页结果（「全部页」窗口显示它）
+type PlotFigure = Figure | go.Figure | PlotlyPages
 
+
+
+def _first_figure(figure: go.Figure | PlotlyPages) -> go.Figure:
+    """网页里打开时显示的那张图：翻页结果的合成图（累积翻页）或第一页（单页翻页）。"""
+    if isinstance(figure, PlotlyPages):
+        return figure.fig if figure.fig is not None else figure.figures[0]
+    return figure
 
 class ScaledCanvas(FigureCanvasQTAgg):
     """随窗口等比缩放的 Matplotlib 画布。
@@ -196,8 +205,8 @@ class FigureWindows(QObject):
         self._keys[window_id] = key
         self._area.addSubWindow(window)
         if not isinstance(figure, Figure):
-            # 网页视图没有合适的默认大小：按图的固定尺寸开窗口，不超出绘图区（页面自己随窗口等比缩放）
-            width, height = figure_size(figure)
+            # 网页视图没有合适的默认大小：按图（翻页结果按初始页）的固定尺寸开窗口，不超出绘图区（页面自己随窗口等比缩放）
+            width, height = figure_size(_first_figure(figure))
             viewport = self._area.viewport().size()
             window.resize(min(width, viewport.width()), min(height, viewport.height()))
         window.show()
@@ -205,8 +214,9 @@ class FigureWindows(QObject):
             self._watch_top_level()
         return window
 
-    def _web_view(self, window_id: int, title: str, figure: go.Figure) -> QWebEngineView:
-        # 'directory'：网页按相对路径引用同目录的 plotly.min.js，不内嵌，由页面服务统一交出同一份
+    def _web_view(self, window_id: int, title: str, figure: go.Figure | PlotlyPages) -> QWebEngineView:
+        # 'directory'：网页按相对路径引用同目录的 plotly.min.js，不内嵌，由页面服务统一交出同一份；
+        # 翻页结果由库生成翻页网页（单页翻页）或合成图网页（累积翻页），这里不区分
         html = build_fit_html(figure, title=title, include_plotlyjs='directory')
         self._pages[window_id] = url = page_server().add(html)
         view = QWebEngineView()

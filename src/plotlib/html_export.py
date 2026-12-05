@@ -1,11 +1,15 @@
 """把 Plotly 图形包装成随宿主窗口等比缩放的 HTML。
 
 页面可包含图形和侧栏。输出基于图形布局或主题里的固定尺寸，适用于独立查看或嵌入展示。
+也可以传入翻页结果 `~plotlib.backends.plotly_backend.PlotlyPages`：单页模式输出翻页网页，
+每页保持自己的尺寸和设置；累积模式输出那张合成图。
 
 Notes
 -----
 页面模板 ``templates/ppt_fit_shell.html`` 将图表和可选侧栏放入固定尺寸的容器，
 再根据窗口大小缩放并居中。导出过程仅读取 Figure 的尺寸和 HTML 表示。
+翻页网页用 ``templates/pages_shell.html``：Plotly.js 只引入一份，打开时只画初始页，
+其余页翻到时再画；翻页条在缩放容器外，固定在网页底部。
 
 Examples
 --------
@@ -20,17 +24,22 @@ True
 from __future__ import annotations
 
 import html
+import json
 from pathlib import Path
 from string import Template
 from typing import TYPE_CHECKING, Any
 
-from .errors import PlotlibValueError
+from . import i18n
+from .errors import PlotlibKeyError, PlotlibValueError
 from .i18n import tr
 
 if TYPE_CHECKING:
     import plotly.graph_objects as go
 
+    from .backends.plotly_backend import PlotlyPages
+
 SHELL_TEMPLATE = Path(__file__).parent / "templates" / "ppt_fit_shell.html"
+PAGES_TEMPLATE = Path(__file__).parent / "templates" / "pages_shell.html"
 
 
 def figure_size(fig: go.Figure) -> tuple[int, int]:
@@ -70,8 +79,9 @@ def figure_size(fig: go.Figure) -> tuple[int, int]:
 
 
 def build_fit_html(
-    fig: go.Figure,
+    fig: go.Figure | PlotlyPages,
     *,
+    initial_page: str | int | None = None,
     side_html: str | None = None,
     side_width: int = 300,
     gap: int = 24,
@@ -86,8 +96,12 @@ def build_fit_html(
 
     Parameters
     ----------
-    fig : `plotly.graph_objects.Figure`
-        在布局或模板中指定固定像素宽高的图形。
+    fig : `plotly.graph_objects.Figure` or PlotlyPages
+        在布局或模板中指定固定像素宽高的图形；或 `~plotlib.backends.plotly_backend.PlotlyFigures.add_page_slider`
+        的翻页结果。单页模式输出翻页网页，每页按自己的尺寸缩放，底部翻页条显示页名和页码；
+        累积模式输出那张合成图。
+    initial_page : str or int, optional
+        打开时显示的页，按原图键指定。只用于翻页结果，省略时从第一页开始。
     side_html : str or None, default: None
         右侧面板的 HTML 片段。省略时只显示图表。
     side_width : int, default: 300
@@ -98,7 +112,8 @@ def build_fit_html(
         网页标题。省略或传入 None 时，按照 `~plotlib.set_language` 设定的语言
         使用「Plotly figure」或「Plotly 图表」。显式传入的标题按文本写入。
     include_plotlyjs : bool or str, default: True
-        ``True`` 将 Plotly.js 内嵌到页面，``'cdn'`` 从 CDN 加载。
+        ``True`` 将 Plotly.js 内嵌到页面，``'cdn'`` 从 CDN 加载，``'directory'`` 引用同目录的
+        ``plotly.min.js``，以 ``.js`` 结尾的字符串作为脚本地址。翻页网页也只引入一份。
     config : dict or None, default: None
         传给 Plotly 的配置，可覆盖默认的 ``responsive=False``。
 
@@ -110,7 +125,9 @@ def build_fit_html(
     Raises
     ------
     ValueError
-        图形缺少固定的像素宽度或高度。
+        图形缺少固定的像素宽度或高度；*fig* 是单张图却给了 *initial_page*。
+    KeyError
+        *initial_page* 不是翻页结果里的图键。
 
     Examples
     --------
@@ -120,7 +137,23 @@ def build_fit_html(
     >>> page = build_fit_html(fig, title="样品曲线")
     >>> "<title>样品曲线</title>" in page
     True
+
+    翻页结果打开时停在样品 2：
+
+    >>> pages = DataPlotter(data, backend='plotly').plot(Layer(1, 2), by='sample').add_page_slider()
+    >>> page = build_fit_html(pages, initial_page=2)
     """
+    from .backends.plotly_backend import PlotlyPages
+
+    if isinstance(fig, PlotlyPages):
+        index = _page_index(fig, initial_page)
+        if fig.fig is None:
+            return _pages_html(fig, index, side_html=side_html, side_width=side_width, gap=gap, title=title,
+                               include_plotlyjs=include_plotlyjs, config=config)
+        fig = _turned_to(fig.fig, index)
+    elif initial_page is not None:
+        raise PlotlibValueError('html_export.initial_page_figure')
+
     plot_width, plot_height = figure_size(fig)
 
     plot_config = {"responsive": False, **(config or {})}
@@ -137,6 +170,7 @@ def build_fit_html(
 
     shell = Template(SHELL_TEMPLATE.read_text(encoding="utf-8"))
     return shell.substitute(
+        lang=i18n._language,     # 网页的语言和导出时的库语言一致
         title=html.escape(tr('html_export.default_title') if title is None else title),
         canvas_width=canvas_width,
         canvas_height=plot_height,
@@ -149,10 +183,88 @@ def build_fit_html(
     )
 
 
+def _page_index(pages: PlotlyPages, initial_page: str | int | None) -> int:
+    """初始页在翻页结果里的序号；没给时是第一页。"""
+    if initial_page is None:
+        return 0
+    if isinstance(initial_page, bool) or initial_page not in pages.keys:     # True == 1，但布尔值不是图键
+        raise PlotlibKeyError('figures.unknown_key', figure=initial_page, keys=list(pages.keys))
+    return pages.keys.index(initial_page)
+
+
+def _turned_to(fig: go.Figure, index: int) -> go.Figure:
+    """累积翻页的合成图停在第 *index* 档的副本：按这一档设好曲线显隐、标题和图例标题，原图不变。"""
+    if index == 0:
+        return fig     # 合成图画完就停在第 0 档
+    import plotly.graph_objects as go
+
+    turned = go.Figure(fig)
+    slider: Any = turned.layout['sliders'][0]      # Plotly 的 layout 类型标注过宽
+    step = slider.steps[index]
+    for trace, visible in zip(turned.data, step.args[0]['visible']):
+        trace.visible = visible
+    turned.plotly_relayout(dict(step.args[1]))
+    slider.active = index
+    return turned
+
+
+def _script_json(value: str) -> str:
+    """放进 ``<script>`` 的 JSON 文本：``</`` 写成 ``<\\/``（JSON 里等价），避免提前结束脚本块。"""
+    return value.replace('</', '<\\/')
+
+
+def _plotlyjs_tag(include_plotlyjs: bool | str) -> str:
+    """引入 Plotly.js 的脚本标签，取值含义和 ``Figure.to_html`` 的 *include_plotlyjs* 相同。"""
+    from plotly.offline import get_plotlyjs, get_plotlyjs_version
+
+    config = "<script>window.PlotlyConfig = {MathJaxConfig: 'local'};</script>\n"
+    if isinstance(include_plotlyjs, str):
+        option = include_plotlyjs.lower()
+        source = {'cdn': f'https://cdn.plot.ly/plotly-{get_plotlyjs_version()}.min.js',
+                  'directory': 'plotly.min.js'}.get(option)
+        if source is None and option.endswith('.js'):
+            source = include_plotlyjs
+        if source is not None:
+            return config + f'<script charset="utf-8" src="{html.escape(source)}"></script>'
+    if include_plotlyjs:
+        return config + f'<script>{get_plotlyjs()}</script>'
+    return ''
+
+
+def _pages_html(pages: PlotlyPages, index: int, *, side_html: str | None, side_width: int, gap: int,
+                title: str | None, include_plotlyjs: bool | str, config: dict | None) -> str:
+    """单页翻页的网页：各页的图数据写进页面，打开时只画初始页，其余页翻到时再画。"""
+    from plotly.utils import PlotlyJSONEncoder
+
+    items = []
+    for label, figure in zip(pages.labels, pages.figures):
+        width, height = figure_size(figure)
+        items.append(f'{{"label": {json.dumps(label)}, "width": {width}, "height": {height}, '
+                     f'"figure": {figure.to_json()}}}')
+    texts = {'counter': tr('html_export.page_counter', current='{current}', total='{total}')}
+    side_block = f'    <div id="fit-side">\n{side_html}\n    </div>' if side_html else ''
+
+    shell = Template(PAGES_TEMPLATE.read_text(encoding="utf-8"))
+    return shell.substitute(
+        lang=i18n._language,
+        title=html.escape(tr('html_export.default_title') if title is None else title),
+        pager_name=html.escape(tr('html_export.pager_name')),
+        plotlyjs=_plotlyjs_tag(include_plotlyjs),
+        pages_json=_script_json('[' + ', '.join(items) + ']'),
+        config_json=_script_json(json.dumps({"responsive": False, **(config or {})}, cls=PlotlyJSONEncoder)),
+        text_json=_script_json(json.dumps(texts, ensure_ascii=False)),
+        initial=index,
+        side_width=side_width if side_html else 0,
+        gap=gap if side_html else 0,
+        side_block=side_block,
+    )
+
+
 def write_fit_html(
-    fig: go.Figure,
+    fig: go.Figure | PlotlyPages,
     path: str | Path,
     *,
+    initial_page: str | int | None = None,
     side_html: str | None = None,
     side_width: int = 300,
     gap: int = 24,
@@ -165,10 +277,13 @@ def write_fit_html(
 
     Parameters
     ----------
-    fig : `plotly.graph_objects.Figure`
-        具有固定像素宽度和高度的图形。尺寸可以在布局或 Plotly 模板中设置。
+    fig : `plotly.graph_objects.Figure` or PlotlyPages
+        具有固定像素宽度和高度的图形，尺寸可以在布局或 Plotly 模板中设置；或翻页结果，
+        单页模式写出翻页网页，累积模式写出合成图（见 `build_fit_html`）。
     path : str or Path
         输出文件路径。
+    initial_page : str or int, optional
+        打开时显示的页（图键），只用于翻页结果；省略时显示第一页。
     side_html : str, optional
         右侧面板的 HTML 片段，可包含 ``<style>`` 和 ``<script>``。
         面板脚本可通过 ``.plotly-graph-div`` 选择图形。
@@ -192,7 +307,9 @@ def write_fit_html(
     Raises
     ------
     ValueError
-        图没有固定的 width / height。
+        图没有固定的 width / height；*fig* 是单张图却给了 *initial_page*。
+    KeyError
+        *initial_page* 不是翻页结果里的图键。
 
     Examples
     --------
@@ -210,6 +327,7 @@ def write_fit_html(
     path = Path(path)
     page = build_fit_html(
         fig,
+        initial_page=initial_page,
         side_html=side_html,
         side_width=side_width,
         gap=gap,

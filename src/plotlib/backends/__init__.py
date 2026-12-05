@@ -6,10 +6,35 @@
 `~plotlib.backends.plotly_backend.PlotlyBackend` 渲染交互图并提供分页和滑块。
 两个后端共用绘图计划和版式预设。
 """
-from ..errors import PlotlibImportError, PlotlibValueError
+from ..errors import PlotlibAttributeError, PlotlibImportError, PlotlibValueError
 from ..plot_spec import Appearance
 
 BACKENDS = ('matplotlib', 'plotly')
+
+
+class ReadOnlyAfterInit:
+    """
+    构造完成后不再接受属性赋值和删除的混入类，两个后端共用。
+
+    结果 `~plotlib.plot_spec.DrawnFigure` 引用画它的后端，重画或合成翻页图时沿用它的外观；
+    后端只读，才能保证同一个后端画出的图外观始终相同。子类在 ``__init__`` 末尾调用 ``_seal()``。
+    """
+
+    _sealed = False
+
+    def _seal(self) -> None:
+        """构造结束，此后属性只读。"""
+        object.__setattr__(self, '_sealed', True)
+
+    def __setattr__(self, name: str, value: object) -> None:
+        if self._sealed:
+            raise PlotlibAttributeError('backends.read_only', name=name)
+        object.__setattr__(self, name, value)
+
+    def __delattr__(self, name: str) -> None:
+        if self._sealed:
+            raise PlotlibAttributeError('backends.read_only', name=name)
+        object.__delattr__(self, name)
 
 
 def get_backend(name: str, appearance: Appearance, cmap: str | None):

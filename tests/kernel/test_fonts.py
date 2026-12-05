@@ -43,9 +43,9 @@ def test_default_family_draws_chinese(make_dataset):
     plotter = DataPlotter(data, groups=Group(data, {'对照组': {'num': [0]}, '实验组': {'num': [1]}}))
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter('always')
-        plotter.plot(by='group')
-        for drawn in plotter.figures.values():
+        figures = plotter.plot(by='group')
+        for drawn in figures.values():
             for fmt in ('png', 'pdf', 'svg'):
                 drawn.fig.savefig(io.BytesIO(), format=fmt)
     missing = [str(w.message) for w in caught if 'missing from font' in str(w.message)]
-    assert plotter.figures and missing == [], missing[:3]
+    assert figures and missing == [], missing[:3]

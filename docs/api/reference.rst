@@ -35,7 +35,7 @@ API 参考
 
 需要捕获某一类错误时，现有的 ``except ValueError`` 等写法继续适用。
 ``plotlib.errors`` 中的 ``PlotlibValueError``、``PlotlibTypeError``、``PlotlibRuntimeError``、
-``PlotlibIndexError``、``PlotlibKeyError``、``PlotlibNotImplementedError`` 和 ``PlotlibImportError``
+``PlotlibIndexError``、``PlotlibKeyError``、``PlotlibAttributeError``、``PlotlibNotImplementedError`` 和 ``PlotlibImportError``
 同时继承 :class:`PlotlibError` 和对应的 Python 内置异常。
 :class:`NoFileSelected` 也继承 :class:`PlotlibError`，可单独捕获取消文件选择的情形。
 
@@ -100,7 +100,8 @@ API 参考
 ----
 
 ``DataPlotter.plot`` 绘制折线和散点，``DataPlotter.plot_bars`` 绘制柱状图。
-每个 ``DrawnFigure`` 保存原生图形、按侧别索引的坐标轴和图层对象引用。
+两者返回按图键访问的结果容器。每个 ``DrawnFigure`` 保存原生图形、按侧别索引的坐标轴、
+图层对象引用及渲染参数。结果的使用方式和 1.0 写法的迁移示例见 :doc:`plotting`。
 
 .. autosummary::
    :toctree: generated
@@ -162,7 +163,8 @@ API 参考
 导出 HTML
 ---------
 
-从 ``plotlib.html_export`` 导入下列函数。它们接收带固定像素尺寸的原生 Plotly Figure。
+从 ``plotlib.html_export`` 导入下列函数。``build_fit_html`` 和 ``write_fit_html`` 接收带固定像素尺寸的
+原生 Plotly Figure，也接收 ``add_page_slider()`` 返回的 ``PlotlyPages``。``figure_size`` 读取单张原生图形的尺寸。
 省略 ``title`` 或传入 ``None`` 时，网页标题随 :ref:`库语言 <library-language>` 选择
 「Plotly figure」或「Plotly 图表」。显式传入的标题按原文显示。
 

@@ -541,11 +541,14 @@ class Wiring(QObject):
             self._open_figure(batch_id, key)
 
     def _open_figure(self, batch_id: int, key: FigureKey) -> None:
-        """显示一批里的一个条目（Plotly 的「全部页」键为 None，显示各页共用的那个图）。"""
+        """显示一批里的一个条目（Plotly 的「全部页」键为 None：多张图显示翻页结果，只有一张图时显示它）。"""
         batch = self._session.batches.get(batch_id)
         if batch is None:
             return
         title = ui_text('figure.window_title', id=batch_id, title=figure_titles(batch)[key])
+        if key is None and batch.pages is not None:
+            self._figures.show((batch_id, key), title, batch.pages)
+            return
         drawn = batch.figures[key] if key is not None else next(iter(batch.figures.values()))
         self._figures.show((batch_id, key), title, drawn.fig)
 

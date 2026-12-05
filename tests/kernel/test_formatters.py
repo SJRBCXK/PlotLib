@@ -106,7 +106,7 @@ def test_axes_custom_receives_ax_and_fig(fig_ax):
 def test_axes_formatter_works_with_plotter(eis_dataset):
     """集成：作为 axes_formatter 交给 DataPlotter（eis_bode.py 的用法）。"""
     fmt = make_axes_formatter(x=AxisStyle(scale='log', format='{x:.1e}'))
-    ax = DataPlotter(eis_dataset).plot(formatters=AxesFormatter(axes=fmt)).figures['main'].axes['left']
+    ax = DataPlotter(eis_dataset).plot(formatters=AxesFormatter(axes=fmt))['main'].axes['left']
     assert ax.get_xscale() == 'log'
 
 
@@ -385,7 +385,7 @@ def test_plotly_one_side_limit_after_other_side_render(eis_dataset, render):
                                   make_axes_formatter(x=AxisStyle(limits=(None, 80)), backend="plotly"))
     fig = DataPlotter(eis_dataset, channel_x=0, channel_y=1, backend='plotly').plot(
         formatters=AxesFormatter(axes=axes_fmt),
-    ).figures['main'].fig
+    )['main'].fig
     low, high = render(fig).layout.xaxis.range
     assert low <= 1 and high == pytest.approx(80)       # eis_dataset 的频率是 1 ~ 100
 
@@ -412,7 +412,7 @@ def test_plotly_log_limits_in_steps_after_render(eis_dataset, render):
                                   make_axes_formatter(x=AxisStyle(limits=(0.5, 500)), backend="plotly"))
     fig = DataPlotter(eis_dataset, channel_x=0, channel_y=1, backend='plotly').plot(
         formatters=AxesFormatter(axes=axes_fmt),
-    ).figures['main'].fig
+    )['main'].fig
     full_axis = render(fig).layout.xaxis
     assert [10 ** v for v in full_axis.range] == pytest.approx([0.5, 500])
 
@@ -435,7 +435,7 @@ def test_plotly_axis_bounds_after_render(eis_dataset, render, axis, kwargs, expe
     from plotlib.plotter import DataPlotter
 
     plot = DataPlotter(eis_dataset, channel_x=0, channel_y=1, backend='plotly')
-    fig = plot.plot(formatters=AxesFormatter(axes=make_axes_formatter(backend="plotly", **kwargs))).figures['main'].fig
+    fig = plot.plot(formatters=AxesFormatter(axes=make_axes_formatter(backend="plotly", **kwargs)))['main'].fig
     full_axis = render(fig).layout[axis]
     low, high = (10 ** v if full_axis.type == "log" else v for v in full_axis.range)
 
@@ -464,7 +464,7 @@ def test_legend_formatter_works_with_plotter(eis_dataset):
     """集成：作为 legend_formatter 交给 DataPlotter——修复前这条路径从没跑通过。"""
     ax = DataPlotter(eis_dataset).plot(formatters=AxesFormatter(legend=make_legend_formatter(
             LegendStyle(font_size=7),
-        ))).figures['main'].axes['left']
+        )))['main'].axes['left']
     assert all(t.get_fontsize() == 7 for t in ax.get_legend().get_texts())
 
 

@@ -7,9 +7,9 @@
 `FigureSpec` 描述整张图的版式、曲线和轴信息。
 后端接收绘图计划、外观配置和格式化回调，返回 `DrawnFigure`。
 """
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, fields, replace
-from typing import Any, Literal, Self
+from typing import Any, ClassVar, Literal, Protocol, Self
 
 import numpy as np
 
@@ -22,6 +22,8 @@ type BarDimension = Literal['sample', 'group', 'channel']  # 柱状图的类别�
 type BarMode = Literal['group', 'stack']        # 并排、堆叠
 type Layout = Literal['multiline', 'xy', 'dual_y', 'bars']
 type ColorScale = Literal['linear', 'log']      # 颜色条的刻度类型
+# 整图回调在各轴回调之后接收图形和坐标轴映射。
+type FigureFormatter = Callable[[Any, dict[str, Any]], Any]
 
 
 # ══════════════════════════════════════════════
@@ -622,7 +624,7 @@ class FigureSpec:
     Parameters
     ----------
     key : str or int
-        这张图在结果字典 ``DataPlotter.figures`` 里的键：分组名或 ``'main'``；
+        这张图在结果容器 `Figures` 里的键：分组名或 ``'main'``；
         xy 图、双 Y 轴图是样品号。
     curves : list of LineSpec, ScatterSpec or BarSpec
         曲线列表（柱状图是各个系列），按绘制顺序排列（``DrawnFigure.artists`` 与它一一对应）。图例顺序：Plotly 与此相同；
@@ -657,25 +659,60 @@ class FigureSpec:
     colorbar: ColorbarStyle | None = None   # 颜色映射的颜色条（范围已算好）；没有颜色映射为 None
 
 
+class Renderer(Protocol):
+    """
+    画出 `DrawnFigure` 的后端在约定层的样子。
+
+    约定层不导入后端，结果只通过这几个成员认识画它的后端。后端构造后只读，
+    同一个后端对象画出的图，外观（字体、版式默认值、色带）都相同。
+
+    Attributes
+    ----------
+    name : str
+        后端名，``'matplotlib'`` 或 ``'plotly'``。
+    cmap_name : str
+        按样品配色用的色带名，没指定时是 ``'plasma'``。
+    """
+
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def cmap_name(self) -> str: ...
+
+    def close(self, drawn: DrawnFigure) -> None:
+        """释放这张图占用的资源（Matplotlib 关掉图窗；Plotly 不占资源）。"""
+        ...
+
+
 @dataclass
 class DrawnFigure:
     """
     `FigureSpec` 对应的渲染结果。
 
-    `~plotlib.plotter.DataPlotter` 按绘图计划的键保存结果，形式为 ``figures = {spec.key: DrawnFigure}``。
+    绘图方法返回的 `Figures` 按绘图计划的键保存每张图的结果。
+    除了画出的对象，结果还记下画它的后端和渲染参数，重画或合成翻页图时据此保持外观不变。
 
     Parameters
     ----------
     spec : FigureSpec
         渲染该图所用的绘图计划。
     fig : `matplotlib.figure.Figure` or `plotly.graph_objects.Figure`
-        原生的图对象。Plotly 画多张计划时，各页共用同一个 Figure。
+        原生图形。通过绘图器返回的结果容器中，每个图键对应一张独立的图。
     axes : dict
         ``'left'`` 对应左轴，双 Y 轴图提供 ``'right'``。Matplotlib 保存 ``Axes`` 对象，Plotly 保存布局中的轴名。
         颜色映射图还提供 ``'colorbar'``，对应 Matplotlib 的 ``Colorbar`` 对象或 Plotly 的 ``'coloraxis'``。
     artists : list
         画出的对象（折线 ``Line2D``、散点 ``PathCollection``、柱状图的一个系列 ``BarContainer``，
         Plotly 都是 trace），与 ``spec.curves`` 一一对应、顺序相同。
+    renderer : Renderer
+        画这张图的后端。用 ``renderer.close(drawn)`` 关闭一张 Matplotlib 图。Plotly 的此操作为空操作。
+    figsize : tuple of (float, float)
+        图尺寸 ``(宽, 高)``，单位为英寸。
+    formatters : dict
+        各轴的回调 ``{'left': AxesFormatter, ...}``，是绘图时传入字典的浅拷贝。
+    figure_formatter : callable or None
+        整图回调 ``(fig, axes)``，没有时为 ``None``。
 
     See Also
     --------
@@ -685,6 +722,10 @@ class DrawnFigure:
     fig: Any
     axes: dict[str, Any]
     artists: list               # 曲线对象（Line2D / PathCollection / trace）
+    renderer: Renderer
+    figsize: tuple[float, float]
+    formatters: dict[str, AxesFormatter]
+    figure_formatter: FigureFormatter | None
 
     def artist(self, key: int | str | None = None, axis: Axis = 'left', *, sample_idx: int | None = None):
         """
@@ -715,9 +756,9 @@ class DrawnFigure:
 
         Examples
         --------
-        >>> plotter.plot([Layer(0, 1), Layer(2, 3, side='right')], by='sample')
-        >>> plotter.figures[0].artist(0, 'right')     # 样品 0 的右线
-        >>> plotter.plot_bars([1, 2]).figures['main'].artist(2)      # 通道 2 那个系列
+        >>> figures = plotter.plot([Layer(0, 1), Layer(2, 3, side='right')], by='sample')
+        >>> figures[0].artist(0, 'right')     # 样品 0 的右线
+        >>> plotter.plot_bars([1, 2])['main'].artist(2)      # 通道 2 那个系列
         """
         if (key is None) == (sample_idx is None):
             raise PlotlibTypeError('plot_spec.artist_key')
@@ -727,6 +768,109 @@ class DrawnFigure:
             if own_key == key and curve.axis == axis:
                 return artist
         raise PlotlibKeyError('plot_spec.artist_missing', figure=self.spec.key, key=key, axis=axis)
+
+
+class Figures(Mapping[str | int, DrawnFigure]):
+    """
+    一次绘图的结果，按图键只读访问每张图的 `DrawnFigure`。
+
+    绘图方法按后端返回它的子类：Matplotlib 是 `~plotlib.backends.matplotlib_backend.MatplotlibFigures`，
+    Plotly 是 `~plotlib.backends.plotly_backend.PlotlyFigures`。容器创建后不能修改，换图用 `replaced` 得到新容器。
+    同一个绘图器可以反复绘图，每次返回新的容器，互不影响。
+
+    Parameters
+    ----------
+    drawn : mapping
+        ``{图键: DrawnFigure}``，按绘图计划的顺序排列。
+    origin : object, optional
+        产生这批结果的那次调用的冻结记录。容器只保存、不读取，`replaced` 原样带到新容器。
+
+    Raises
+    ------
+    TypeError
+        有图不是本容器对应的后端画的。
+
+    See Also
+    --------
+    DrawnFigure : 每张图的结果。
+
+    Examples
+    --------
+    >>> figures = DataPlotter(data).plot(Layer(1, 2), by='sample')
+    >>> list(figures)
+    [0, 1, 2]
+    >>> figures[0].fig.savefig('S0.png')
+    """
+
+    backend_name: ClassVar[str | None] = None
+    """子类对应的后端名，容器只收这个后端画的图；``None`` 表示不限。"""
+
+    def __init__(self, drawn: Mapping[str | int, DrawnFigure], *, origin: object = None):
+        self._drawn = dict(drawn)
+        self._origin = origin
+        if self.backend_name is not None:
+            for page in self._drawn.values():
+                if page.renderer.name != self.backend_name:
+                    raise PlotlibTypeError('figures.backend_mismatch', expected=self.backend_name,
+                                           actual=page.renderer.name)
+
+    @property
+    def origin(self) -> object:
+        """产生这批结果的那次调用的冻结记录，可能为 ``None``。"""
+        return self._origin
+
+    def __getitem__(self, key: str | int) -> DrawnFigure:
+        try:
+            return self._drawn[key]
+        except KeyError:
+            raise PlotlibKeyError('figures.unknown_key', figure=key, keys=list(self._drawn)) from None
+
+    def __contains__(self, key: object) -> bool:
+        return key in self._drawn
+
+    def __iter__(self) -> Iterator[str | int]:
+        return iter(self._drawn)
+
+    def __len__(self) -> int:
+        return len(self._drawn)
+
+    def __repr__(self) -> str:
+        return f'{type(self).__name__}({list(self._drawn)!r})'
+
+    def replaced(self, key: str | int, drawn: DrawnFigure) -> Self:
+        """
+        返回把图 *key* 换成 *drawn* 的新容器，原容器不变。
+
+        新容器保留键的顺序和 `origin`。
+
+        Parameters
+        ----------
+        key : str or int
+            要换的图键，必须已在容器里。
+        drawn : DrawnFigure
+            换进来的图，必须是同一个后端画的。
+
+        Returns
+        -------
+        Figures
+            与原容器同类型的新容器。
+
+        Raises
+        ------
+        KeyError
+            容器里没有图 *key*。
+        TypeError
+            *drawn* 不是本容器对应的后端画的。
+
+        Examples
+        --------
+        >>> figures = plotter.plot(Layer(1, 2), by='sample')
+        >>> other = plotter.plot(Layer(1, 3), by='sample')
+        >>> mixed = figures.replaced(1, other[1])
+        """
+        if key not in self._drawn:
+            raise PlotlibKeyError('figures.unknown_key', figure=key, keys=list(self._drawn))
+        return type(self)({**self._drawn, key: drawn}, origin=self._origin)
 
 
 # ══════════════════════════════════════════════

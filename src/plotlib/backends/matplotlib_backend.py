@@ -19,15 +19,39 @@ from ..errors import PlotlibValueError
 from ..layouts import LAYOUTS, LayoutPreset, resolve_frame, resolve_legend
 from ..plot_spec import (DEFAULT_BARS, DEFAULT_FRAME, DEFAULT_LEGEND, DEFAULT_LINES, DEFAULT_SCATTER, DEFAULT_TICKS,
                          Appearance, AxesFormatter, BarSpec,
-                         CurveBase, DrawnFigure, FigureSpec, LineSpec, ScatterSpec)
+                         CurveBase, DrawnFigure, Figures, FigureSpec, LineSpec, ScatterSpec)
 from ..style import (font_names, is_line_marker, mark_mapped, remember_fill, translate_axis_style,
                      translate_bar_style, translate_color, translate_colorbar, translate_frame, translate_legend_style,
                      translate_line_style, translate_scatter_style, translate_ticks)
+from . import ReadOnlyAfterInit
 from .bar_layout import stack_bottoms
 from .matplotlib_styles import apply_axis, apply_frame, apply_minor, apply_tick_params, legend_kwargs
 
 
-class MatplotlibBackend:
+class MatplotlibFigures(Figures):
+    """
+    Matplotlib 后端的绘图结果。
+
+    `~plotlib.plotter.DataPlotter` 的绘图方法在 ``backend='matplotlib'`` 时返回它。
+    按图键取 `~plotlib.plot_spec.DrawnFigure`，用法见 `~plotlib.plot_spec.Figures`。
+    每张图是一个 pyplot 图窗，用完可以调用 `close` 释放。
+
+    Examples
+    --------
+    >>> figures = DataPlotter(data).plot(Layer(1, 2), by='sample')
+    >>> figures[0].fig.savefig('S0.png')
+    >>> figures.close()
+    """
+
+    backend_name = 'matplotlib'
+
+    def close(self) -> None:
+        """关闭容器里的全部图窗，已经关闭的图再关一次也不报错。单张图用 ``drawn.renderer.close(drawn)``。"""
+        for drawn in self.values():
+            drawn.renderer.close(drawn)
+
+
+class MatplotlibBackend(ReadOnlyAfterInit):
     """
     为每个绘图计划生成一个 Matplotlib Figure。
 
@@ -48,6 +72,8 @@ class MatplotlibBackend:
         画每张图时用 ``plt.rc_context`` 生效的 rc 参数（字体、字号、线宽、图例字号等）。
     ticks : dict
         翻译好的全局刻度设置。
+    cmap_name : str
+        色带名，即构造时的 *cmap*，没指定时为 ``'plasma'``。
     cmap : matplotlib.colors.Colormap
         按样品配色用的色带。
     """
@@ -79,7 +105,9 @@ class MatplotlibBackend:
         }
         # 刻度（TickStyle）：翻译成 tick_params 等，画每张图时用到坐标轴上（见 matplotlib_styles.py）
         self.ticks = translate_ticks(DEFAULT_TICKS.updated(appearance.ticks), 'matplotlib', appearance.dpi)
-        self.cmap = plt.get_cmap('plasma' if cmap is None else cmap)
+        self.cmap_name = 'plasma' if cmap is None else cmap
+        self.cmap = plt.get_cmap(self.cmap_name)
+        self._seal()
 
     # ========================================================================
     # 公开接口：按一张计划画一张图
@@ -131,6 +159,24 @@ class MatplotlibBackend:
         """
         plt.close(drawn.fig)
 
+    @staticmethod
+    def collect(drawn: Sequence[DrawnFigure], *, origin: object = None) -> MatplotlibFigures:
+        """
+        把一次绘图画出的各张图按计划的键打包成结果容器。
+
+        Parameters
+        ----------
+        drawn : sequence of DrawnFigure
+            按计划顺序排列的各张图。
+        origin : object, optional
+            产生这批结果的那次调用的冻结记录，容器只保存、不读取。
+
+        Returns
+        -------
+        MatplotlibFigures
+        """
+        return MatplotlibFigures({page.spec.key: page for page in drawn}, origin=origin)
+
     def _draw(self, spec: FigureSpec, figsize: tuple,
               formatters: dict[str, AxesFormatter], figure_formatter) -> DrawnFigure:
         """
@@ -145,14 +191,16 @@ class MatplotlibBackend:
 
         fig, ax = plt.subplots(figsize=figsize)
         try:
-            return self._draw_on(fig, ax, spec, preset, legend, frame, formatters, figure_formatter)
+            shown, artists = self._draw_on(fig, ax, spec, preset, legend, frame, formatters, figure_formatter)
         except BaseException:
             plt.close(fig)      # 释放本次渲染失败的图窗。
             raise
+        return DrawnFigure(spec=spec, fig=fig, axes=shown, artists=artists, renderer=self, figsize=figsize,
+                           formatters=dict(formatters), figure_formatter=figure_formatter)
 
     def _draw_on(self, fig, ax, spec: FigureSpec, preset: LayoutPreset, legend: dict, frame: dict,
-                 formatters: dict[str, AxesFormatter], figure_formatter) -> DrawnFigure:
-        """在已有 Figure 上绘制曲线，应用版式和格式化回调。"""
+                 formatters: dict[str, AxesFormatter], figure_formatter) -> tuple[dict[str, Any], list]:
+        """在已有 Figure 上绘制曲线，应用版式和格式化回调，返回 ``(axes, artists)``。"""
         axes = {'left': ax}
         if any(curve.axis == 'right' for curve in spec.curves):
             axes['right'] = ax.twinx()          # 右轴：与左轴共用 X 轴
@@ -194,7 +242,7 @@ class MatplotlibBackend:
         if 'right' in axes:
             self._apply_neglog_formatter(axes['right'], False, 'y2' in spec.neglog)
 
-        return DrawnFigure(spec=spec, fig=fig, axes=shown, artists=artists)
+        return shown, artists
 
     # 颜色条的尺寸（磅）：离右侧内容（右轴、图外图例）的间距、色条宽度
     _COLORBAR_GAP_PT = 8

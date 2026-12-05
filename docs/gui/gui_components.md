@@ -206,6 +206,7 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 - 显示两层：批次 → 图。定稿接口 `set_results(batches: Sequence[ResultItem])`，元素如
   `{'id': 2, 'title': '#2 piezo.csv · 按分组 · 9 张', 'dataset': 1, 'figures': [{'key': 'A', 'title': 'A', 'window_state': 'visible', 'active': True}, ...]}`（标题里带上画的是哪个数据集）。
   `key` 可能是字符串（分组名、`'main'`）也可能是整数（样品号）。Plotly 批次只有一条 `{'key': None, 'title': '全部页', ...}`。
+  有多张 Plotly 图时，「全部页」打开网页翻页或累积图，取决于绘图设置。只有一张时打开原图。独立页目录和编辑入口随 [D04](gui_plan.md#d04) 接入。
   `window_state` 和 `active` 由接线层按实际窗口回填。目录以实线空心图标表示可见、实心图标表示当前图窗、虚线空心图标表示隐藏，关闭的图窗不显示图标。悬停时显示对应状态。
 - 窗口状态变化用 `set_window_states(states, active)` 刷新已有图形行。两项分别接收窗口管理器的 `states()` 和 `active()`，键为 `(batch_id, key)`。快照缺失的窗口视为关闭，未收录的键忽略，只有可见行显示激活状态。刷新保留当前选择、展开状态和滚动位置。批次、题名或成员有变化时用 `set_results(batches)`。
 - 交互：**单击只选中**，双击或回车才打开（已打开的就激活那个窗口），避免浏览目录时连续开窗。

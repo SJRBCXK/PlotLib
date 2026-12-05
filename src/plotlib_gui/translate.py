@@ -7,6 +7,8 @@ from collections.abc import Mapping
 from dataclasses import fields
 from typing import cast
 
+from plotlib.backends.matplotlib_backend import MatplotlibFigures
+from plotlib.backends.plotly_backend import PlotlyFigures, PlotlyPages
 from plotlib.dataset import DataSet
 from plotlib.formatters import make_axes_formatter
 from plotlib.group import Group
@@ -17,8 +19,9 @@ from plotlib.style import Backend
 from .requests import BarRequest, CurveRequest, PlotRequest
 
 
-def build_plotter(dataset: DataSet, groups: Group, request: PlotRequest) -> DataPlotter:
-    """按设置调用库绘图，返回画好图的 `DataPlotter`（结果在 ``figures``，后端在 ``backend``）。
+def draw_request(dataset: DataSet, groups: Group,
+                 request: PlotRequest) -> tuple[MatplotlibFigures | PlotlyFigures, PlotlyPages | None]:
+    """按设置调用库绘图，返回 ``(结果容器, 翻页结果)``；只有 Plotly 多张图时才有翻页结果，否则是 None。
 
     纯函数，不读写 Session：调用方传入数据集、分组和设置。
     外观设置的字段名与 ``DataPlotter`` 的构造参数同名，展开一层传入，里面的样式对象整个交给库；
@@ -43,39 +46,41 @@ def build_plotter(dataset: DataSet, groups: Group, request: PlotRequest) -> Data
                 formatters['right'] = _axes(request.backend, y=request.y2_axis)
             # 库规定：没有颜色映射时不能给颜色条；设置里的颜色条照样保留，下次开映射还在
             has_color = any(layer.mapping is not None and layer.mapping.color is not None for layer in request.layers)
-            plotter.plot(list(request.layers),
-                         by=request.by,
-                         merge_groups=request.merge_groups,
-                         formatters=formatters,
-                         legend_title=request.legend_title,
-                         colorbar=request.colorbar if has_color else None)
+            figures = plotter.plot(list(request.layers),
+                                   by=request.by,
+                                   merge_groups=request.merge_groups,
+                                   formatters=formatters,
+                                   legend_title=request.legend_title,
+                                   colorbar=request.colorbar if has_color else None)
         case BarRequest():
-            plotter.plot_bars(list(request.channels),
-                              x=request.x,
-                              series=request.series,
-                              reduce=request.reduce,
-                              errors=request.errors,
-                              mode=request.mode,
-                              width=request.width,
-                              styles=_bar_styles(request.styles),
-                              formatters={'left': _axes(request.backend, y=request.y_axis)},   # 柱状图只有左轴
-                              legend_title=request.legend_title)
-    if request.backend == 'plotly':
-        _add_sliders(plotter, isinstance(request, CurveRequest) and request.accumulate)
-    return plotter
+            figures = plotter.plot_bars(list(request.channels),
+                                        x=request.x,
+                                        series=request.series,
+                                        reduce=request.reduce,
+                                        errors=request.errors,
+                                        mode=request.mode,
+                                        width=request.width,
+                                        styles=_bar_styles(request.styles),
+                                        formatters={'left': _axes(request.backend, y=request.y_axis)},   # 柱状图只有左轴
+                                        legend_title=request.legend_title)
+    pages = None
+    if isinstance(figures, PlotlyFigures):
+        pages = _add_sliders(figures, isinstance(request, CurveRequest) and request.accumulate)
+    return figures, pages
 
 
-def _add_sliders(plotter: DataPlotter, accumulate: bool) -> None:
-    """Plotly 图画完后按累积开关加滑块。
+def _add_sliders(figures: PlotlyFigures, accumulate: bool) -> PlotlyPages | None:
+    """Plotly 图画完后按累积开关加滑块，多张图时返回翻页结果。
 
-    多张图画在同一个 Figure 里，GUI 用一个窗口显示整批（决定 5），所以多页总加翻页滑块，开关决定逐页还是累积；
-    单页只在开启累积、曲线多于一条时加累积的曲线滑块。
-    滑块按 trace 的身份定位、只能改原图，放在这里加，批次里存的就是完整的图，图窗只读不改。
+    GUI 用一个「全部页」窗口显示整批（决定 5），所以多张图总要翻页，开关决定单页翻页（各页独立显示）还是累积翻页
+    （合成一张图）；只有一张图时，只在开启累积、曲线多于一条时给它加累积的曲线滑块。
+    曲线滑块按 trace 的身份定位、只能改原图，放在这里加，批次里存的就是完整的图，图窗只读不改。
     """
-    if len(plotter.figures) > 1:
-        plotter.add_page_slider(mode='cumulative' if accumulate else 'single')
-    elif accumulate and len(next(iter(plotter.figures.values())).artists) > 1:
-        plotter.add_slider(mode='cumulative')
+    if len(figures) > 1:
+        return figures.add_page_slider(mode='cumulative' if accumulate else 'single')
+    if accumulate and len(next(iter(figures.values())).artists) > 1:
+        figures.add_slider(mode='cumulative')
+    return None
 
 
 def _axes(backend: Backend, x: AxisStyle | None = None, y: AxisStyle | None = None) -> AxesFormatter:

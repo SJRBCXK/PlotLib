@@ -57,8 +57,8 @@
 
    from plotlib import DataPlotter
 
-   plotter = DataPlotter(data, channel_x=0, channel_y=1).plot()
-   figure = plotter.figures["main"].fig
+   figures = DataPlotter(data, channel_x=0, channel_y=1).plot()
+   figure = figures["main"].fig
    print(len(figure.axes[0].lines))
 
 .. testoutput:: quickstart

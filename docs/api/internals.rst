@@ -11,9 +11,10 @@
 ``processor`` 和 ``group`` 提供选择、计算和分组。
 
 ``plotter`` 用 ``plan`` 将数据与请求转为 ``FigureSpec``。Matplotlib 和 Plotly 后端
-读取同一组规格，返回 ``DrawnFigure``。``layouts`` 提供版式默认值，``style`` 与
+读取同一组规格，为每张计划生成 ``DrawnFigure``，再将本次结果打包成按图键访问的容器。
+``layouts`` 提供版式默认值，``style`` 与
 ``backends/*_styles.py`` 将公共样式应用到原生对象，``formatters`` 提供回调工厂。
-``html_export`` 把 Plotly Figure 放入固定尺寸的网页外壳。
+``html_export`` 将原生 Plotly Figure 或显式生成的翻页结果转换为可等比缩放的 HTML。
 
 原始文件预处理
 --------------
@@ -44,7 +45,7 @@
    * - ``session``、``requests``、``records``
      - 管理数据、绘图请求和批次。会话不依赖 Qt。
    * - ``forms``、``views``、``translate``、``view_types``
-     - 转换界面值、绘图请求和显示数据，记录其字段结构。
+     - 转换界面值、绘图请求和显示数据。``translate.draw_request`` 返回结果容器和可选的 Plotly 翻页结果。
    * - ``i18n``、``theme``
      - 加载语言、Qt 样式、字体和图标资源。
 

@@ -5,11 +5,15 @@
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING
 
 from plotlib.dataset import DataSet
 from plotlib.group import Group
-from plotlib.plot_spec import AxisStyle, DrawnFigure
+from plotlib.plot_spec import AxisStyle
+
+if TYPE_CHECKING:
+    from plotlib.backends.matplotlib_backend import MatplotlibFigures
+    from plotlib.backends.plotly_backend import PlotlyFigures, PlotlyPages
 
 from .requests import PlotRequest
 
@@ -89,12 +93,12 @@ class BatchRecipe:
 class Batch:
     """一批绘图结果：身份、配方和结果。
 
-    ``figures`` 和 ``backend`` 是结果，只在内存里，不进工程文件；打开工程时按配方重画。
-    释放这批图时，对每张图调用 ``backend.close``（后端有这个方法时；Plotly 的图不需要释放）。
+    ``figures`` 是库返回的结果容器，``pages`` 是 Plotly 多张图时的翻页结果（「全部页」窗口显示它），其余情况为 None。
+    两者只在内存里，不进工程文件；打开工程时按配方重画。释放这批图时，每张图交给画它的后端 ``renderer.close``。
     """
 
     id: int
     created: datetime
     recipe: BatchRecipe
-    figures: dict[int | str, DrawnFigure] = field(repr=False)
-    backend: Any = field(repr=False)
+    figures: MatplotlibFigures | PlotlyFigures = field(repr=False)
+    pages: PlotlyPages | None = field(default=None, repr=False)

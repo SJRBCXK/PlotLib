@@ -34,7 +34,7 @@ import matplotlib.pyplot as plt
 from plotlib import Dataloader, DataPlotter
 
 data = Dataloader(columns_per_sample=6).load_data("experiment.csv")
-plotter = DataPlotter(data, channel_x=0, channel_y=1).plot()
+DataPlotter(data, channel_x=0, channel_y=1).plot()
 plt.show()
 ```
 
@@ -100,7 +100,10 @@ plotter.plot([Layer(0, 1, kind="scatter"), Layer(0, 3)], by="sample")   # 每个
 
 绘制多个图层时须使用 `by='sample'`。每条曲线的图例条目采用对应 Y 通道的列标题，图例标题默认使用样品名。
 
-`DataPlotter(figsize=(宽, 高), dpi=100)` 可统一指定图尺寸和绘图分辨率。`plotrange` 可限制每条曲线使用的数据点数。`plot()` 返回绘图器自身，绘图结果通过 `plotter.figures` 获取，每项是一个 `DrawnFigure`。例如，`by='all'` 的结果可通过 `plotter.figures["main"].fig` 获取。
+`DataPlotter(figsize=(宽, 高), dpi=100)` 可统一指定图尺寸和绘图分辨率。`plotrange` 可限制每条曲线使用的数据点数。
+`plot()` 和 `plot_bars()` 返回本次绘图的结果容器。每次调用各有一份结果，可按图键取出 `DrawnFigure`。
+例如，`figures = plotter.plot()` 之后，用 `figures["main"].fig` 取得默认总图的原生图形。
+Matplotlib 的结果用完可调用 `figures.close()` 关闭其中的所有图窗。
 
 ### 分组绘图
 
@@ -218,7 +221,7 @@ plotter.plot_bars([1, 2], reduce="mean", mode="stack", styles={   # 黑白堆叠
 - `mode='stack'` 时正负值分别累加。叠加的通道应单位相同。
 - `styles` 传入一个 `BarStyle` 时作用于全部系列，传入 `{系列键: BarStyle}` 时逐个指定。键为样品号、通道号或组名。误差棒端帽长度 `capsize` 只能在这里设置。
 
-柱状图使用单个 Y 轴，绘图结果保存在 `figures["main"]`。若要在绘制过程中调整系列样式，可向 `plot_bars()` 传入 `formatters=AxesFormatter(bars=make_bar_formatter(...))`。Y 轴标题使用共用的通道列标题，列标题不一致时留空。
+柱状图使用单个 Y 轴，结果容器里只有一张图 `figures["main"]`。若要在绘制过程中调整系列样式，可向 `plot_bars()` 传入 `formatters=AxesFormatter(bars=make_bar_formatter(...))`。Y 轴标题使用共用的通道列标题，列标题不一致时留空。
 
 ## 样式与格式化
 
@@ -335,10 +338,22 @@ write_fit_html(fig, "plot.html", title="压电极化测试")
 
 ### 滑块和分页
 
-`add_slider()` 为单页图添加曲线滑块，一个档位对应一条曲线，默认模式为 `'cumulative'`。
-分组独立绘制（`by='group'`）和每个样品一张（`by='sample'`）的多页结果可以用 `add_page_slider()` 翻页，默认模式为 `'single'`。多页图共用坐标轴，格式化回调作用于整个 Figure。
+Plotly 的结果和 Matplotlib 一样，每个图键是一张独立的图。
 
-`'single'` 只显示当前曲线或页面，`'cumulative'` 从第一档累加到当前档。滑块方法均返回 `go.Figure`，可用 `slider_formatter` 调整外观。整图回调附加的参考线等保留各自的可见性。
+`add_slider()` 为只有一张图的结果添加曲线滑块，一个档位对应一条曲线，默认模式为 `'cumulative'`（从第一条累加到当前这条），`'single'` 只显示当前这条。它原地修改那张图并返回 `go.Figure`。
+
+分组独立绘制（`by='group'`）和每个样品一张（`by='sample'`）的多张图用 `add_page_slider()` 翻页，返回 `PlotlyPages`：
+
+- `'single'`（默认）：每页就是那张独立的图，保留自己的坐标轴、单位和尺寸。交给 `write_fit_html()` 输出翻页网页，网页底部的翻页条一次显示一页。
+- `'cumulative'`：各页重画进一张合成图 `pages.fig`，第 i 档把第一页到第 i 页叠在同一套坐标轴上。合成图只有一套坐标轴和外观，各页整张图层面的设置（后端、图尺寸、回调、版式、单位、负号轴、颜色条）必须相同，否则报错并指出是哪一页。
+
+`slider_formatter` 调整 Plotly 滑块的外观，用于曲线滑块和累积翻页。单页翻页的控件由网页统一绘制。
+Plotly 滑块切换时，整图回调附加的参考线等保留各自的可见性。
+
+```python
+pages = DataPlotter(data, backend="plotly").plot(Layer(1, 2), by="sample").add_page_slider()
+write_fit_html(pages, "pages.html", initial_page=2)    # 打开时停在样品 2
+```
 
 ### 后端限制
 
@@ -346,7 +361,7 @@ Plotly 支持 `'linear'` 和 `'log'`，刻度格式支持 `.Nf`、`.Ne`、`.Ng` 
 
 ### 离线页面
 
-`write_fit_html()` 默认内嵌 Plotly.js。页面按图的固定像素尺寸排版，并随宿主窗口等比缩放和居中。可通过 `side_html` 附加右侧面板，通过 `side_width` 和 `gap` 设置面板宽度和间距。面板脚本可监听 `plotly_sliderchange` 事件。 [联动面板示例](scripts/assets/piezo_panel.html)
+`write_fit_html()` 默认内嵌 Plotly.js。页面按图的固定像素尺寸排版，并随宿主窗口等比缩放和居中。可通过 `side_html` 附加右侧面板，通过 `side_width` 和 `gap` 设置面板宽度和间距。面板脚本可监听 `plotly_sliderchange` 事件。传入 `PlotlyPages` 时，单页翻页输出翻页网页（Plotly.js 只引入一份，打开时只画当前页），累积翻页输出合成图，`initial_page` 指定打开时停在哪一页。 [联动面板示例](scripts/assets/piezo_panel.html)
 
 ## 实验示例
 

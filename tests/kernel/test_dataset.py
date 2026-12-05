@@ -525,7 +525,7 @@ def test_direct_edit_is_checked_on_use(eis_dataset):
     saved = eis_dataset.column_positions
     eis_dataset.sample_idx[0:3] = [7, 7, 7]
     eis_dataset.sample_idx[6:9] = [0, 0, 0]                  # 将原样品 2 分配为样品 0。
-    curves = xy_curves(DataPlotter(eis_dataset).plot().figures['main'])
+    curves = xy_curves(DataPlotter(eis_dataset).plot()['main'])
     assert [curve.sample_idx for curve in curves] == [0, 1, 7]
     assert curves[0].y.tolist() == [30, 60, 90]              # 新的样品 0 是原来的 S2
     assert saved[(0, 1)] == 7

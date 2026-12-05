@@ -6,7 +6,7 @@
 
 - ``requests.py``：绘图设置（界面上一次绘图要填的全部内容）；
 - ``records.py``：Session 里存的记录（数据集条目、绘图批次）；
-- ``translate.py``：设置 → 库的调用（``build_plotter``）；
+- ``translate.py``：设置 → 库的调用（``draw_request``）；
 - 本模块：``Session``，持有上面这些记录，通过动作修改、通过订阅通知。
 """
 
@@ -28,7 +28,7 @@ from plotlib.group import Group
 from .errors import DesktopKeyError, DesktopTypeError, DesktopValueError
 from .records import Batch, BatchRecipe, DatasetEntry, DerivedSource, FileSource
 from .requests import BarRequest, CurveRequest, PlotRequest
-from .translate import build_plotter
+from .translate import draw_request
 
 # ============================================================================
 # Session：程序状态 + 动作 + 通知
@@ -191,12 +191,12 @@ class Session:
         # ① 先算好：取条目、快照分组、画图、拼出配方。库不接受这份设置时在这里报错，Session 都还没动
         entry = self.entry(request.dataset_id)
         groups_config = entry.groups.to_config()
-        plotter = build_plotter(entry.dataset, entry.groups, request)
+        figures, pages = draw_request(entry.dataset, entry.groups, request)
         batch_id = self._next_batch_id
         recipe = BatchRecipe(groups_config=groups_config, request=request)
         # ② 再提交：批次放进 Session，编号用掉，记下「上次成功提交的设置」
         self.batches[batch_id] = Batch(id=batch_id, created=datetime.now(), recipe=recipe,
-                                       figures=plotter.figures, backend=plotter.backend)
+                                       figures=figures, pages=pages)
         self._next_batch_id += 1
         if isinstance(request, CurveRequest):
             self.last_curve = request
@@ -211,12 +211,10 @@ class Session:
         """删除一批结果并释放它的图。接线层应先关掉这批图的窗口。"""
         # ① 先算好：确认有这批
         batch = self._batch(batch_id)
-        # ② 再提交：移出 Session，再释放图（借了要还；Plotly 后端没有 close，图会自动回收）
+        # ② 再提交：移出 Session，再释放图（借了要还；每张图交给画它的后端，Plotly 的图不占资源，关闭什么也不做）
         del self.batches[batch_id]
-        close = getattr(batch.backend, 'close', None)
-        if close is not None:
-            for drawn in batch.figures.values():
-                close(drawn)
+        for drawn in batch.figures.values():
+            drawn.renderer.close(drawn)
         # ③ 再通知
         self._notify('batches', batch_id)
 

@@ -8,7 +8,7 @@
 """
 import unicodedata
 from collections.abc import Callable, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any, Literal, cast
 
 import numpy as np
@@ -19,10 +19,11 @@ from ..errors import PlotlibRuntimeError, PlotlibValueError
 from ..layouts import LAYOUTS, LayoutPreset, resolve_frame, resolve_legend
 from ..plot_spec import (DEFAULT_BARS, DEFAULT_FRAME, DEFAULT_LEGEND, DEFAULT_LINES, DEFAULT_SCATTER, DEFAULT_TICKS,
                          Appearance, AxesFormatter, BarSpec, ColorbarStyle,
-                         CurveBase, DrawnFigure, FigureSpec, LineSpec, LineStyle, ScatterSpec)
+                         CurveBase, DrawnFigure, Figures, FigureSpec, LineSpec, LineStyle, ScatterSpec)
 from ..style import (colorbar_values, css_font_family, font_names, mark_mapped, remember_fill, translate_bar_style,
                      translate_color, translate_colorbar, translate_figsize, translate_frame, translate_legend_style,
                      translate_line_style, translate_points, translate_scatter_style, translate_ticks)
+from . import ReadOnlyAfterInit
 from .bar_layout import stack_bottoms
 from .plotly_styles import _ERRORS_TRACE_ATTR, apply_axis, apply_frame, apply_log_format
 
@@ -48,7 +49,191 @@ def _artists_of(spec_type: type, axis: str, curves: Sequence[CurveBase], artists
     return [artist for curve, artist in zip(curves, artists) if curve.axis == axis and isinstance(curve, spec_type)]
 
 
-class PlotlyBackend:
+@dataclass(frozen=True)
+class PlotlyPages:
+    """
+    `PlotlyFigures.add_page_slider` 的结果：按翻页顺序排好的各页。
+
+    两种模式的显示方式不同：
+
+    - ``'single'``：浏览器一次显示一张独立图，每页保留自身的坐标轴、单位、字体和尺寸。
+      将结果交给 `~plotlib.html_export.write_fit_html` 可生成翻页网页。
+    - ``'cumulative'``：各页重画进一张合成图 *fig*，第 i 档把第 0～i 页叠在同一套坐标轴上。
+
+    Parameters
+    ----------
+    keys : tuple
+        各页的图键，按翻页顺序排列。
+    labels : tuple of str
+        各页的名字（组名或样品名，没有名字时用图键），显示在翻页控件上。
+    mode : {'single', 'cumulative'}
+        翻页模式。
+    figures : tuple of `plotly.graph_objects.Figure`
+        各页的独立图，就是结果容器里的图本身，不是副本。
+    fig : `plotly.graph_objects.Figure` or None
+        累积模式的合成图（带翻页滑块，新画的，和各页的独立图互不影响）；单页模式为 None。
+
+    Examples
+    --------
+    >>> pages = DataPlotter(data, backend='plotly').plot(by='sample').add_page_slider()
+    >>> write_fit_html(pages, 'pages.html')
+    """
+    keys: tuple[str | int, ...]
+    labels: tuple[str, ...]
+    mode: SliderMode
+    figures: tuple[go.Figure, ...]
+    fig: go.Figure | None = None
+
+
+def _page_label(spec: FigureSpec) -> str:
+    """一页的名字：组名或样品名，没有名字时用图键。"""
+    return spec.name if spec.name is not None else str(spec.key)
+
+
+def _figure_settings(drawn: DrawnFigure) -> tuple:
+    """合成翻页图时只能取一份的整张图层面的设置：后端、图尺寸、回调，以及计划的版式、单位、负号轴和颜色条。"""
+    spec = drawn.spec
+    return (drawn.renderer, drawn.figsize, drawn.formatters, drawn.figure_formatter,
+            spec.layout, spec.x_unit, spec.y_unit, spec.y2_unit, spec.neglog, spec.colorbar)
+
+
+class PlotlyFigures(Figures):
+    """
+    Plotly 后端的绘图结果。
+
+    `~plotlib.plotter.DataPlotter` 的绘图方法在 ``backend='plotly'`` 时返回它。
+    按图键取 `~plotlib.plot_spec.DrawnFigure`，用法见 `~plotlib.plot_spec.Figures`。
+    每个图键是一张独立的图；只有一张图时可以加曲线滑块，多张图可以用 `add_page_slider` 翻页显示。
+
+    Examples
+    --------
+    >>> figures = DataPlotter(data, backend='plotly').plot()
+    >>> fig = figures.add_slider(mode='single')
+    """
+
+    backend_name = 'plotly'
+
+    def add_slider(self, mode: SliderMode = 'cumulative',
+                   slider_formatter: Callable[[go.layout.Slider], object] | None = None) -> go.Figure:
+        """
+        为唯一的那张图添加曲线滑块，每个档位对应一条曲线。
+
+        滑块只控制绘图计划中的曲线。通过 ``figure_formatter`` 添加的参考线保留自身的可见性。
+        多张图请用 `add_page_slider`。
+
+        Parameters
+        ----------
+        mode : {'cumulative', 'single'}, default: 'cumulative'
+            ``'cumulative'``：每档显示第一条到当前这条线；``'single'``：每档只显示当前这条线。
+        slider_formatter : callable, optional
+            ``slider_formatter(slider)``，接收安装好的 ``plotly.graph_objects.layout.Slider`` 并原地修改，
+            在默认外观之后执行（如改当前值的前缀）。
+
+        Returns
+        -------
+        `plotly.graph_objects.Figure`
+            容器里那张图，原地加上滑块，可直接交给 `plotlib.html_export.write_fit_html`。
+            重复调用只保留一个滑块。
+
+        Raises
+        ------
+        RuntimeError
+            容器里不止一张图，或是柱状图。
+        ValueError
+            *mode* 不是受支持的模式。
+
+        Examples
+        --------
+        >>> fig = DataPlotter(data, backend='plotly').plot().add_slider(mode='single')
+        """
+        self._check_curves()
+        if len(self) != 1:
+            raise PlotlibRuntimeError('plotter.slider_pages', count=len(self))
+        [drawn] = self.values()
+        renderer = cast(PlotlyBackend, drawn.renderer)
+        return renderer.add_slider(cast(go.Figure, drawn.fig), mode, slider_formatter, curves=drawn.artists)
+
+    def add_page_slider(self, mode: SliderMode = 'single',
+                        slider_formatter: Callable[[go.layout.Slider], object] | None = None) -> PlotlyPages:
+        """
+        按页排好各张图，用于翻页显示，每页一档。
+
+        - ``'single'``：不合成，每页显示容器里那张独立的图。交给 `~plotlib.html_export.write_fit_html`
+          输出翻页网页，翻页条在网页底部，一次显示一页。各页的设置可以不同。
+        - ``'cumulative'``：把各张图重画进一个新图，加 Plotly 翻页滑块，第 i 档显示第 0～i 页。
+          档位标签为组名或样品名，切换时更新图标题和图例标题。
+          各页之外的轨迹（例如整图回调添加的参考线）保留自身的可见性。
+
+        两种模式都不改动容器里的图。
+
+        Parameters
+        ----------
+        mode : {'single', 'cumulative'}, default: 'single'
+            翻页模式。
+        slider_formatter : callable, optional
+            ``slider_formatter(slider)``，接收安装好的 Plotly 滑块并原地修改，在默认外观之后执行，
+            当前值默认无前缀。只用于 ``'cumulative'``；单页模式的翻页条是网页控件，外观由模板统一。
+
+        Returns
+        -------
+        PlotlyPages
+            各页的键、名字和图；累积模式另有合成图 ``fig``。
+
+        Raises
+        ------
+        RuntimeError
+            容器是空的；只有一张图（请用 `add_slider`）；或是柱状图。
+        ValueError
+            *mode* 不是受支持的模式；单页模式传了 *slider_formatter*；
+            累积模式下某页整张图层面的设置和第一页不同。
+
+        Notes
+        -----
+        累积模式的合成图只有一套坐标轴和外观，所以各页的后端、图尺寸、轴回调、整图回调，
+        以及计划的版式、单位、负号轴和颜色条必须相同，合成时取第一页的。
+        各回调对合成图再执行一次，线回调拿到这根轴上所有页的 trace。
+
+        Examples
+        --------
+        >>> pages = DataPlotter(data, backend='plotly').plot(by='sample').add_page_slider()
+        >>> write_fit_html(pages, 'pages.html')
+        >>> stacked = DataPlotter(data, backend='plotly').plot(by='sample').add_page_slider('cumulative')
+        >>> stacked.fig.show()
+        """
+        self._check_curves()
+        if not self:
+            raise PlotlibRuntimeError('figures.page_slider_empty')
+        if len(self) == 1:
+            raise PlotlibRuntimeError('plotter.page_slider_single')
+        if mode not in ('single', 'cumulative'):
+            raise PlotlibValueError('backends.slider_mode', value=mode)
+        keys = tuple(self)
+        pages = list(self.values())
+        labels = tuple(_page_label(page.spec) for page in pages)
+        figures = tuple(cast(go.Figure, page.fig) for page in pages)
+        if mode == 'single':
+            if slider_formatter is not None:
+                raise PlotlibValueError('figures.page_slider_formatter')
+            return PlotlyPages(keys=keys, labels=labels, mode=mode, figures=figures)
+
+        first = pages[0]
+        shared = _figure_settings(first)
+        for key, page in zip(keys[1:], pages[1:]):
+            if _figure_settings(page) != shared:
+                raise PlotlibValueError('figures.page_mismatch', page=key, first=keys[0])
+        renderer = cast(PlotlyBackend, first.renderer)
+        merged = renderer.draw_pages([page.spec for page in pages], first.figsize, first.formatters,
+                                     first.figure_formatter)
+        return PlotlyPages(keys=keys, labels=labels, mode=mode, figures=figures,
+                           fig=renderer.add_page_slider(merged, mode, slider_formatter))
+
+    def _check_curves(self) -> None:
+        """两种滑块都按样品切换曲线，柱状图的系列不一定是样品，不支持。"""
+        if any(drawn.spec.layout == 'bars' for drawn in self.values()):
+            raise PlotlibRuntimeError('plotter.slider_bars')
+
+
+class PlotlyBackend(ReadOnlyAfterInit):
     """
     渲染交互图，并在同一个 Figure 中支持多页显示。
 
@@ -59,7 +244,7 @@ class PlotlyBackend:
     appearance : Appearance
         全局外观，翻译成 Plotly 模板。
     cmap : str, optional
-        Plotly 色带名；None 用 ``'Plasma'``。
+        Plotly 色带名（不区分大小写）；None 用 ``'plasma'``。
 
     Attributes
     ----------
@@ -71,6 +256,8 @@ class PlotlyBackend:
         所有图共用的外观模板（字体、轴线、刻度、图例、默认线宽）。
     line_width : float
         全局线宽（像素），换算自定义虚线的段长用。
+    cmap_name : str
+        色带名，即构造时的 *cmap*，没指定时为 ``'plasma'``。
     """
 
     name = 'plotly'
@@ -87,7 +274,9 @@ class PlotlyBackend:
         # 自定义虚线的段长按线宽换算成像素：模板线宽和换算用同一个值
         self.line_width = px(DEFAULT_LINES.updated(appearance.lines).width)
         self.template = self._create_template(appearance, px)
-        self.cmap = plyc.get_colorscale('Plasma' if cmap is None else cmap)
+        self.cmap_name = 'plasma' if cmap is None else cmap
+        self.cmap = plyc.get_colorscale(self.cmap_name)
+        self._seal()
 
     # ========================================================================
     # 渲染入口
@@ -196,8 +385,32 @@ class PlotlyBackend:
         for axis_name in ('xaxis', *axes.values()):
             apply_log_format(fig, axis_name)
 
-        return [DrawnFigure(spec=spec, fig=fig, axes=shown, artists=page_artists)
+        return [DrawnFigure(spec=spec, fig=fig, axes=shown, artists=page_artists, renderer=self, figsize=figsize,
+                            formatters=dict(formatters), figure_formatter=figure_formatter)
                 for spec, page_artists in zip(specs, pages)]
+
+    @staticmethod
+    def close(drawn: DrawnFigure) -> None:
+        """Plotly 的图不占用图窗等资源，无需释放；和 Matplotlib 后端保持同一接口。"""
+        _ = drawn
+
+    @staticmethod
+    def collect(drawn: Sequence[DrawnFigure], *, origin: object = None) -> PlotlyFigures:
+        """
+        把一次绘图画出的各张图按计划的键打包成结果容器。
+
+        Parameters
+        ----------
+        drawn : sequence of DrawnFigure
+            按计划顺序排列的各张图，每张是独立的 Figure。
+        origin : object, optional
+            产生这批结果的那次调用的冻结记录，容器只保存、不读取。
+
+        Returns
+        -------
+        PlotlyFigures
+        """
+        return PlotlyFigures({page.spec.key: page for page in drawn}, origin=origin)
 
     # 渲染前按字号估算右轴和图外图例所占的宽度。
     # 右轴 =「刻度文字 N 个字符 + 一行轴标题（1.5 倍字号）」+ 刻度线和间隙；图外图例 = 最长一行文字 + 图例符号和边距
@@ -583,7 +796,7 @@ class PlotlyBackend:
         fig = cast(go.Figure, pages[0].fig)
         steps = []
         for page in pages:
-            label = page.spec.name if page.spec.name is not None else str(page.spec.key)
+            label = _page_label(page.spec)
             steps.append((label, self._positions(fig, page.artists),
                           {'title.text': label, 'legend.title.text': page.spec.legend_title or ''}))
         return self._install_slider(fig, steps, mode, '', slider_formatter)

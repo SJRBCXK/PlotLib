@@ -73,17 +73,17 @@ python -m pytest -q --basetemp $plotlibTestRun
 | `kernel/test_group_apply.py` | `src/plotlib/group.py` 的 `Group` | 分组计算（`apply`、组内汇总 `reduce`）结果、命名、结果样品号正确；结果列比输入多又没给 `naming` 时提示提供 |
 | `kernel/test_plan_helpers.py` | `src/plotlib/plan.py` 的公共函数 | 生成计划用的函数：样品号 → 色带位置（含只能读一遍的迭代器）；分组参数检查 `resolve_groups`；共用取数 |
 | `kernel/test_plot_plan.py` | `src/plotlib/plan.py` 的 `plan_figures`、`plan_bars` | 绘图计划：`by` 三种分图（不分组 / 分离 / 合并各画几张图、哪些线、归哪个分组、色带位置、样式；每样品一张）、多个图层、双 Y 轴；图层面的单位、neglog、版式；入口校验；柱状图的「类别 × 系列」表、误差、样式；不开图窗 |
-| `kernel/test_bars.py` | `DataPlotter.plot_bars` 与两个后端的柱状图 | 入口校验（含回调与画法不配、柱状图不接滑块）；matplotlib 的并排偏移、缺数据保留位置、堆叠底部、误差棒位置；Plotly 的 `barmode` 与 Kaleido 实际渲染（柱位置、缺误差的系列无端帽、图例纹理）；同名类别不合并；颜色、纹理、回调组合；Y 轴标题、图例；`artist(key)`、失败后的状态 |
-| `kernel/test_scatter_map.py` | 散点第三通道映射（`ScatterMap`、`ColorbarStyle`）与两个后端 | 两个后端照计划着色（共用 norm / `coloraxis`、描边跟随、对数色标、等值取中间色、悬停标明列标题，标题经 trace 的 `meta` 传入、单位里的 `%{...}` 不被当成模板）和定大小；颜色条不压右轴和图例、也不浪费右边距，含 Plotly 图例回调、matplotlib 整图回调里 `tight_layout()`、放不下时绘图区宽度下限（matplotlib 量边界框，Plotly 用 Kaleido 渲染核对）；映射层上回调不能写颜色 / 大小；`axes['colorbar']`、分页共用颜色轴、全缺颜色的样品和空页仍有图例和颜色条、SVG / PDF 后端、失败后的状态 |
+| `kernel/test_bars.py` | `DataPlotter.plot_bars` 与两个后端的柱状图 | 入口校验（含回调与画法不配、柱状图不接滑块）；matplotlib 的并排偏移、缺数据保留位置、堆叠底部、误差棒位置；Plotly 的 `barmode` 与 Kaleido 实际渲染（柱位置、缺误差的系列无端帽、图例纹理）；同名类别不合并；颜色、纹理、回调组合；Y 轴标题、图例；`artist(key)`、画失败时不留图窗、之前的结果不受影响 |
+| `kernel/test_scatter_map.py` | 散点第三通道映射（`ScatterMap`、`ColorbarStyle`）与两个后端 | 两个后端照计划着色（共用 norm / `coloraxis`、描边跟随、对数色标、等值取中间色、悬停标明列标题，标题经 trace 的 `meta` 传入、单位里的 `%{...}` 不被当成模板）和定大小；颜色条不压右轴和图例、也不浪费右边距，含 Plotly 图例回调、matplotlib 整图回调里 `tight_layout()`、放不下时绘图区宽度下限（matplotlib 量边界框，Plotly 用 Kaleido 渲染核对）；映射层上回调不能写颜色 / 大小；`axes['colorbar']`、各页颜色轴范围一致、全缺颜色的样品和空页仍有图例和颜色条、SVG / PDF 后端、画失败时不留图窗 |
 | `kernel/test_style.py` | `src/plotlib/style.py` | 样式标准写法（线型、标记、颜色）的校验，以及到 matplotlib / Plotly 的翻译；虚线段长、坐标轴 `limits` 端点、`scaler` 不收 `inf`、`nan`；刻度字体可写字体列表（matplotlib 收列表、Plotly 收逗号字体串），空的、非字符串报错 |
-| `kernel/test_plotter.py` | `src/plotlib/plotter.py` | matplotlib 把计划画对（每张计划一张图、位置 → 颜色、样式翻译）；formatter、图例、`linestyle`、`figsize`、负对数刻度（对数轴上原格式器给空标签时不补孤立负号）、x-y 单线图 / 双 Y 轴；`font_family` 不写时是 Arial 加本机中文字体，写一个或一串原样使用（不补回退），两个后端各翻译成列表和逗号字体串，空的、非字符串报错 |
+| `kernel/test_plotter.py` | `src/plotlib/plotter.py` | matplotlib 把计划画对（每张计划一张图、位置 → 颜色、样式翻译）；formatter、图例、`linestyle`、`figsize`、负对数刻度（对数轴上原格式器给空标签时不补孤立负号）、x-y 单线图 / 双 Y 轴；`font_family` 不写时是 Arial 加本机中文字体，写一个或一串原样使用（不补回退），两个后端各翻译成列表和逗号字体串，空的、非字符串报错；结果容器（按后端返回 `MatplotlibFigures` / `PlotlyFigures`、同一绘图器两次结果互不影响、结果记下后端和渲染参数、`replaced` 换图、`close` 关图窗） |
 | `kernel/test_i18n.py` | `src/plotlib/i18n.py`、`errors.py`、`messages/*.json` | 读源码核对翻译表（带键的调用包括 `tr`、`error_like` 和 `PlotlibError` 的全部子类，自动收集）：键都写成字面量，代码用到的键英文、中文表都有，表里没有闲置的键，两份表占位符一致、和代码传入的参数名一致，表按键排序；默认英文，切到中文后同一个异常的文字跟着变，中文表缺键回退英文；各子类同时是对应的内置异常（值、类型、运行时、位置、键），`error_like` 保留下层异常的类型；不支持的语言报错并带键 |
 | `kernel/test_fonts.py` | `src/plotlib/fonts.py` | `available_fonts` 排序（不分大小写）、不重复，中文筛选不含 DejaVu Sans、Arial，Windows 自带中文字体装了就列出；默认字体按候选顺序取本机装了的第一个中文字体，没有时只有 Arial；默认字体下中文样品名、单位、组名导出 PNG、PDF、SVG 不缺字（本机没有中文字体时跳过） |
 | `kernel/test_formatters.py` | `src/plotlib/formatters.py` | 三种格式化器工厂设置的坐标轴、线条、图例属性（matplotlib 与 Plotly） |
-| `kernel/test_plotly_backend.py` | `src/plotlib/backends/plotly_backend.py` | Plotly 后端把计划画对；排版预设、外观（按 dpi 换算）、双 Y 轴、回调、滑块（档位挤时隐藏标签，中文按全角宽度估算） |
+| `kernel/test_plotly_backend.py` | `src/plotlib/backends/plotly_backend.py` | Plotly 后端把计划画对；排版预设、外观（按 dpi 换算）、双 Y 轴、回调、滑块（档位挤时隐藏标签，中文按全角宽度估算）；每个键一张图；单页翻页不合成、累积翻页合成并检查整张图层面的设置 |
 | `kernel/test_docs_sync.py` | `docs/api/sync_api.py` | API 索引覆盖 `plotlib` 和 `plotlib_prep` 的公开导入路径，检查缺失、重复和无效条目。新增条目优先登记到同模块的分节，版本从 `pyproject.toml` 读取 |
 | `kernel/test_backend_parity.py` | `DataPlotter` 换 `backend` 对照 | 两个后端的分组参数约定相同；同一个 `Group` 画出的图和曲线一致（五种画法）；渲染前校验回调配置，工厂为另一个后端造的回调（含合并后的）提前报「后端不一致」 |
-| `kernel/test_html_export.py` | `src/plotlib/html_export.py` | 导出页面的画框尺寸、侧边面板位置、占位符全部填写、不修改 Figure |
+| `kernel/test_html_export.py` | `src/plotlib/html_export.py` | 导出页面的画框尺寸、侧边面板位置、占位符全部填写、不修改 Figure；翻页网页（各页数据和尺寸、Plotly.js 只引一份、初始页）、累积合成图停在指定档 |
 | `kernel/test_scripts.py` | `scripts/` 下的 6 个实验脚本 | 每个脚本用列标题相符的小数据跑完 `main(path, show=False)`，图的数量对、不关调用方的图窗；导入不画图；Bode 全部无峰时跳过峰图并提示，多峰时柱状图与汇总图用同一个峰；交互图脚本把页面写到指定位置 |
 | `tools/test_data_reorder_qt.py` | `tools/data_reorder_qt.py`（Qt 版） | 插入与勾选保留、中点吸附、改序号、鼠标拖动；带 BOM 的 CSV 往返保留样品名，筛选和自然排序后的表可按同一组序和成员编号读回；按组数、按每组数量和手动勾选编组，改名冲突阻止导出，关闭自动线型时预览置灰、配置省略线型；没装 PySide6 时跳过 |
 | `gui/test_gui_figure_windows.py` | `src/plotlib_gui/figure_windows.py`、`web_pages.py`（图窗管理：MDI 子窗口的开、关、隐藏和名额；offscreen 运行，且设 `QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu`：离屏时 Chromium 用 GPU 会间歇中止，`test_gui_wiring.py` 同） | 名额只算可见窗口、先进先出，最小化的窗口再打开时还原，已可见的只激活不重排，隐藏让出名额、恢复后排到队尾，标题栏关闭即注销，当前图窗不落在隐藏或关闭的窗口上，每次变化都通知；删批次关掉这批可见和隐藏的窗口、别的批次不动；matplotlib 图挂到 Qt 画布并配工具条，Plotly 页面经 `plotlib://` 从内存加载（`web_pages.py`）：各窗口画出自己那一批的曲线（说明共用的 plotly.js 也交出了）、磁盘上不留临时文件夹、关窗后该页从内存释放，别的窗口的页不动；主窗口最大化、还原后可见的 Plotly 窗口都把尺寸改一下再改回、最后尺寸不变，主窗口最小化时不改（黑屏兜底，网页视图用只记尺寸变化的替身），隐藏的、最小化的网页视图不受影响；matplotlib 窗口等比缩放（英寸不变、dpi 跟画布宽度、长宽比不变、文字比例不变、关窗还原 dpi，画布被压成零宽时跳过换算、恢复后照常，窗口销毁后批次里的图仍能单独保存成原尺寸） |
@@ -307,7 +307,7 @@ python -m pytest -q --basetemp $plotlibTestRun
 
 **结果形状（6.5）**
 
-- 各种 `by` 的结果都是 `figures = {计划的 key: DrawnFigure}`：`spec`、`fig`、`axes`（单轴 `{'left'}`，双 Y 轴 `{'left', 'right'}`）、`artists`（与 `spec.curves` 一一对应）
+- 各种 `by` 的结果都是结果容器，按计划的 key 取 `DrawnFigure`：`spec`、`fig`、`axes`（单轴 `{'left'}`，双 Y 轴 `{'left', 'right'}`）、`artists`（与 `spec.curves` 一一对应）
 - 按样品号取线：`figures['B'].artist(1)`；双 Y 轴 `artist(0, 'right')` 是蓝色；取不存在的样品 → `KeyError`
 - 颜色一次赋值：分组写的 `color` 对散点图、柱状图也生效（以前只对折线）
 
@@ -317,6 +317,14 @@ python -m pytest -q --basetemp $plotlibTestRun
 - `backend` 参数：默认 `'matplotlib'`；`'plotly'` → `NotImplementedError`（6.7）；写错 → `ValueError` 并列出可选值
 - 外观（`Appearance`，后端无关）由后端翻译成 `rc_params`：`font_size=30` → `font.size`，`LineStyle(linestyle='dash')` → `'--'`；
   样式对象按「库默认 < 用户写的那一层」叠加（只写线型时线宽仍是 3），边框宽、图例字号（含标题）也进 rc
+
+**结果容器（L44，2026-12-05）**
+
+- 两种绘图方法按后端返回 `MatplotlibFigures` / `PlotlyFigures`，plotter 上没有 `figures` 和滑块方法；字面量后端名推断出具体类型，变量推断出联合类型（`assert_type` 由 pyright 检查）
+- 同一个 plotter 同一个键画两次：两张图不同，第一次的结果和 Matplotlib 图窗都还在
+- 每张结果记下 `renderer`（后端本身，`cmap_name` 没写时是 `'plasma'`，构造后改属性或删属性都报 `PlotlibAttributeError`）、`figsize`、`formatters`（浅拷贝，画完改传入的字典不影响）、`figure_formatter`
+- `replaced` 返回同类型的新容器，保留键的顺序和 `origin`，原容器不变；容器不能直接改；未知的键、另一个后端的图报错
+- 单张用 `renderer.close(drawn)` 关，`MatplotlibFigures.close()` 关全部
 
 **默认排版（6.6b 起由 `layouts.py` 的排版预设决定）**
 
@@ -387,6 +395,7 @@ python -m pytest -q --basetemp $plotlibTestRun
 
 - 后端只读计划：手工写一张 `FigureSpec` 交给 `PlotlyBackend.draw`，trace 的数据、名字、颜色、轴标题，以及图尺寸（figsize × dpi）就是计划写的；`axes` 是 `{'left': 'yaxis'}`
 - 每条 trace 与不分组计划的曲线一一对应；重复调用生成新的 Figure
+- 每个键一张独立的图（分离分组、xy、双 Y 轴），图里只有自己这页的 trace，全部显示、没有滑块
 - 合并模式用组首色
 - 分组样式翻译到 trace：`'dash'` → `line.dash`；`(3, 5)` 按线宽（3 磅 → 像素）换算成像素；`'square'` → `marker.symbol` 且 `mode` 变 `'lines+markers'`；RGB → `'rgb(255,0,0)'`；写了 marker 时点色等于线色
 - 散点、柱状图也按计划上色（`go.Bar` 只写 marker 颜色）
@@ -408,29 +417,29 @@ python -m pytest -q --basetemp $plotlibTestRun
 
 **回调与滑块**
 
-- 按轴回调只拿到这根轴的东西：左右轴回调分别收 `('yaxis', fig)`、`('yaxis2', fig)`，线回调只有这根轴上的 trace，
+- 按轴回调只拿到这张图、这根轴的东西：左右轴回调分别收 `('yaxis', fig)`、`('yaxis2', fig)`，线回调只有这根轴上的 trace，
   图例回调 `[fig.layout.legend]`（回归：三种回调曾都只收 `fig`）；双 Y 轴的整图回调拿到 Plotly 配置里的轴名（用 `fig.layout['yaxis2']` 改右轴）
-- `DataPlotter.add_slider`：`single` / `cumulative` 的档位与可见性、档位标签和标题是样品名（标题用带点的路径 `'title.text'`）、重复添加只保留一个；默认外观与 `slider_formatter` 覆盖；名称太长时隐藏刻度标签
-- 报错：未绘图、图中没有曲线、`mode` 写错（不改动已有的图）、matplotlib 后端
+- `PlotlyFigures.add_slider`：原地修改并返回容器里那张图；`single` / `cumulative` 的档位与可见性、档位标签和标题是样品名（标题用带点的路径 `'title.text'`）、重复添加只保留一个；默认外观与 `slider_formatter` 覆盖；名称太长时隐藏刻度标签
+- 报错：图中没有曲线、`mode` 写错（不改动已有的图）。L44 起「未绘图」「matplotlib 后端」不会再出现（拿到结果才能加滑块，`MatplotlibFigures` 没有这个方法）
 - 两种滑块只管计划登记的曲线：整图回调加的参考线不分档，每档保持原来的显隐（含 `'legendonly'`）（回归：翻页滑块曾每档隐藏它，曲线滑块曾多出一档；55576fb 复审 4）
 
-**多页与翻页滑块（6.8）**
+**翻页（L44 起，2026-12-05）**
 
-- 分组分离模式：两页共用一个 Figure、共 4 条 trace，每页的 `artists` 只有自己那页的；刚画完只显示第一页
-- 每页就是那张计划：同一样品在 A、B 两页是两条 trace，各用各组的样式，颜色按样品（两页同色）
-- xy、双 Y 轴每个样品一页（后端只认计划，不认绘图方法）；只有一张计划的多线图不分页、全部显示
-- 多页时按轴回调、整图回调对整个 Figure 只调一次，线回调拿到这根轴上所有页的 trace
-- `add_page_slider`：每页一档，档位标签是组名 / 样品名；翻页时 `'title.text'`、`'legend.title.text'` 换成这一页的；
-  `single`（默认）/ `cumulative` 两种模式；当前值默认不加前缀；重复添加只保留一个；`slider_formatter` 最后执行
-- 两种滑块用错 → `RuntimeError` 并提示该用哪个；`mode` 写错 → `ValueError`；未绘图 → `RuntimeError`；matplotlib → `NotImplementedError`
+- 每页就是那张计划：同一样品在 A、B 两页是两条 trace，各用各组的样式，颜色按样品（两页同色）；只有一张计划的多线图全部显示、没有滑块
+- 画图时回调每页各调一次，线回调只拿到这一页的 trace；单页翻页不再调用，累积翻页对合成图再调一次（线回调拿到所有页的 trace）
+- 单页翻页（默认 `'single'`）：`PlotlyPages` 的 `figures` 就是容器里的原图，没有合成图，各页不加滑块；各页设置可以不同（换进不同尺寸、单位的页也行）；传 `slider_formatter` 报错
+- 累积翻页（`'cumulative'`）：合成图是新对象，第 i 页的 trace 与第 i 张单图逐项相同（除 `visible`），第 i 档显示第 0～i 页，原图不动；
+  档位标签是组名 / 样品名，翻页时 `'title.text'`、`'legend.title.text'` 换成这一页的，当前值默认不加前缀，`slider_formatter` 最后执行，每次调用重新合成
+- 累积翻页时某页的后端、轴回调、整图回调、图尺寸或单位与第一页不同 → `ValueError` 并指出这一页；只有 `plotrange` 这类页级差异的可以合成
+- 页名：单页模式的 `labels` 与累积模式的档位标签都是组名 / 样品名
+- 两种滑块用错 → `RuntimeError` 并提示该用哪个；空容器翻页 → `RuntimeError`；`mode` 写错 → `ValueError`
 
 ### 两个后端对照 — `test_backend_parity.py`
 
 - 分组参数（两个后端各测一遍）：只接受 `Group` 对象，传字典 → `TypeError`；基于别的数据集的 `Group` → `ValueError`；不传时是建在本数据集上的空 `Group`
 - 计划里的版式、画法写错时，两个后端都明确报错（`ValueError`）
-- 结果同一形状（两个后端 × 原来的四种写法）：`figures` 的键是计划的 key，每张图（页）的线与 `spec.curves` 一一对应，`axes` 单轴 `{left}`、双 Y 轴 `{left, right}`
-- **同一个入口、同一个 `Group`，换后端**：多线、合并、分离、xy、双 Y 轴五种画法，图的 key 相同，每张图（Plotly 是每页）的曲线条数、顺序、标签、数据相同；
-  按页比较，不比 Figure 个数（多张计划时 Plotly 是一个 Figure 多页）
+- 结果同一形状（两个后端 × 原来的四种写法）：结果容器的键是计划的 key，每张图由对应的后端画出、线与 `spec.curves` 一一对应，`axes` 单轴 `{left}`、双 Y 轴 `{left, right}`
+- **同一个入口、同一个 `Group`，换后端**：多线、合并、分离、xy、双 Y 轴五种画法，图的 key 相同，每张图的曲线条数、顺序、标签、数据相同（两个后端都是每张计划一张图）
 - 按轴回调只作用在自己那根轴上（第三方审查 E）：只给右轴配范围和线色，左轴范围、左线颜色不变；
   给右轴配图例回调 → `ValueError`（一张图一个图例，归左轴）
 - 轴工厂没给 `ticks` 时不改刻度，仍是 `DataPlotter(ticks=TickStyle(width=5))` 的全局设置（回归：两个工厂曾写死 3；matplotlib 渲染后断言）
@@ -448,7 +457,12 @@ python -m pytest -q --basetemp $plotlibTestRun
 - 无侧边面板：画框尺寸等于图的尺寸；页面不出现滚动条；Plotly 的 `responsive` 默认关闭，图只由外壳整体缩放
 - 有侧边面板：画框宽 = 图宽 + 间距 + 面板宽；面板位于图之后、画框之内；网页标题经过 HTML 转义
 - 模板占位符全部填写，不残留 `$...`；用户传入的 `config` 会合并进去，且保留 `responsive: false`
+- 默认标题和页面根元素的 `lang` 跟随导出时的库语言，单张图和翻页网页都是
 - 写文件不修改传入的 Figure；与 Plotly 后端配合时（多线图默认 1000 × 800）画框为 1324 × 800
+- 翻页网页（单页翻页的 `PlotlyPages`）：各页的名字、各自的尺寸和图数据写进页面；Plotly.js 只引入一份（内嵌或 `'directory'`）；
+  `initial_page` 写成初始序号、默认第一页；占位符全部填写；各页的图节点带 `plotly-graph-div` 类名；
+  `initial_page` 不是页键（含布尔值）→ `KeyError`，单张图给 `initial_page` → `ValueError`
+- 累积翻页导出合成图，`initial_page` 让它停在那一档（滑块 `active`、标题），原合成图不变
 
 ### 实验脚本 — `test_scripts.py`
 

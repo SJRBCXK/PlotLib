@@ -17,6 +17,7 @@ os.environ.setdefault('QTWEBENGINE_CHROMIUM_FLAGS', '--disable-gpu')
 import pytest
 
 pytest.importorskip('PySide6')
+from plotlib.backends.plotly_backend import PlotlyPages  # noqa: E402
 from plotlib_gui.figure_windows import FigureWindows  # noqa: E402  先于 QApplication 导入 QtWebEngine
 from plotlib_gui.web_pages import page_server  # noqa: E402
 
@@ -140,6 +141,17 @@ def test_window_content_follows_backend(area):
         script = "typeof Plotly === 'undefined' ? 0 : document.querySelectorAll('.scatterlayer .trace').length"
         assert page_result(view, script) == traces, batch_id
         pages.append(page)
+
+    # 「全部页」：单页翻页的结果加载成翻页网页，只先画第一页，翻页条写着页名和页码；窗口按第一页的尺寸开
+    paged = PlotlyPages(keys=(0, 1), labels=('S0', 'S1'), mode='single', figures=(
+        go.Figure(go.Scatter(x=[0, 1], y=[0, 1]), layout={'width': 400, 'height': 300}),
+        go.Figure(go.Scatter(x=[0, 1], y=[1, 0]), layout={'width': 800, 'height': 500})))
+    figures.show((4, None), 'pages', paged)
+    window = live_windows(area)['pages']
+    script = ("typeof Plotly === 'undefined' ? '' : document.querySelectorAll('#fit-plot .plot-container').length"
+              " + '|' + document.getElementById('pager-label').textContent")
+    assert page_result(window.findChild(QWebEngineView), script) == '1|S0'
+    assert window.width() <= 400 + 50                    # 按第一页（400 宽）开窗，不是第二页的 800
     assert set(Path(tempfile.gettempdir()).glob('plotlib-gui-*')) == leftovers     # 没有在磁盘上留临时文件夹
 
     figures.close_batch(2)

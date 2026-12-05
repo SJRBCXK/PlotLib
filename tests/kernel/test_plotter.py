@@ -1,9 +1,9 @@
 """验证 DataPlotter 公开绘图入口及结果状态。
 
-用可控数据检查绘图范围、分图、轴和回调，同时覆盖失败操作是否保留原结果。
+用可控数据检查绘图范围、分图、轴和回调，同时覆盖结果容器和失败时是否留下图窗。
 
 思路（Step 5）：不看图、不比像素，而是检查 matplotlib 对象的属性。
-DataPlotter 把画出的东西都存在 self.figures 里（{计划的 key: DrawnFigure}，6.5 起四种方法同一形状），测试就从这里取：
+DataPlotter 的绘图方法返回结果容器（按计划的 key 取 DrawnFigure，四种方法同一形状），测试就从这里取：
   - 线的数据        line.get_xdata() / get_ydata()
   - 线型、颜色      line.get_linestyle() / get_color()
   - 坐标轴标题      ax.get_xlabel() / get_ylabel()
@@ -19,7 +19,7 @@ DataPlotter 把画出的东西都存在 self.figures 里（{计划的 key: Drawn
 S1 = S0 × 2，S2 = S0 × 3。
 """
 import re
-from typing import Any
+from typing import Any, assert_type
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -32,10 +32,11 @@ from numpy.typing import NDArray
 from conftest import raises_key, xy_curves
 
 from plotlib.dataset import DataSet
-from plotlib.errors import PlotlibValueError
+from plotlib.errors import PlotlibAttributeError, PlotlibKeyError, PlotlibTypeError, PlotlibValueError
 from plotlib.group import Group
 from plotlib.plot_spec import AxesFormatter, AxisStyle, Layer, LegendStyle, LineStyle
 from plotlib.plotter import DataPlotter
+from plotlib.style import Backend
 
 FREQ, ZS_RE, ZS_IM = 0, 1, 2      # 通道号
 
@@ -49,7 +50,7 @@ def legend_texts(ax):
 # ══════════════════════════════════════════════
 def test_by_all_labels(eis_dataset):
     """坐标轴标题取单位，图例取样品名。"""
-    ax = DataPlotter(eis_dataset, channel_x=FREQ, channel_y=ZS_RE).plot().figures['main'].axes['left']
+    ax = DataPlotter(eis_dataset, channel_x=FREQ, channel_y=ZS_RE).plot()['main'].axes['left']
 
     assert ax.get_xlabel() == 'Frequency(Hz)'
     assert ax.get_ylabel() == "Zs'(ohm)"
@@ -58,16 +59,15 @@ def test_by_all_labels(eis_dataset):
 
 def test_plotrange_limits_points(eis_dataset):
     """绘图点数上限截断参与绘制的数据。"""
-    plotter = DataPlotter(eis_dataset, plotrange=2).plot()
-    for line in plotter.figures['main'].artists:
+    figures = DataPlotter(eis_dataset, plotrange=2).plot()
+    for line in figures['main'].artists:
         assert len(line.get_xdata()) == 2
 
 
 def test_neglog_y(eis_dataset):
     """负对数：数据取绝对值后画，刻度文字再补回负号。Zs'' 全为负数，正好用来测。"""
     plotter = DataPlotter(eis_dataset, channel_x=FREQ, channel_y=ZS_IM)
-    plotter.plot(Layer(neglog_y=True))
-    m = plotter.figures['main']
+    m = plotter.plot(Layer(neglog_y=True))['main']
 
     np.testing.assert_array_equal(m.artists[0].get_ydata(), [1, 2, 3])
     assert m.axes['left'].yaxis.get_major_formatter()(2.0, 0) == '-2.00'
@@ -101,9 +101,9 @@ def artist_xy(
 ])
 def test_plot_kind(eis_dataset, kind, artist_type):
     """图层的画法决定画出的对象：类型对，且画的数据也对（只查类型的话，数据全画成 0 也能通过）。"""
-    plotter = DataPlotter(eis_dataset, channel_x=FREQ, channel_y=ZS_RE).plot(Layer(kind=kind))
+    figures = DataPlotter(eis_dataset, channel_x=FREQ, channel_y=ZS_RE).plot(Layer(kind=kind))
 
-    for k, artist in enumerate(plotter.figures['main'].artists):
+    for k, artist in enumerate(figures['main'].artists):
         assert isinstance(artist, artist_type)
         x, y = artist_xy(artist)
         np.testing.assert_allclose(x, [1, 10, 100])
@@ -118,7 +118,7 @@ def test_figsize(eis_dataset, figsize, expected):
     """构造时指定的 figsize 优先。为 None 时按分图方式使用默认尺寸。"""
     plotter = DataPlotter(eis_dataset, groups=Group(eis_dataset, {'A': {'num': [0, 1]}}), figsize=figsize)
     for by, size in expected.items():
-        drawn = next(iter(plotter.plot(by=by).figures.values()))
+        drawn = next(iter(plotter.plot(by=by).values()))
         assert tuple(drawn.fig.get_size_inches()) == size, by
 
 
@@ -140,7 +140,7 @@ def test_formatters_are_called(eis_dataset):
 
     m = DataPlotter(eis_dataset).plot(
         formatters=AxesFormatter(axes=axes_formatter, lines=lines_formatter, legend=legend_formatter),
-    ).figures['main']
+    )['main']
 
     assert received['axes'] == (m.axes['left'], m.fig)
     assert received['lines'] == m.artists
@@ -156,7 +156,7 @@ def test_legend_follows_lines_formatter(eis_dataset):
         for line in lines:
             line.set_linestyle('--')
 
-    ax = DataPlotter(eis_dataset).plot(formatters=AxesFormatter(lines=dashed)).figures['main'].axes['left']
+    ax = DataPlotter(eis_dataset).plot(formatters=AxesFormatter(lines=dashed))['main'].axes['left']
     assert [h.get_linestyle() for h in ax.get_legend().legend_handles] == ['--'] * 3
 
 
@@ -167,7 +167,7 @@ def test_legend_stays_in_place_after_lines_formatter(eis_dataset, by):
     曾把已是像素坐标的锚点再按坐标轴换算一次，图例被移到画布外几十万像素处。渲染后才看得出来。
     """
     def legend_after_draw(**kwargs):
-        drawn = next(iter(DataPlotter(eis_dataset).plot(by=by, **kwargs).figures.values()))
+        drawn = next(iter(DataPlotter(eis_dataset).plot(by=by, **kwargs).values()))
         drawn.fig.canvas.draw()
         legend = drawn.axes['left'].get_legend()
         return legend.get_window_extent().p0, legend.get_draggable()
@@ -196,9 +196,9 @@ def make_groups(dataset):
 ], ids=['separate', 'merge'])
 def test_one_figure_per_spec(eis_dataset, merge, expected):
     """计划里每张 FigureSpec 画成一张 matplotlib 图：figures 的键是 FigureSpec.key，每张图的线与计划的曲线一一对应。"""
-    plotter = DataPlotter(eis_dataset, groups=make_groups(eis_dataset)).plot(by='group', merge_groups=merge)
+    figures = DataPlotter(eis_dataset, groups=make_groups(eis_dataset)).plot(by='group', merge_groups=merge)
 
-    assert {key: [c.sample_idx for c in xy_curves(drawn)] for key, drawn in plotter.figures.items()} == expected
+    assert {key: [c.sample_idx for c in xy_curves(drawn)] for key, drawn in figures.items()} == expected
     assert len(plt.get_fignums()) == len(expected)
 
 
@@ -216,7 +216,7 @@ def test_group_style_translated(eis_dataset, style, expected):
     自定义虚线的翻译见 test_style.py（matplotlib 的 get_linestyle 对任何虚线都返回 '--'，看不出段长）。
     """
     groups = Group(eis_dataset, {'A': {'num': [0, 1], **style}})
-    lines = DataPlotter(eis_dataset, groups=groups).plot(by='group').figures['A'].artists
+    lines = DataPlotter(eis_dataset, groups=groups).plot(by='group')['A'].artists
     getters = {
         'linestyle': lambda line: line.get_linestyle(),
         'marker':    lambda line: line.get_marker(),
@@ -234,8 +234,8 @@ def test_group_style_translated(eis_dataset, style, expected):
 def test_group_without_linestyle_uses_default_linestyle(eis_dataset, linestyle, expected):
     """分组没写线型时用绘图器的全局线型 lines=LineStyle(linestyle=...)（经 rc_context 生效）。"""
     groups = Group(eis_dataset, {'A': {'num': [0, 1]}})
-    plotter = DataPlotter(eis_dataset, groups=groups, lines=LineStyle(linestyle=linestyle)).plot(by='group')
-    assert all(a.get_linestyle() == expected for a in plotter.figures['A'].artists)
+    figures = DataPlotter(eis_dataset, groups=groups, lines=LineStyle(linestyle=linestyle)).plot(by='group')
+    assert all(a.get_linestyle() == expected for a in figures['A'].artists)
 
 
 def test_global_lines_and_standard_words(eis_dataset):
@@ -243,10 +243,10 @@ def test_global_lines_and_standard_words(eis_dataset):
     全局的线 lines=LineStyle(...)（原 line_width / linestyle 参数）：默认实线、线宽 3；只写要改的，其余沿用默认；
     只收标准写法（后端写法 '-' 报错）；不收颜色（颜色按样品配色）。
     """
-    lines = DataPlotter(eis_dataset).plot().figures['main'].artists
+    lines = DataPlotter(eis_dataset).plot()['main'].artists
     assert all((line.get_linestyle(), line.get_linewidth()) == ('-', 3) for line in lines)
 
-    lines = DataPlotter(eis_dataset, lines=LineStyle(linestyle='dash')).plot().figures['main'].artists
+    lines = DataPlotter(eis_dataset, lines=LineStyle(linestyle='dash')).plot()['main'].artists
     assert all((line.get_linestyle(), line.get_linewidth()) == ('--', 3) for line in lines)
 
     with pytest.raises(ValueError):
@@ -258,11 +258,11 @@ def test_global_lines_and_standard_words(eis_dataset):
 def test_lines_formatter_overrides_group_style(eis_dataset):
     """优先级：默认样式 < 分组样式 < 用户 formatter（formatter 最后执行）。"""
     from plotlib.formatters import make_lines_formatter
-    plotter = DataPlotter(eis_dataset, groups=make_groups(eis_dataset)).plot(
+    figures = DataPlotter(eis_dataset, groups=make_groups(eis_dataset)).plot(
         by='group',
         formatters=AxesFormatter(lines=make_lines_formatter(LineStyle(linestyle='dashdot'))),
     )
-    for drawn in plotter.figures.values():
+    for drawn in figures.values():
         assert all(a.get_linestyle() == '-.' for a in drawn.artists)
 
 
@@ -279,10 +279,10 @@ def test_by_group_without_groups_raises(eis_dataset):
 # ══════════════════════════════════════════════
 def test_by_sample_xy(eis_dataset):
     """按样品分图时使用对应的 X、Y 通道。"""
-    plotter = DataPlotter(eis_dataset).plot(Layer(ZS_RE, ZS_IM), by='sample')
+    figures = DataPlotter(eis_dataset).plot(Layer(ZS_RE, ZS_IM), by='sample')
 
-    assert list(plotter.figures) == [0, 1, 2]           # 以样品号为键
-    s1 = plotter.figures[1]
+    assert list(figures) == [0, 1, 2]           # 以样品号为键
+    s1 = figures[1]
     np.testing.assert_array_equal(s1.artist(1).get_xdata(), [20, 40, 60])
     np.testing.assert_array_equal(s1.artist(1).get_ydata(), [-2, -4, -6])
     assert s1.axes['left'].get_xlabel() == "Zs'(ohm)"
@@ -291,8 +291,8 @@ def test_by_sample_xy(eis_dataset):
 
 def test_by_sample_keeps_default_color(eis_dataset):
     """一张图只有一条线，不按样品换色：仍是 matplotlib 默认颜色序列的第一个色（计划里色带位置为 None）。"""
-    plotter = DataPlotter(eis_dataset).plot(Layer(ZS_RE, ZS_IM), by='sample')
-    for drawn in plotter.figures.values():
+    figures = DataPlotter(eis_dataset).plot(Layer(ZS_RE, ZS_IM), by='sample')
+    for drawn in figures.values():
         [line] = drawn.artists
         assert to_rgba(line.get_color()) == to_rgba('#1f77b4')
 
@@ -304,9 +304,9 @@ def test_by_sample_keeps_default_color(eis_dataset):
 def test_figsize_xy_and_dual_y(eis_dataset, figsize, expected):
     """显式图形尺寸同时适用于 XY 和双 Y 轴图。"""
     plotter = DataPlotter(eis_dataset, figsize=figsize)
-    xy = plotter.plot(Layer(ZS_RE, ZS_IM), by='sample').figures[0].fig
+    xy = plotter.plot(Layer(ZS_RE, ZS_IM), by='sample')[0].fig
     assert tuple(xy.get_size_inches()) == expected
-    dual = plotter.plot([Layer(0, 1), Layer(FREQ, ZS_IM, side='right')], by='sample').figures[0].fig
+    dual = plotter.plot([Layer(0, 1), Layer(FREQ, ZS_IM, side='right')], by='sample')[0].fig
     assert tuple(dual.get_size_inches()) == expected
 
 
@@ -316,10 +316,10 @@ def test_figsize_xy_and_dual_y(eis_dataset, figsize, expected):
 def test_dual_y(eis_dataset):
     # 两侧故意用不同的 X 列：用同一列的话，右轴错用左轴的 X 也看不出来
     """双 Y 轴曲线分别绑定正确的 X、Y 通道和坐标轴。"""
-    plotter = DataPlotter(eis_dataset).plot([Layer(FREQ, ZS_RE), Layer(ZS_RE, ZS_IM, side='right')], by='sample')
+    figures = DataPlotter(eis_dataset).plot([Layer(FREQ, ZS_RE), Layer(ZS_RE, ZS_IM, side='right')], by='sample')
 
-    assert list(plotter.figures) == [0, 1, 2]
-    s0 = plotter.figures[0]
+    assert list(figures) == [0, 1, 2]
+    s0 = figures[0]
     np.testing.assert_array_equal(s0.artist(0).get_xdata(), [1, 10, 100])
     np.testing.assert_array_equal(s0.artist(0).get_ydata(), [10, 20, 30])
     np.testing.assert_array_equal(s0.artist(0, 'right').get_xdata(), [10, 20, 30])
@@ -333,13 +333,13 @@ def test_dual_y(eis_dataset):
 def test_dual_y_figure_formatter(eis_dataset):
     """整图回调 (fig, axes)：每个样品调用一次，拿到这张图和左右两根轴（原 custom_formatter(ax1, ax2, fig)）。"""
     received = []
-    plotter = DataPlotter(eis_dataset).plot(
+    figures = DataPlotter(eis_dataset).plot(
         [Layer(0, 1), Layer(FREQ, ZS_IM, side='right')],
         by='sample',
         figure_formatter=lambda fig, axes: received.append((fig, axes)),
     )
     assert len(received) == 3
-    first = plotter.figures[0]
+    first = figures[0]
     assert received[0] == (first.fig, first.axes) and set(first.axes) == {'left', 'right'}
 
 
@@ -352,14 +352,14 @@ def test_artist_lookup_by_sample(eis_dataset):
     找不到 → KeyError。
     """
     group = DataPlotter(eis_dataset, groups=make_groups(eis_dataset)).plot(by='group')
-    np.testing.assert_array_equal(group.figures['B'].artist(1).get_ydata(), [20, 40, 60])
+    np.testing.assert_array_equal(group['B'].artist(1).get_ydata(), [20, 40, 60])
 
-    dual = DataPlotter(eis_dataset).plot([Layer(0, 1), Layer(FREQ, ZS_IM, side='right')], by='sample').figures[0]
+    dual = DataPlotter(eis_dataset).plot([Layer(0, 1), Layer(FREQ, ZS_IM, side='right')], by='sample')[0]
     assert dual.artist(0).get_color() == 'red'
     assert dual.artist(0, 'right').get_color() == 'blue'
 
     with pytest.raises(KeyError):
-        group.figures['A'].artist(2)            # 样品 2 不在 A 组
+        group['A'].artist(2)            # 样品 2 不在 A 组
 
 
 def test_group_color_applies_to_scatter(eis_dataset):
@@ -368,7 +368,7 @@ def test_group_color_applies_to_scatter(eis_dataset):
     以前只对折线生效（先用色带色画，再只给折线覆盖样式）。柱状图的颜色在 plot_bars（第 4 节第二步）测。
     """
     groups = Group(eis_dataset, {'A': {'num': [0, 1], 'color': (255, 0, 0)}})
-    artist = DataPlotter(eis_dataset, groups=groups).plot(Layer(kind='scatter'), by='group').figures['A'].artist(0)
+    artist = DataPlotter(eis_dataset, groups=groups).plot(Layer(kind='scatter'), by='group')['A'].artist(0)
     np.testing.assert_allclose(artist.get_facecolor()[0][:3], (1.0, 0.0, 0.0))
 
 
@@ -393,7 +393,7 @@ def test_neglog_x(eis_dataset):
     它要渲染时收到刻度位置才写得出数字，所以先渲染再看刻度文字。
     """
     plotter = DataPlotter(eis_dataset, channel_x=ZS_IM, channel_y=ZS_RE)
-    m = plotter.plot(Layer(neglog_x=True)).figures['main']
+    m = plotter.plot(Layer(neglog_x=True))['main']
 
     np.testing.assert_array_equal(m.artists[0].get_xdata(), [1, 2, 3])
     m.fig.canvas.draw()
@@ -412,7 +412,7 @@ def test_neglog_both_axes_keep_their_own_format(eis_dataset):
     ax = DataPlotter(eis_dataset, channel_x=ZS_IM, channel_y=ZS_IM).plot(
         Layer(neglog_x=True, neglog_y=True),
         formatters=AxesFormatter(axes=fmt),
-    ).figures['main'].axes['left']
+    )['main'].axes['left']
 
     assert ax.xaxis.get_major_formatter()(2.0, 0) == '-2.0'
     assert ax.yaxis.get_major_formatter()(2.0, 0) == '-2.000'
@@ -435,7 +435,7 @@ def test_neglog_ticks_render_numbers(eis_dataset, draw, axis):
     曾只包装了默认格式器的调用，它收不到本轮的刻度位置，渲染出来只剩 '-'。
     双 Y 轴左右共用 X 轴：只加一次负号（'x2' 在约定里是上轴，不作用在共用的 X 轴上，与 Plotly 一致）。
     """
-    drawn = draw(eis_dataset).figures[0]
+    drawn = draw(eis_dataset)[0]
     drawn.fig.canvas.draw()
     texts = [t.get_text() for t in getattr(drawn.axes['left'], f'get_{axis}ticklabels')() if t.get_text()]
     assert texts and all(re.fullmatch(NEGATIVE_NUMBER, t) for t in texts), texts
@@ -460,7 +460,7 @@ def test_neglog_log_axis_has_no_lone_minus():
         ax.yaxis.set_minor_formatter(LogFormatterSciNotation())
 
     drawn = next(iter(DataPlotter(dataset).plot(Layer(0, 1, neglog_y=True),
-                                                formatters=AxesFormatter(axes=log_y)).figures.values()))
+                                                formatters=AxesFormatter(axes=log_y)).values()))
     drawn.fig.canvas.draw()
     texts = [label.get_text() for label in drawn.axes['left'].get_yticklabels(which='both')]
     assert '' in texts and '-' not in texts, texts          # 确实有空标签，并且没被补成孤立的负号
@@ -502,7 +502,7 @@ def test_backend_choice(eis_dataset):
     assert DataPlotter(eis_dataset).backend.name == 'matplotlib'
     assert DataPlotter(eis_dataset, backend='plotly').backend.name == 'plotly'
     with pytest.raises(ValueError, match='matplotlib'):
-        DataPlotter(eis_dataset, backend='pie')
+        DataPlotter(eis_dataset, backend='pie')  # pyright: ignore[reportArgumentType, reportCallIssue]
 
 
 def test_font_family_lists(eis_dataset, monkeypatch):
@@ -556,9 +556,9 @@ def draw_layout(dataset, layout):
     """按版式各画一张图，返回 (DrawnFigure, 左轴, 右轴或 None)。"""
     plotter = DataPlotter(dataset, channel_x=FREQ, channel_y=ZS_RE)
     drawn = {
-        'multiline': lambda: plotter.plot().figures['main'],
-        'xy':        lambda: plotter.plot(Layer(ZS_RE, ZS_IM), by='sample').figures[0],
-        'dual_y':    lambda: plotter.plot([Layer(0, 1), Layer(FREQ, ZS_IM, side='right')], by='sample').figures[0],
+        'multiline': lambda: plotter.plot()['main'],
+        'xy':        lambda: plotter.plot(Layer(ZS_RE, ZS_IM), by='sample')[0],
+        'dual_y':    lambda: plotter.plot([Layer(0, 1), Layer(FREQ, ZS_IM, side='right')], by='sample')[0],
     }[layout]()
     return drawn, drawn.axes['left'], drawn.axes.get('right')
 
@@ -612,8 +612,8 @@ def test_layout_y_title_inside_figure():
         data = DataSet().form_array(np.column_stack([np.arange(5.0), np.linspace(0, ymax, 5)]),
                                     ['S0'] * 2, ['x', 'Y(unit)'], 0, repeat_times=2)
         plotter = DataPlotter(data)
-        for layout, drawn in (('multiline', plotter.plot().figures['main']),
-                              ('xy', plotter.plot(Layer(0, 1), by='sample').figures[0])):
+        for layout, drawn in (('multiline', plotter.plot()['main']),
+                              ('xy', plotter.plot(Layer(0, 1), by='sample')[0])):
             drawn.fig.canvas.draw()
             title = drawn.axes['left'].yaxis.label.get_window_extent()
             assert title.x0 >= 0, (layout, ymax, title.x0)
@@ -657,7 +657,7 @@ def test_global_styles_override_preset(eis_dataset):
     """
     from plotlib.plot_spec import FrameStyle
 
-    ax = DataPlotter(eis_dataset, frame=FrameStyle(top=True), legend=LegendStyle(position='upper left')).plot().figures['main'].axes['left']
+    ax = DataPlotter(eis_dataset, frame=FrameStyle(top=True), legend=LegendStyle(position='upper left')).plot()['main'].axes['left']
     assert ax.spines['top'].get_visible() and not ax.spines['right'].get_visible()
     legend = ax.get_legend()
     assert legend._loc == 2 and legend.get_draggable()        # 2 = 'upper left'；拖动来自预设
@@ -675,7 +675,7 @@ def test_axes_formatter_keeps_preset_tick_format(eis_dataset):
 
     ax = DataPlotter(eis_dataset).plot(
         formatters=AxesFormatter(axes=make_axes_formatter(x=AxisStyle(scale='log'))),
-    ).figures['main'].axes['left']
+    )['main'].axes['left']
     assert ax.get_xscale() == 'log'
     assert isinstance(ax.xaxis.get_major_formatter(), LogFormatterSciNotation)
     assert ax.yaxis.get_major_formatter()(1.234, 0) == '1.23'
@@ -715,7 +715,7 @@ def test_dual_y_legend_follows_right_lines_and_keeps_legend_formatter(eis_datase
             'left': AxesFormatter(legend=make_legend_formatter(LegendStyle(font_size=7))),
             'right': AxesFormatter(lines=make_lines_formatter(LineStyle(color='green'))),
         },
-    ).figures[0]
+    )[0]
     legend = drawn.axes['left'].get_legend()
 
     assert [h.get_color() for h in legend.legend_handles] == ['red', 'green']
@@ -736,7 +736,7 @@ def drawn_ticks(drawn, side='left', axis='x'):
 
 def test_ticks_default(eis_dataset):
     """默认：主刻度 6 × 3 磅、朝外；线性轴也显示次刻度（3 磅长），次刻度不写文字。"""
-    major, minor_locs, minor_labels = drawn_ticks(DataPlotter(eis_dataset).plot().figures['main'])
+    major, minor_locs, minor_labels = drawn_ticks(DataPlotter(eis_dataset).plot()['main'])
     assert {(t.tick1line.get_markersize(), t.tick1line.get_markeredgewidth()) for t in major} == {(6, 3)}
     assert minor_locs
     assert minor_labels == []
@@ -746,7 +746,7 @@ def test_ticks_global_settings(eis_dataset):
     """DataPlotter(ticks=...) 只写要改的，其余沿用默认：主刻度长 10（宽仍 3），刻度文字 12 磅 serif。"""
     from plotlib.plot_spec import TickStyle
 
-    drawn = DataPlotter(eis_dataset, ticks=TickStyle(length=10, label_size=12, label_font='serif')).plot().figures['main']
+    drawn = DataPlotter(eis_dataset, ticks=TickStyle(length=10, label_size=12, label_font='serif')).plot()['main']
     major, _, _ = drawn_ticks(drawn)
     assert {(t.tick1line.get_markersize(), t.tick1line.get_markeredgewidth()) for t in major} == {(10, 3)}
     label = drawn.axes['left'].xaxis.get_ticklabels()[0]
@@ -763,7 +763,7 @@ def test_ticks_local_minor_on_log_axis_overrides_global(eis_dataset):
 
     drawn = DataPlotter(eis_dataset, ticks=TickStyle(minor=False)).plot(
         formatters=AxesFormatter(axes=make_axes_formatter(x=AxisStyle(scale='log'), ticks=TickStyle(minor=True))),
-    ).figures['main']
+    )['main']
     assert drawn_ticks(drawn, axis='x')[1] != []          # 对数轴
     assert drawn_ticks(drawn, axis='y')[1] != []          # 轴工厂的 ticks 管这根轴的 X、Y 两个方向（线性轴本来就没问题）
 
@@ -778,7 +778,7 @@ def test_ticks_minor_switch_survives_scale_change(eis_dataset):
 
     drawn = DataPlotter(eis_dataset, ticks=TickStyle(minor=False)).plot(
         formatters=AxesFormatter(axes=make_axes_formatter(x=AxisStyle(scale='log'))),
-    ).figures['main']
+    )['main']
     assert drawn_ticks(drawn, axis='x')[1] == []
     assert drawn_ticks(drawn, axis='y')[1] == []
 
@@ -795,7 +795,7 @@ def test_minor_labels_on_log_axis(eis_dataset, minor_labels, check):
 
     drawn = DataPlotter(eis_dataset, ticks=TickStyle(minor_labels=minor_labels)).plot(
         formatters=AxesFormatter(axes=make_axes_formatter(x=AxisStyle(scale='log'))),
-    ).figures['main']
+    )['main']
     labels = drawn_ticks(drawn, axis='x')[2]
     assert check(labels), labels
 
@@ -807,13 +807,13 @@ def test_minor_labels_style_matplotlib_only(eis_dataset):
     """
     from plotlib.plot_spec import TickStyle
 
-    drawn = DataPlotter(eis_dataset, ticks=TickStyle(minor_labels='full', minor_label_size=8)).plot().figures['main']
+    drawn = DataPlotter(eis_dataset, ticks=TickStyle(minor_labels='full', minor_label_size=8)).plot()['main']
     _, _, labels = drawn_ticks(drawn, axis='y')
     assert labels
     sizes = {t.get_fontsize() for t in drawn.axes['left'].yaxis.get_minorticklabels() if t.get_text()}
     assert sizes == {8}
 
-    short = DataPlotter(eis_dataset, ticks=TickStyle(minor_labels='short')).plot().figures['main']
+    short = DataPlotter(eis_dataset, ticks=TickStyle(minor_labels='short')).plot()['main']
     assert drawn_ticks(short, axis='y')[2] == []
 
 
@@ -824,7 +824,7 @@ def test_appearance_dpi(eis_dataset):
 
     assert Appearance().dpi == 100
     assert MatplotlibBackend(Appearance(dpi=150), cmap=None).rc_params['figure.dpi'] == 150
-    fig = DataPlotter(eis_dataset, dpi=150).plot().figures['main'].fig
+    fig = DataPlotter(eis_dataset, dpi=150).plot()['main'].fig
     assert fig.dpi == 150
 
 
@@ -849,3 +849,112 @@ def test_failed_plot_closes_its_figure(eis_dataset):
         with pytest.raises(RuntimeError, match='boom'):
             plot()
         assert plt.get_fignums() == before
+
+
+# ══════════════════════════════════════════════
+# 结果容器（L44）：绘图方法返回按后端划分的结果，plotter 不存结果
+# ══════════════════════════════════════════════
+BACKENDS: tuple[Backend, ...] = ('matplotlib', 'plotly')
+
+
+def test_plot_returns_backend_figures(eis_dataset):
+    """
+    两种绘图方法按后端返回结果容器，plotter 上不留结果和滑块方法。
+    后端名是字面量时得到具体的容器类型，是变量时得到联合类型（``assert_type`` 由 pyright 检查）。
+    """
+    from plotlib.backends.matplotlib_backend import MatplotlibFigures
+    from plotlib.backends.plotly_backend import PlotlyFigures
+
+    assert_type(DataPlotter(eis_dataset).plot(), MatplotlibFigures)
+    assert_type(DataPlotter(eis_dataset, backend='plotly').plot_bars(0, reduce='mean'), PlotlyFigures)
+    for backend, expected in zip(BACKENDS, (MatplotlibFigures, PlotlyFigures)):
+        plotter = DataPlotter(eis_dataset, backend=backend)
+        assert_type(plotter.plot(), MatplotlibFigures | PlotlyFigures)
+        for figures, keys in ((plotter.plot(), ['main']), (plotter.plot(Layer(ZS_RE, ZS_IM), by='sample'), [0, 1, 2]),
+                              (plotter.plot_bars(0, reduce='mean'), ['main'])):
+            assert type(figures) is expected, backend
+            assert list(figures) == keys
+        for name in ('figures', 'add_slider', 'add_page_slider'):
+            assert not hasattr(plotter, name), (backend, name)
+
+
+def test_repeated_plots_are_independent(eis_dataset):
+    """同一个 plotter 用同一个键画两次：两次是不同的图，第一次的结果原样保留，Matplotlib 的图窗也没被关掉。"""
+    for backend in BACKENDS:
+        plotter = DataPlotter(eis_dataset, backend=backend)
+        first = plotter.plot()
+        first_fig = first['main'].fig
+        second = plotter.plot(Layer(FREQ, ZS_IM))
+
+        assert second['main'].fig is not first_fig
+        assert first['main'].fig is first_fig
+        assert (first['main'].spec.y_unit, second['main'].spec.y_unit) == ("Zs'(ohm)", "Zs''(ohm)")
+        if backend == 'matplotlib':
+            assert plt.fignum_exists(first_fig.number)
+
+
+def test_drawn_figure_describes_itself(eis_dataset):
+    """
+    每张结果记下画它的后端（带色带名，构造后不能改也不能删属性）、图尺寸、轴回调和整图回调。
+    轴回调存一份浅拷贝：画完再改传入的字典，结果不变。
+    """
+    def figure_formatter(_fig, _axes):
+        return None
+
+    for backend in BACKENDS:
+        fmt = AxesFormatter(lines=lambda _lines: None)
+        formatters = {'left': fmt}
+        plotter = DataPlotter(eis_dataset, cmap='viridis', figsize=(6, 4), backend=backend)
+        drawn = plotter.plot(formatters=formatters, figure_formatter=figure_formatter)['main']
+        formatters['left'] = AxesFormatter()
+
+        assert drawn.renderer is plotter.backend
+        assert drawn.renderer.cmap_name == 'viridis'
+        assert drawn.figsize == (6, 4)
+        assert drawn.formatters == {'left': fmt}
+        assert drawn.figure_formatter is figure_formatter
+        with raises_key(PlotlibAttributeError, 'backends.read_only', name='cmap_name'):
+            plotter.backend.cmap_name = 'jet'    # pyright: ignore[reportAttributeAccessIssue]
+        with raises_key(PlotlibAttributeError, 'backends.read_only', name='cmap_name'):
+            del plotter.backend.cmap_name        # pyright: ignore[reportAttributeAccessIssue]
+        assert drawn.renderer.cmap_name == 'viridis'      # 删不掉，属性还在
+
+        default = DataPlotter(eis_dataset, backend=backend).plot(Layer(ZS_RE, ZS_IM), by='sample')[0]
+        assert (default.renderer.cmap_name, default.figsize) == ('plasma', (12, 8))     # 没写时的色带和 by='sample' 的尺寸
+
+
+def test_replaced(eis_dataset):
+    """
+    换图返回新容器：键的顺序、``origin`` 和容器类型不变，原容器不受影响；容器本身不能直接改。
+    未知的键、另一个后端画的图都会报错。
+    """
+    plotter = DataPlotter(eis_dataset)
+    marker = object()
+    figures = plotter.backend.collect(list(plotter.plot(Layer(ZS_RE, ZS_IM), by='sample').values()), origin=marker)
+    other = plotter.plot(Layer(FREQ, ZS_IM), by='sample')
+
+    new = figures.replaced(1, other[1])
+    assert type(new) is type(figures)
+    assert list(new) == [0, 1, 2]
+    assert all(a is b for a, b in zip(new.values(), (figures[0], other[1], figures[2])))
+    assert new.origin is marker
+    assert figures[1] is not other[1]
+    with pytest.raises(TypeError):
+        figures[1] = other[1]    # pyright: ignore[reportIndexIssue]
+
+    with raises_key(PlotlibKeyError, 'figures.unknown_key', figure=9):
+        figures.replaced(9, other[0])
+    plotly_drawn = DataPlotter(eis_dataset, backend='plotly').plot(Layer(ZS_RE, ZS_IM), by='sample')[1]
+    with raises_key(PlotlibTypeError, 'figures.backend_mismatch'):
+        figures.replaced(1, plotly_drawn)
+
+
+def test_close_releases_all(eis_dataset):
+    """单张图用画它的后端关掉；``MatplotlibFigures.close()`` 关掉容器里的全部图窗，已关的再关也不报错。"""
+    figures = DataPlotter(eis_dataset).plot(Layer(ZS_RE, ZS_IM), by='sample')
+    numbers = [drawn.fig.number for drawn in figures.values()]
+
+    figures[0].renderer.close(figures[0])
+    assert [plt.fignum_exists(n) for n in numbers] == [False, True, True]
+    figures.close()
+    assert not any(plt.fignum_exists(n) for n in numbers)

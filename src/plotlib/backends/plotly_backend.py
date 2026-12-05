@@ -7,9 +7,9 @@
 可通过 ``fig.layout[轴名]`` 访问。
 """
 import unicodedata
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import Any, Literal, cast
+from typing import Any, Literal, Self, cast
 
 import numpy as np
 import plotly.colors as plyc
@@ -85,6 +85,11 @@ class PlotlyPages:
     fig: go.Figure | None = None
 
 
+def _legend_entry(curve: LineSpec | ScatterSpec) -> dict:
+    """图例文字为 None 的曲线不进图例；其余照 Plotly 默认（不写 showlegend，保持原有输出）。"""
+    return {} if curve.label is not None else {'showlegend': False}
+
+
 def _page_label(spec: FigureSpec) -> str:
     """一页的名字：组名或样品名，没有名字时用图键。"""
     return spec.name if spec.name is not None else str(spec.key)
@@ -104,6 +109,7 @@ class PlotlyFigures(Figures):
     `~plotlib.plotter.DataPlotter` 的绘图方法在 ``backend='plotly'`` 时返回它。
     按图键取 `~plotlib.plot_spec.DrawnFigure`，用法见 `~plotlib.plot_spec.Figures`。
     每个图键是一张独立的图；只有一张图时可以加曲线滑块，多张图可以用 `add_page_slider` 翻页显示。
+    加过曲线滑块的图，用 `replaced` 换成编辑重画的图时，会按原来的模式和格式回调自动补装滑块。
 
     Examples
     --------
@@ -112,6 +118,25 @@ class PlotlyFigures(Figures):
     """
 
     backend_name = 'plotly'
+
+    def __init__(self, drawn: Mapping[str | int, DrawnFigure], *, origin: object = None):
+        super().__init__(drawn, origin=origin)
+        self._sliders: dict[str | int, tuple[SliderMode, Callable[[go.layout.Slider], object] | None]] = {}
+
+    def replaced(self, key: str | int, drawn: DrawnFigure) -> Self:
+        """
+        返回把图 *key* 换成 *drawn* 的新容器，原容器不变，规则见 `~plotlib.plot_spec.Figures.replaced`。
+
+        原来那张图加过曲线滑块时，在 *drawn* 上按原来的模式和格式回调补装（原地修改 *drawn* 的图），
+        新容器也记着这个滑块，之后再换图照样补装。
+        """
+        new = super().replaced(key, drawn)
+        new._sliders = dict(self._sliders)
+        if key in self._sliders:
+            mode, slider_formatter = self._sliders[key]
+            renderer = cast(PlotlyBackend, drawn.renderer)
+            renderer.add_slider(cast(go.Figure, drawn.fig), mode, slider_formatter, curves=drawn.artists)
+        return new
 
     def add_slider(self, mode: SliderMode = 'cumulative',
                    slider_formatter: Callable[[go.layout.Slider], object] | None = None) -> go.Figure:
@@ -149,9 +174,11 @@ class PlotlyFigures(Figures):
         self._check_curves()
         if len(self) != 1:
             raise PlotlibRuntimeError('plotter.slider_pages', count=len(self))
-        [drawn] = self.values()
+        [(key, drawn)] = self.items()
         renderer = cast(PlotlyBackend, drawn.renderer)
-        return renderer.add_slider(cast(go.Figure, drawn.fig), mode, slider_formatter, curves=drawn.artists)
+        fig = renderer.add_slider(cast(go.Figure, drawn.fig), mode, slider_formatter, curves=drawn.artists)
+        self._sliders[key] = (mode, slider_formatter)       # 换图（replaced）时按同样的设置补装
+        return fig
 
     def add_page_slider(self, mode: SliderMode = 'single',
                         slider_formatter: Callable[[go.layout.Slider], object] | None = None) -> PlotlyPages:
@@ -467,7 +494,7 @@ class PlotlyBackend(ReadOnlyAfterInit):
                 style = LineStyle(marker=self.appearance.lines.marker).updated(replace(curve.style, color=None))
                 native = translate_line_style(style, 'plotly', self.dpi, dash_width=self.line_width)
                 mode = 'lines+markers' if 'marker_symbol' in native else 'lines'
-                trace = go.Scatter(x=curve.x, y=curve.y, name=curve.label, mode=mode,
+                trace = go.Scatter(x=curve.x, y=curve.y, name=curve.label, mode=mode, **_legend_entry(curve),
                                    line=dict(color=color), marker=dict(color=color), **placement, **native)
             case ScatterSpec():
                 # 显式应用散点默认样式，避免继承模板中的折线样式。
@@ -497,7 +524,8 @@ class PlotlyBackend(ReadOnlyAfterInit):
                         # 标签经 meta 传入，不直接拼进模板：单位里的 %{...} 不会被当成模板替换掉；
                         # 标签、实体仍按 Plotly 的格式规则解释，和颜色条、坐标轴标题一致
                         native['meta'] = [label]
-                trace = go.Scatter(x=x, y=y, name=curve.label, mode='markers', **placement, **native)
+                trace = go.Scatter(x=x, y=y, name=curve.label, mode='markers', **_legend_entry(curve),
+                                   **placement, **native)
                 fig.add_trace(trace)
                 remember_fill(fig.data[-1], color)      # add_trace 会复制，要记在 Figure 里那一个上
                 mark_mapped(fig.data[-1], sizes=curve.sizes is not None, colors=mapped)

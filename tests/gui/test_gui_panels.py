@@ -261,6 +261,30 @@ def test_curve_form_preserves_plotly_accumulate_draft(app):
     assert len(changes) == change_count
 
 
+def test_curve_form_preserves_layer_ids_when_reordering(app):
+    """图层回填和提交沿用原标识，删除后新建的图层等待分配标识。"""
+    form = CurvePlotForm()
+    form.set_datasets([{"id": 1, "name": "data.csv"}])
+    form.set_channels([{"id": 0, "unit": ""}, {"id": 1, "unit": ""}])
+    values = form.values()
+    [layer] = values["layers"]
+    form.set_values({**values, "dataset": 1, "by": "sample", "layers": [
+        {**layer, "id": "L1", "y": 0}, {**layer, "id": "L2", "y": 1},
+    ]})
+    assert [layer.get("id") for layer in form.values()["layers"]] == ["L1", "L2"]
+
+    form.layers._down.click()
+    requests = []
+    form.plot_requested.connect(requests.append)
+    form._plot.click()
+    assert [(layer.get("id"), layer["y"]) for layer in requests[0]["layers"]] == [("L2", 1), ("L1", 0)]
+
+    form.layers._remove.click()
+    add = next(button for button in form.layers.findChildren(QPushButton) if button.text() == ui_text("layer.add"))
+    add.click()
+    assert [layer.get("id") for layer in form.values()["layers"]] == ["L2", None]
+
+
 def test_curve_form_default_size_shows_all_controls(app, monkeypatch):
     """默认表单大小能容纳主要绘图选项和底部按钮。"""
     original_font = app.font()

@@ -357,7 +357,7 @@ G4.5b 定义窗口状态三态，G4.5f 接入隐藏窗口及其目录显示。�
 | 类型 | 字段及类型 | 语义与对应 |
 | --- | --- | --- |
 | `ScatterMapValues` | `color: int \| None`、`size: int \| None`、`size_range: list[float]` | 两个通道键各自可空，范围恰好两个数，单位为磅。转为 `ScatterMap` 的范围元组。 |
-| `LayerValues` | `x: int \| None`、`y: int \| None`、`kind: str`、`side: str`、`neglog_x: bool`、`neglog_y: bool`、`mapping: ScatterMapValues \| None` | 通道的 `None` 沿用全局通道。`mapping=None` 表示没有映射。层序原样转为 `CurveRequest.layers`。 |
+| `LayerValues` | `x: int \| None`、`y: int \| None`、`kind: str`、`side: str`、`neglog_x: bool`、`neglog_y: bool`、`mapping: ScatterMapValues \| None`，可省 `id: str \| None` | 通道的 `None` 沿用全局通道。`mapping=None` 表示没有映射。层序原样转为 `CurveRequest.layers`。表单回传既有图层标识，重排时标识随图层移动。缺省或 `None` 表示待 Session 分配，接线随 D04 接入。 |
 | `ColorbarValues` | `cmap: str \| None`、`limits: list[float \| None]`、`scale: str \| None`、`title: str \| None` | 范围恰好两端，端点空表示自动。两端都空可统一转为 `ColorbarStyle.limits=None`。标题的 `None` 自动取列标题，空字符串隐藏标题。无颜色映射时仍保存设置，绘图翻译按现有规则忽略该设置。 |
 | `AxisValues` | 可省 `scale: str \| None`、`limits: list[float \| None] \| None`、`format: str \| None`、`scaler: float \| None`、`color: ColorValue \| None` | 对应 `AxisStyle`。范围恰好两端，某端为 `None` 表示自动，两端都空按无范围覆盖处理。 |
 | `LineValues` | 可省 `width: float \| None`、`linestyle: LineStyleValue \| None`、`marker: str \| None`、`marker_size: float \| None` | 对应曲线外观的 `LineStyle`，当前界面用样品配色和分组色。 |

@@ -6,6 +6,11 @@
 两种方法都返回本次绘图的只读结果容器。按图键取出 :class:`~plotlib.plot_spec.DrawnFigure`，
 再通过 ``.fig`` 访问原生图形。复用同一个绘图器时，每次调用返回各自的结果容器。
 
+静态类型检查时，给 ``backend`` 传入 ``"matplotlib"`` 或 ``"plotly"`` 字面量，
+可分别推断出 ``MatplotlibFigures`` 或 ``PlotlyFigures``。动态选择后端时，把变量标注为
+``plotlib.style.Backend``，即 ``Literal["matplotlib", "plotly"]``。此时返回类型是两者的联合，
+可用 ``isinstance`` 收窄。普通 ``str`` 变量需先校验并收窄为 ``Backend`` 才能通过类型检查。
+
 从 1.0 升级时，请把 ``plotter.plot(...).figures[key]`` 改为 ``plotter.plot(...)[key]``。
 原先分两步调用的代码可以用 ``figures = plotter.plot(...)`` 接住结果，再读取 ``figures[key]``。
 ``plot_bars()`` 同样迁移。Matplotlib 的结果可用 ``figures.close()`` 关闭其中的所有图窗。
@@ -98,6 +103,8 @@
 默认的 ``single`` 在网页中一次显示一张独立图，每页保留自己的坐标轴、单位和尺寸，``pages.fig`` 为 ``None``。
 ``cumulative`` 将各页重画到一张共享坐标轴的图 ``pages.fig``。第一档只显示第一页，之后每档在前一档上叠加一页。
 各页的轴、单位和外观等整图设置必须兼容。``slider_formatter`` 用于曲线滑块和累积翻页。
+直接对空的 ``PlotlyFigures`` 调用 ``add_page_slider()`` 会抛出 ``PlotlibRuntimeError``，
+错误键为 ``figures.page_slider_empty``。
 
 .. testcode:: plots
 

@@ -69,7 +69,7 @@ plan：绘图规则
 
 .. automodule:: plotlib.plot_spec
    :members:
-   :exclude-members: AxesFormatter, AxisStyle, BarStyle, ColorbarStyle, DrawnFigure, FrameStyle, Layer,
+   :exclude-members: AxesFormatter, AxisStyle, BarStyle, ColorbarStyle, DrawnFigure, Figures, FrameStyle, Layer,
                      LegendStyle, LineStyle, ScatterMap, ScatterStyle, TickStyle
    :no-index-entry:
 
@@ -97,6 +97,7 @@ backends：后端
 .. automodule:: plotlib.backends.matplotlib_backend
    :members:
    :private-members:
+   :exclude-members: MatplotlibFigures
    :no-index-entry:
 
 .. automodule:: plotlib.backends.matplotlib_styles
@@ -106,6 +107,7 @@ backends：后端
 .. automodule:: plotlib.backends.plotly_backend
    :members:
    :private-members:
+   :exclude-members: PlotlyFigures, PlotlyPages
    :no-index-entry:
 
 .. automodule:: plotlib.backends.plotly_styles

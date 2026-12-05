@@ -36,7 +36,7 @@ def plan(dataset, config=None, *, channel_x=0, channel_y=1, kind: CurveKind = 'l
     一个图层（默认通道 0 对通道 1 的折线）：有 config 时 by='group'，否则 by='all'。
     config 每次新建（Group 会原地格式化传入的配置）。
     """
-    from plotlib.plan import plan_figures
+    from plotlib.batch import plan_figures
 
     layer = Layer(channel_x, channel_y, kind=kind, neglog_x=neglog_x, neglog_y=neglog_y)
     return plan_figures(dataset, Group(dataset, config or {}), [layer], by='group' if config else 'all', **kwargs)
@@ -44,7 +44,7 @@ def plan(dataset, config=None, *, channel_x=0, channel_y=1, kind: CurveKind = 'l
 
 def per_sample(dataset, *layers, **kwargs):
     """每个样品一张图（by='sample'），画给出的各图层。"""
-    from plotlib.plan import plan_figures
+    from plotlib.batch import plan_figures
 
     return plan_figures(dataset, None, list(layers), by='sample', **kwargs)
 
@@ -169,7 +169,7 @@ def test_sparse_sample_ids_group_positions(sparse_dataset, merge, expected):
 @pytest.mark.parametrize("merge", [False, True], ids=['separate', 'merge'])
 def test_plan_does_not_modify_group(eis_dataset, merge):
     """生成计划只读分组：前后 group.to_config() 不变。后端不读 Group，所以只需在这里测。"""
-    from plotlib.plan import plan_figures
+    from plotlib.batch import plan_figures
 
     groups = Group(eis_dataset, overlap_config())
     before = groups.to_config()
@@ -405,7 +405,7 @@ def test_rules_follow_by_and_layers(eis_dataset):
         ('sample', None, [Layer(0, 1)], 'xy', False, None),
         ('sample', None, [Layer(0, 1), Layer(0, 2, side='right')], 'dual_y', False, 'S0'),
     ]
-    from plotlib.plan import plan_figures
+    from plotlib.batch import plan_figures
 
     for by, grouping, layers, layout, colored, title in cases:
         figure = plan_figures(eis_dataset, grouping, layers, by=by)[0]
@@ -425,7 +425,7 @@ def test_rules_follow_by_and_layers(eis_dataset):
 
 def test_plot_entry_checks(eis_dataset):
     """无效参数、未支持的组合及同轴负对数设置冲突均报错。"""
-    from plotlib.plan import plan_figures
+    from plotlib.batch import plan_figures
 
     groups = Group(eis_dataset, overlap_config())
     left, right = Layer(0, 1), Layer(0, 2, side='right')
@@ -452,6 +452,234 @@ def test_plot_entry_checks(eis_dataset):
 
 
 # ══════════════════════════════════════════════
+# 单图计划核心与批量包装（L41 第 1 步）
+#   批量包装：分图 → 逐张调用单图核心 → 统一计算共享范围；单图核心只认成员表，不认识分组
+# ══════════════════════════════════════════════
+def assert_same_spec(actual, expected, context):
+    """两份计划逐字段相同：图的每个字段，以及每条曲线的每个字段（数组按值比，NaN 视为相等）。"""
+    from dataclasses import fields
+
+    def same(a, b):
+        if isinstance(a, np.ndarray) or isinstance(b, np.ndarray):
+            return a is not None and b is not None and np.array_equal(a, b, equal_nan=True)
+        return a == b
+
+    for field in fields(expected):
+        if field.name == 'curves':
+            continue
+        assert getattr(actual, field.name) == getattr(expected, field.name), (context, field.name)
+    assert len(actual.curves) == len(expected.curves), context
+    for i, (a, b) in enumerate(zip(actual.curves, expected.curves)):
+        assert type(a) is type(b), (context, i)
+        for field in fields(b):
+            assert same(getattr(a, field.name), getattr(b, field.name)), (context, i, field.name)
+
+
+def test_figure_core_matches_batch(eis_dataset):
+    """
+    单图核心按批量给出的成员表和共享范围逐张重画，和批量的结果逐字段相同（八种情形）。
+
+    明确的预期值，保证这条测试分得出对错：
+    - 合并模式的成员：样品 1 归先写的 A 组，B 组的样品 2 用 B 组首样品 1 的色带位置；
+    - 分组映射：共享范围是大小 0～10、颜色 1～3；B 组只有样品 0（大小 10、颜色 3），
+      沿用共享范围时直径 16、颜色条 1～3；不给范围时按本图算，整列相同取中间直径，颜色范围撑开成 1.5～4.5。
+    """
+    from conftest import map_data
+
+    from plotlib.batch import plan_batch
+    from plotlib.plan import plan_figure
+    from plotlib.plot_spec import ColorbarStyle, ScatterMap, ScatterSpec
+
+    mapped = Layer(X, Y, kind='scatter', mapping=ScatterMap(size=SIZE, color=COLOR))
+    grouped_map = {'A': {'num': [3], 'color': 'red', 'marker': 'square'}, 'B': {'num': [0]}}
+    eis_cases = [
+        ('全部样品', dict(layers=[Layer(0, 1)], plotrange=2, legend_title='组 {name}')),
+        ('按样品', dict(layers=[Layer(0, 1)], by='sample')),
+        ('分离分组', dict(layers=[Layer(0, 1)], by='group', config=overlap_config())),
+        ('合并分组', dict(layers=[Layer(0, 1, kind='scatter')], by='group', config=overlap_config(),
+                       merge_groups=True)),
+        ('右轴', dict(layers=[Layer(0, 1), Layer(0, 2, side='right', neglog_y=True)], by='sample')),
+    ]
+    map_cases = [
+        ('散点过滤', dict(layers=[mapped])),
+        ('尺寸映射', dict(layers=[Layer(X, Y, kind='scatter', mapping=ScatterMap(size=SIZE, size_range=(2, 8)))],
+                       by='sample')),
+        ('分组映射', dict(layers=[mapped], by='group', config=grouped_map,
+                       colorbar=ColorbarStyle(cmap='magma'))),
+    ]
+    batches = {}
+    for name, kwargs in [(name, dict(kw, data=eis_dataset)) for name, kw in eis_cases] + \
+                        [(name, dict(kw, data=map_data())) for name, kw in map_cases]:
+        data = kwargs.pop('data')
+        config = kwargs.pop('config', None)
+        layers = kwargs.pop('layers')
+        groups = Group(data, config) if config is not None else None
+        batch = plan_batch(data, groups, layers, **kwargs)
+        assert [figure.key for figure in batch.figures] == \
+            [figure.key for figure in plan_figures_of(data, groups, layers, kwargs)], name
+        for figure in batch.figures:
+            alone = plan_figure(data, layers, batch.members[figure.key], key=figure.key, name=figure.name,
+                                layout=figure.layout, plotrange=kwargs.get('plotrange'),
+                                legend_title=kwargs.get('legend_title', 'auto'), colorbar=kwargs.get('colorbar'),
+                                ranges=batch.ranges)
+            assert_same_spec(alone, figure, (name, figure.key))
+        batches[name] = (batch, data, layers, kwargs)
+
+    merged, *_ = batches['合并分组']
+    assert [(m.sample, m.group_name, m.color_position) for m in merged.members['main']] == [
+        (0, 'A', 0.0), (1, 'A', 0.0), (2, 'B', 1 / 3)]
+
+    batch, data, layers, kwargs = batches['分组映射']
+    assert batch.ranges.sizes == ((0.0, 10.0),)
+    assert batch.ranges.colorbar == ColorbarStyle(cmap='magma', limits=(1, 3), scale='linear', title='T(K)')
+    shared = batch.figures[1]
+    alone = plan_figure(data, layers, batch.members['B'], key='B', name='B', layout=shared.layout,
+                        colorbar=kwargs['colorbar'])
+    def diameters(figure):
+        """每条散点的直径，保留两位小数。"""
+        scatters = [curve for curve in xy_curves(figure) if isinstance(curve, ScatterSpec)]
+        return [[round(float(d), 2) for d in curve.sizes] for curve in scatters if curve.sizes is not None]
+
+    assert diameters(shared) == [[16]]
+    assert diameters(alone) == [[MID]]
+    assert shared.colorbar is not None and shared.colorbar.limits == (1, 3)
+    assert alone.colorbar is not None and alone.colorbar.limits == (1.5, 4.5)
+
+
+def test_layer_ids(eis_dataset):
+    """
+    图层标识：没写的按位置补 '#0'、'#1'，写了的保留；每条曲线记下所属图层，重排后曲线跟着标识走。
+    标识为空、以 '#' 开头（留给库）、不是字符串、同一次绘图里重复都报错；相等比较不看标识。
+    """
+    from plotlib.errors import PlotlibTypeError
+    from plotlib.batch import plan_batch
+
+    def outline(batch):
+        """第一张图（样品 0）每条曲线的 (图层标识, Y 数据)。"""
+        return [(curve.layer_id, list(curve.y)) for curve in batch.figures[0].curves]
+
+    fit = Layer(0, 2, id='fit')                     # 样品 0 的 Zs'' 是 [-1, -2, -3]
+    batch = plan_batch(eis_dataset, None, [Layer(0, 1, kind='scatter'), fit], by='sample')
+    assert [layer.id for layer in batch.layers] == ['#0', 'fit']
+    assert outline(batch) == [('#0', [10, 20, 30]), ('fit', [-1, -2, -3])]
+    moved = plan_batch(eis_dataset, None, [fit, Layer(0, 1, kind='scatter', id='points')], by='sample')
+    assert outline(moved) == [('fit', [-1, -2, -3]), ('points', [10, 20, 30])]
+    assert Layer(0, 1, id='a') == Layer(0, 1)
+
+    for layer_id, error, key in [('', PlotlibValueError, 'plan.layer_id_invalid'),
+                                 ('#1', PlotlibValueError, 'plan.layer_id_invalid'),
+                                 (3, PlotlibTypeError, 'plan.layer_id_type')]:
+        with raises_key(error, key):
+            plan_batch(eis_dataset, None, [Layer(0, 1, id=layer_id)])    # pyright: ignore[reportArgumentType]
+    with raises_key(PlotlibValueError, 'plan.layer_id_duplicate', id='a'):
+        plan_batch(eis_dataset, None, [Layer(0, 1, id='a'), Layer(0, 2, id='a')], by='sample')
+
+
+def test_member_rows(eis_dataset):
+    """
+    成员的行数：从 0 数、前闭后开；int 是前 N 行，(起, 止) 是一段，止超出时截到末尾；写了就替换批次的 plotrange。
+    形状不对在构造时报错；计划时范围里没有一行 X、Y 都有限（越过数据末尾，或落在补齐的空行里）也报错。
+    样品 0 的频率是 [1, 10, 100]，选错行时 X 必然不同。
+    """
+    from conftest import map_data
+
+    from plotlib.errors import PlotlibTypeError
+    from plotlib.plan import plan_figure
+    from plotlib.plot_spec import FigureMember
+
+    def x_of(rows, plotrange=None, data=eis_dataset):
+        [curve] = xy_curves(plan_figure(data, [Layer(0, 1)], [FigureMember(0, rows=rows)], key='main',
+                                        layout='multiline', plotrange=plotrange))
+        return list(curve.x)
+
+    assert x_of(2) == [1, 10]
+    assert x_of((1, 3)) == [10, 100]
+    assert x_of((1, 9)) == [10, 100]
+    assert x_of(None, plotrange=1) == [1]
+    assert x_of((2, 3), plotrange=1) == [100]
+    import numpy
+    member = FigureMember(numpy.int64(0), rows=(numpy.int64(1), numpy.int64(3)))     # pyright: ignore[reportArgumentType]
+    rows = member.rows                                                                  # E11：NumPy 整数存成 int
+    assert isinstance(rows, tuple) and (type(member.sample), rows, type(rows[0])) == (int, (1, 3), int)
+
+    for rows in (0, -1, (2, 2), (3, 1), (-1, 2)):
+        with raises_key(PlotlibValueError, 'figures.member_rows'):
+            FigureMember(0, rows=rows)
+    for rows in (True, 1.5, (1,), (1.0, 2), 'a', (True, 2)):
+        with raises_key(PlotlibTypeError, 'figures.member_rows_type'):
+            FigureMember(0, rows=rows)      # pyright: ignore[reportArgumentType]
+    with raises_key(PlotlibValueError, 'figures.member_rows_empty', sample=0):
+        x_of((3, 5))
+    with raises_key(PlotlibValueError, 'figures.member_rows_empty', sample=0):
+        x_of((2, 3), data=map_data())       # 样品 0 只有 2 行，第 3 行是拼接时补的空行
+
+
+def test_member_hidden_snapshot(eis_dataset):
+    """
+    成员的隐藏快照（组名、色带位置、组样式）来自批次：replace 改行数和颜色后照样保留，repr 不显示，可通过只读属性读到。
+    合并模式里，样品的组样式取它所归的组。
+    """
+    from dataclasses import replace
+
+    from plotlib.batch import plan_batch
+    from plotlib.plot_spec import FigureMember
+
+    member = FigureMember(0, _group_name='A', _color_position=0.5, _group_style=LineStyle(linestyle='dash'))
+    changed = replace(member, rows=2, color='red')
+    assert (changed.group_name, changed.color_position, changed.group_style) == (
+        'A', 0.5, LineStyle(linestyle='dash'))
+    assert repr(changed) == "FigureMember(sample=0, rows=2, color='red')"
+
+    batch = plan_batch(eis_dataset, Group(eis_dataset, overlap_config()), [Layer(0, 1)], by='group',
+                       merge_groups=True)
+    assert [(m.sample, m.group_style) for m in batch.members['main']] == [
+        (0, LineStyle(linestyle='dash')), (1, LineStyle(linestyle='dash')), (2, LineStyle())]
+
+
+def test_figure_core_checks_members(eis_dataset):
+    """单图核心的单图检查（E8）：至少一个成员，样品不重复且在数据集里，画多个图层的图只能有一个成员。"""
+    from plotlib.plan import plan_figure
+    from plotlib.plot_spec import FigureMember
+
+    def plan_with(samples, layers=(Layer(0, 1),)):
+        plan_figure(eis_dataset, list(layers), [FigureMember(s) for s in samples], key='k', layout='multiline')
+
+    for samples, layers, key, values in [((), (Layer(0, 1),), 'plan.members_empty', {}),
+                                         ((0, 0), (Layer(0, 1),), 'plan.members_duplicate', {'sample': 0}),
+                                         ((0, 7), (Layer(0, 1),), 'plan.member_unknown', {'sample': 7}),
+                                         ((0, 1), (Layer(0, 1), Layer(0, 2)), 'plan.layers_single_member', {})]:
+        with raises_key(PlotlibValueError, key, figure='k', **values):
+            plan_with(samples, layers)
+    # E10：直接调用时也做图层检查
+    for layers, key in [((), 'plan.layers_empty'), ((Layer(0, 1, side='right'),), 'plan.left_layer_required'),
+                        ((Layer(0, 1, id='a'), Layer(0, 2, id='a')), 'plan.layer_id_duplicate'),
+                        ((Layer(0, 1, kind='bar'),), 'plan.kind_unknown')]:   # pyright: ignore[reportArgumentType]
+        with raises_key(PlotlibValueError, key):
+            plan_with((0,), layers)
+
+
+def test_single_figure_side_does_not_import_group():
+    """组只属于批次：单图核心 plan.py 和单图编辑 figure_editor.py 都不导入 group 模块（2026-12-05 方案 A）。"""
+    import ast
+    from pathlib import Path
+
+    import plotlib
+
+    package = Path(plotlib.__file__).parent
+    for name in ('plan.py', 'figure_editor.py'):
+        tree = ast.parse((package / name).read_text(encoding='utf-8'))
+        imported = {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module}
+        assert not {'group', 'plotlib.group'} & imported, name
+
+
+def plan_figures_of(data, groups, layers, kwargs):
+    """同样的参数直接调 plan_figures，确认批量包装和原入口给出同一组图。"""
+    from plotlib.batch import plan_figures
+
+    return plan_figures(data, groups, layers, **kwargs)
+
+
+# ══════════════════════════════════════════════
 # 柱状图计划的类别、系列和汇总规则
 # ══════════════════════════════════════════════
 def outline(figure):
@@ -465,7 +693,7 @@ def test_bar_table_layouts():
     4 种「类别 × 系列」组合（plotrange=2：样品 3 的 F 只取 [1, 3]，均值 2）。系列键是原通道号（channels=[1, 0]），
     样品按样品号排序，分组按配置顺序；G1 = {3, 0}，组内取样品汇总值的平均。
     """
-    from plotlib.plan import plan_bars
+    from plotlib.batch import plan_bars
 
     data = bar_data()
     groups = Group(data, {'G1': {'num': [3, 0]}, 'G2': {'num': [0]}})
@@ -530,7 +758,7 @@ def test_bar_table_layouts():
 
 def test_bar_errors():
     """误差：不用分组时是同一列多行之间的；用到分组时是组内各样品汇总值之间的；误差通道按原行对齐。"""
-    from plotlib.plan import plan_bars
+    from plotlib.batch import plan_bars
 
     data = bar_data()
 
@@ -616,7 +844,7 @@ def test_scatter_map_plan():
     """
     from conftest import map_data
 
-    from plotlib.plan import plan_figures
+    from plotlib.batch import plan_figures
     from plotlib.plot_spec import ColorbarStyle, Members, ScatterMap, ScatterSpec, ScatterStyle
 
     def mapped(mapping, by: Members = 'all', groups=None, data=None, **kwargs):
@@ -730,7 +958,7 @@ def test_scatter_map_entry_checks():
     """映射和颜色条写错时尽早报错，信息指出哪里写错（4.5「限制」一节）。"""
     from conftest import map_data
 
-    from plotlib.plan import plan_figures
+    from plotlib.batch import plan_figures
     from plotlib.plot_spec import ColorbarStyle, ScatterMap
 
     def scatter(**mapping):

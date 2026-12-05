@@ -31,7 +31,7 @@ def test_color_positions(sample_ids, expected):
 def test_resolve_groups_returns_same_object(eis_dataset):
     """合法的 Group 原样返回，不复制：绘图器和调用方看到的是同一个 Group。"""
     from plotlib.group import Group
-    from plotlib.plan import resolve_groups
+    from plotlib.batch import resolve_groups
 
     groups = Group(eis_dataset, {'A': {'num': [0, 1]}})
     assert resolve_groups(groups, eis_dataset) is groups

@@ -66,6 +66,7 @@ class _LayerEditor(QWidget):
     def __init__(self, channels: Sequence[ChannelItem], values: LayerValues):
         super().__init__()
         self._channels = channels
+        self._layer_id = values.get("id")
         self._x = ChoiceField()
         self._y = ChoiceField()
         self._kind = ChoiceField(ui_choices(_KINDS))
@@ -159,12 +160,15 @@ class _LayerEditor(QWidget):
                     _SIZE_DEFAULTS[1] if largest is None else largest,
                 ],
             }
-        return {
+        values: LayerValues = {
             "x": self._x.currentData(), "y": self._y.currentData(),
             "kind": kind, "side": self._side.currentData(),
             "neglog_x": self._neg_x.isChecked(), "neglog_y": self._neg_y.isChecked(),
             "mapping": mapping,
         }
+        if self._layer_id is not None:
+            values["id"] = self._layer_id
+        return values
 
     def summary(self) -> str:
         x = ui_text("common.default") if self._x.currentData() is None else str(self._x.currentData())

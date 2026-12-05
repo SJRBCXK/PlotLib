@@ -9,15 +9,17 @@
 """
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, fields, replace
-from typing import Any, ClassVar, Literal, Protocol, Self
+from numbers import Integral
+from typing import Any, ClassVar, Literal, Protocol, Self, TypeIs
 
 import numpy as np
 
-from .errors import PlotlibKeyError, PlotlibTypeError
+from .errors import PlotlibKeyError, PlotlibTypeError, PlotlibValueError
 
 type CurveKind = Literal['line', 'scatter']      # 一个图层的画法
 type Axis = Literal['left', 'right']
 type Members = Literal['all', 'group', 'sample']     # DataPlotter.plot 的分图方式
+type FigureKind = Literal['all', 'group', 'merged', 'sample']   # 图的身份里的分图方式（合并分组单列）
 type BarDimension = Literal['sample', 'group', 'channel']  # 柱状图的类别维度和系列维度
 type BarMode = Literal['group', 'stack']        # 并排、堆叠
 type Layout = Literal['multiline', 'xy', 'dual_y', 'bars']
@@ -428,8 +430,9 @@ class CurveBase:
 
     Parameters
     ----------
-    label : str
+    label : str or None
         图例文字：一般是样品名；双 Y 轴图是这条线的单位（样品名在图例标题里）。
+        None 表示这一项不进图例（单图编辑把图例文字写成 ``''`` 时）。
     group_name : str or None
         所属分组名；不分组时为 None。
     color_position : float or None
@@ -438,7 +441,7 @@ class CurveBase:
     axis : {'left', 'right'}, default: 'left'
         挂在哪根 Y 轴上；只有双 Y 轴图有 ``'right'``。
     """
-    label: str                  # 图例文字：样品名；双 Y 轴是这条线的单位（样品名在图例标题里）
+    label: str | None           # 图例文字：样品名；双 Y 轴是这条线的单位；None：不进图例
     group_name: str | None      # 不分组时为 None
     color_position: float | None    # 默认颜色在色带上的位置（合并模式已换成组首位置）；None：用后端默认色
     axis: Axis = 'left'         # 挂在哪根 Y 轴上；只有双 Y 轴图有 'right'
@@ -457,11 +460,14 @@ class LineSpec(CurveBase):
         已取好的数据（负对数时已取绝对值，``plotrange`` 已截断）。
     style : LineStyle, default: LineStyle()
         分组写了的样式（线型、标记、颜色）；没写的字段为 None。
+    layer_id : str or None, default: None
+        画出这条线的图层的标识（`Layer.id`），单图编辑按「样品号 × 图层标识」找到这条线。
     """
     sample_idx: int
     x: np.ndarray
     y: np.ndarray
     style: LineStyle = field(default_factory=LineStyle)     # 分组写了的样式；没写的字段为 None
+    layer_id: str | None = None
 
 
 @dataclass(kw_only=True)
@@ -483,6 +489,8 @@ class ScatterSpec(CurveBase):
         颜色映射：每个点的原始数值，按 ``FigureSpec.colorbar`` 的色带和范围着色；None 表示不映射颜色。
     color_unit : str or None, default: None
         颜色通道的列标题，悬停时标明颜色值（颜色条标题可能写成 ``''``）；None 表示不映射颜色。
+    layer_id : str or None, default: None
+        画出这组散点的图层的标识（`Layer.id`）。
     """
     sample_idx: int
     x: np.ndarray
@@ -491,6 +499,7 @@ class ScatterSpec(CurveBase):
     sizes: np.ndarray | None = None     # 每个点的直径（磅）
     colors: np.ndarray | None = None    # 每个点的颜色值（原始数值）
     color_unit: str | None = None       # 颜色通道的列标题（悬停用）
+    layer_id: str | None = None
 
 
 @dataclass(kw_only=True)
@@ -600,6 +609,10 @@ class Layer:
         共用的 X 轴的负号由左侧图层决定，右侧图层的 *neglog_x* 只把自己的数据取绝对值。
     mapping : ScatterMap, optional
         第三通道映射：用另一个通道决定点的颜色或大小，只有散点能写（见 `ScatterMap`）。
+    id : str, optional
+        图层的稳定标识，单图编辑按它找到这一层画出的曲线，图层重排后仍能对上。
+        不写时绘图方法按位置补成 ``'#0'``、``'#1'``……（只代表这一次绘图里的位置）；
+        自己写时不能为空、不能以 ``'#'`` 开头，同一次绘图里不能重复。相等比较不看它。
 
     Examples
     --------
@@ -614,6 +627,101 @@ class Layer:
     neglog_x: bool = False
     neglog_y: bool = False
     mapping: ScatterMap | None = None
+    id: str | None = field(default=None, compare=False)
+
+
+@dataclass(frozen=True)
+class FigureMember:
+    """
+    一张图里的一个成员（一个样品）：画哪个样品、取哪几行、用什么颜色。
+
+    批次决定的组名、色带位置和组样式作为隐藏快照放在下划线开头的字段里，由绘图方法填写，
+    `dataclasses.replace` 修改行数或颜色时照样保留，``repr`` 不显示，可以通过同名的只读属性读到。
+
+    Parameters
+    ----------
+    sample : int
+        样品号。
+    rows : int or tuple of int, optional
+        取哪几行，从 0 数、前闭后开（和 Python 切片相同）：``N`` 是前 N 行，``(起, 止)`` 是第 起～止-1 行，
+        止超出数据长度时截到末尾。写了就替换批次的 *plotrange*；None 沿用批次。
+    color : str, optional
+        成员颜色，作用到这个成员的所有曲线；None 沿用批次。
+
+    Raises
+    ------
+    TypeError
+        *rows* 不是整数，也不是两个整数组成的 tuple。
+    ValueError
+        *rows* 的整数小于 1，或 tuple 不满足 ``0 <= 起 < 止``。
+
+    Examples
+    --------
+    >>> FigureMember(0, rows=(2, 8))     # 第 3 到第 8 行
+    FigureMember(sample=0, rows=(2, 8), color=None)
+    """
+    sample: int
+    rows: int | tuple[int, int] | None = None
+    color: str | None = None
+    _group_name: str | None = field(default=None, repr=False)
+    _color_position: float | None = field(default=None, repr=False)
+    _group_style: LineStyle = field(default_factory=LineStyle, repr=False)
+
+    def __post_init__(self):
+        if _is_int(self.sample):
+            object.__setattr__(self, 'sample', int(self.sample))       # NumPy 整数存成 int
+        rows = self.rows
+        if rows is None:
+            return
+        if _is_int(rows):
+            if rows < 1:
+                raise PlotlibValueError('figures.member_rows', rows=rows)
+            object.__setattr__(self, 'rows', int(rows))
+            return
+        if not (isinstance(rows, tuple) and len(rows) == 2 and all(_is_int(end) for end in rows)):
+            raise PlotlibTypeError('figures.member_rows_type', rows=rows)
+        start, stop = int(rows[0]), int(rows[1])
+        if not 0 <= start < stop:
+            raise PlotlibValueError('figures.member_rows', rows=rows)
+        object.__setattr__(self, 'rows', (start, stop))
+
+    @property
+    def group_name(self) -> str | None:
+        """批次里这个样品所属的组名；不分组时为 None。"""
+        return self._group_name
+
+    @property
+    def color_position(self) -> float | None:
+        """批次给这个样品的色带位置；不按色带取色时为 None。"""
+        return self._color_position
+
+    @property
+    def group_style(self) -> LineStyle:
+        """批次里这个样品所属组的样式（线型、标记、颜色）；不分组时是空样式。"""
+        return self._group_style
+
+
+def _is_int(value: object) -> TypeIs[int]:
+    """是整数（含 NumPy 整数）而不是布尔值。"""
+    return isinstance(value, Integral) and not isinstance(value, (bool, np.bool_))
+
+
+@dataclass(frozen=True)
+class FigureRef:
+    """
+    一张图在一批结果里的身份：分图方式加图键。
+
+    总图和合并分组的图键都是 ``'main'``，身份不同，单图编辑的修改不会串到另一种图上。
+
+    Parameters
+    ----------
+    kind : {'all', 'group', 'merged', 'sample'}
+        分图方式：全部样品一张、每组一张、分组合并成一张、每个样品一张。
+    key : str or int
+        图键。
+    """
+    kind: FigureKind
+    key: str | int
 
 
 @dataclass

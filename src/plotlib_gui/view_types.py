@@ -114,7 +114,8 @@ class ScatterMapValues(TypedDict):
 
 
 class LayerValues(TypedDict):
-    """单个曲线图层的取数通道、画法、轴归属和散点映射。"""
+    """单个曲线图层的取数通道、画法、轴归属、散点映射和标识。"""
+    id: NotRequired[str | None]  # 缺省或 None 时由 Session 分配。
     x: int | None  # None 表示沿用全局 X 通道。
     y: int | None  # None 表示沿用全局 Y 通道。
     kind: str

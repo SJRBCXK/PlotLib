@@ -332,7 +332,7 @@ G4.5 接线时，状态统计、操作结果和批次摘要使用 Session 提供
 - **单图编辑**：双击轴区或使用工具栏进入，Plotly「全部页」视图先选真实页。编辑结果由单图队列记录。单独验收曲线成员与图层、柱图系列样式、撤销和复原，以及页面加载失败时保留旧画面并提示。
 - **Plotly 翻页**：`single` 由网页切换独立图，按需加载，每页保留自身设置。`cumulative` 将前若干页叠到同一套坐标轴，合成前检查兼容性。桌面「全部页」和导出共用 `build_fit_html`，以真实图键指定初始页。库接口和网页已定稿，L44 完成桌面接线后随 D04 接独立页目录、选页和编辑后的刷新。 [翻页定稿](../collab/threads/2026-12-05.md#d04-backend-page-view-interface) · [前端确认](../collab/threads/2026-12-05.md#d04-frontend-page-view-confirmed)
 
-两类窗口同属 D04。已定范围见 [12-05 后端确认](../collab/threads/2026-12-05.md#d04-backend-final)。窗口入口、回填、队列目标及冲突处理见 [前端开工前回复](../collab/threads/2026-12-05.md#d04-frontend-pre-refactor)，接口待两端确认。
+两类窗口同属 D04。已定范围见 [12-05 后端确认](../collab/threads/2026-12-05.md#d04-backend-final)，窗口入口见 [前端开工前回复](../collab/threads/2026-12-05.md#d04-frontend-pre-refactor)。L41 的[队列语义已定稿](../collab/threads/2026-12-05.md#d04-backend-queue-final)，前端表单已保留稳定图层标识。编辑窗口其余载荷与控件等 L41 的当前状态读取和预检接口交付后接入。
 
 <a id="正式导出"></a>
 

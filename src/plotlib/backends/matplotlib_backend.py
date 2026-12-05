@@ -9,6 +9,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import replace
 from typing import Any
 
+import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.backends.backend_agg import RendererAgg
@@ -103,6 +104,11 @@ class MatplotlibBackend(ReadOnlyAfterInit):
             'legend.frameon': legend.frame,
             'figure.dpi': appearance.dpi,
         }
+        # 构造时就检查外观（和 Plotly 后端一致）：图例、边框画图时还会合并版式预设，这里先按库默认翻译一次；
+        # rc 参数按 Matplotlib 自己的规则检查（字重、字号等）
+        translate_legend_style(legend, 'matplotlib')
+        translate_frame(DEFAULT_FRAME.updated(appearance.frame), 'matplotlib')
+        matplotlib.RcParams(self.rc_params)
         # 刻度（TickStyle）：翻译成 tick_params 等，画每张图时用到坐标轴上（见 matplotlib_styles.py）
         self.ticks = translate_ticks(DEFAULT_TICKS.updated(appearance.ticks), 'matplotlib', appearance.dpi)
         self.cmap_name = 'plasma' if cmap is None else cmap
@@ -405,7 +411,7 @@ class MatplotlibBackend(ReadOnlyAfterInit):
     _Y_AXIS_NAME = {'left': 'y', 'right': 'y2'}     # 线挂的轴（CurveBase.axis）→ 预设里的纵轴名
 
     def _apply_layout(self, fig, axes: dict, spec: FigureSpec, preset: LayoutPreset, legend: dict,
-                      entries: list[tuple[Any, str]]):
+                      entries: list[tuple[Any, str | None]]):
         """
         按版式预设设置图例、轴标题、轴样式和边距。
 
@@ -430,7 +436,7 @@ class MatplotlibBackend(ReadOnlyAfterInit):
             fig.subplots_adjust(**preset.margins)
 
     @staticmethod
-    def _make_legend(axes: dict, legend: dict, title: str | None, entries: list[tuple[Any, str]]):
+    def _make_legend(axes: dict, legend: dict, title: str | None, entries: list[tuple[Any, str | None]]):
         """
         在左轴创建整图图例。*entries* 按左轴、右轴的顺序提供 ``(绘图对象, 计划标签)``。
 
@@ -476,7 +482,7 @@ class MatplotlibBackend(ReadOnlyAfterInit):
 
     def _apply_optional_formatters(self, fig, axes: dict, spec: FigureSpec, curves: Sequence[CurveBase],
                                    artists: list, formatters: dict[str, AxesFormatter], legend: dict,
-                                   entries: list[tuple[Any, str]]):
+                                   entries: list[tuple[Any, str | None]]):
         """
         执行坐标轴、线条、散点和图例回调。
 

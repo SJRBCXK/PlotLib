@@ -4,9 +4,9 @@
 > 格式（2026-12-04 用户定，主题 `2026-12-04-plans-tidy`）：一张主表按「提出」日期往下接，新事项只加在末尾，做完不挪位置，只改状态、填完成日期；编号稳定不重用（库 `L`、桌面程序 `D`）；「排期」列是两份计划共用的全局执行序号，没排期的写「—」。长内容放正文，完成后原文归档到当日执行记录。
 > 用词按 `glossary.md`：样品（一次测量）、通道（样品内的列）、分组（若干样品的集合）。
 
-**当前状态（2026-12-05）**：plotlib 2.0.0，全量 727 项通过（库、预处理与工具 648，桌面程序 79）。12-05 讨论 D04 时牵出库的结果模型重构，新登记 L41～L44。[讨论稿](../reviews/2026-12-05/2026-12-05_figures_refactor_claude_discuss.md)经前端和第三方审阅后，用户已定稿（第十节）。L44（结果容器）12-05 完成并经用户验收，`plot()` 改为返回结果容器，升 2.0.0；重构前的回滚点是 `5df3ed9`。提交状态以 git 为准。
+**当前状态（2026-12-05）**：plotlib 2.0.0，全量 727 项通过（库、预处理与工具 648，桌面程序 79）。12-05 讨论 D04 时牵出库的结果模型重构，新登记 L41～L44。[讨论稿](../reviews/2026-12-05/2026-12-05_figures_refactor_claude_discuss.md)经前端和第三方审阅后，用户已定稿（第十节）。L44（结果容器）12-05 完成并经用户验收，`plot()` 改为返回结果容器，升 2.0.0（用户提交 `1dd0143`）。L41 12-05 开工，从第 1 步计划收拢开始。提交状态以 git 为准。
 
-**下一项**：排期 2 [D04 绘图结果编辑](../gui/gui_plan.md#d04)，按 L44 → [L41 单图编辑](#l41) → D04 界面（批次编辑和单图编辑两个窗口）的顺序做。L44 已完成（[验收与归档](kernel_log/2026-12-05.md#l44-验收与归档)），**下一步是 L41**，从它的队列草案开始，`origin` 的内容在 L41 第 3 步定义。等前端修 API 文档的 doctest，等用户定新类是否登记、是否顶层导出。库的其他条目里排期最近的是 L17（排期 7）。完整顺序看两份计划的「排期」列。
+**下一项**：排期 2 [D04 绘图结果编辑](../gui/gui_plan.md#d04)，按 L44 → [L41 单图编辑](#l41) → D04 界面（批次编辑和单图编辑两个窗口）的顺序做。L44 已完成（[验收与归档](kernel_log/2026-12-05.md#l44-验收与归档)），**L41 进行中**，正在做第 1 步计划收拢，第 2 步队列草案随后写，`origin` 的内容在 L41 第 3 步定义。等前端修 API 文档的 doctest，等用户定新类是否登记、是否顶层导出。库的其他条目里排期最近的是 L17（排期 7）。完整顺序看两份计划的「排期」列。
 
 ---
 
@@ -56,7 +56,7 @@
 | L40 | 12-02 | 跨数据集的分组名 | 后端 | ⬜ 未开始 | — | | 跨数据集一起画图时再定规则 | [详情](#l40) |
 | L14 | 12-03 | 第三方审阅 12-03 的 R5.1：`GroupBuilder.split` 参数校验 | 后端 | ✅ 完成 | — | 12-03 | 700 | [执行记录](kernel_log/2026-12-03.md#步骤-14groupbuildersplit-参数校验2026-12-03) |
 | L16 | 12-03 | 语言支持：按键查表、默认英文、`PlotlibError` 带键（① 试点、② 全库） | 后端 | ✅ 完成 | — | 12-03 | 714；桌面后端与预处理包的部分（原第 ③ 步）是 GUI 计划的 [D29](../gui/gui_plan.md#d29) | [执行记录](kernel_log/2026-12-03.md) |
-| L41 | 12-05 | 单图编辑：计划收拢成单图核心加批量包装，`FigureEditor.from_figures`，单图修改队列 | 后端 | 💬 讨论中 | 2 | | 12-05 定稿（含 10.5 队列格式），排在 L44 之后；队列草案可以并行写。[讨论稿第十节](../reviews/2026-12-05/2026-12-05_figures_refactor_claude_discuss.md#十定稿结论2026-12-05用户定) | [详情](#l41) |
+| L41 | 12-05 | 单图编辑：计划收拢成单图核心加批量包装，`FigureEditor.from_figures`，单图修改队列 | 后端 | 🔨 进行中 | 2 | | 12-05 定稿（含 10.5 队列格式）；12-05 开工，第 1 步计划收拢 ✅（[记录](kernel_log/2026-12-05.md#l41-第-1-步计划收拢)）；第 2 步队列已定稿（[定稿帖](../collab/threads/2026-12-05.md#d04-backend-queue-final)）；第 3 步数据类型 ✅（[记录](kernel_log/2026-12-05.md#l41-第-3-步数据类型)）；第 4 步 `FigureEditor`：4a ✅（[记录](kernel_log/2026-12-05.md#l41-第-4a-步figureeditor-的队列核心和计划层字段)）；4b ✅（[记录](kernel_log/2026-12-05.md#l41-第-4b-步渲染层字段和回填)）；结构调整方案 A 和 4c（[记录](kernel_log/2026-12-05.md#l41-第-4c-步曲线滑块补装)）已改完；第三方严格复验 12 条已修（[记录](kernel_log/2026-12-05.md#l41-第三方严格复验的修复)），675 + 80 通过，待用户验收提交；**下一步第 5 步柱状图编辑**。[讨论稿第十节](../reviews/2026-12-05/2026-12-05_figures_refactor_claude_discuss.md#十定稿结论2026-12-05用户定) | [详情](#l41) |
 | L42 | 12-05 | 视图变换：图层或单图配置里的预定义变换（归一化、平滑、求导等），只存名字和参数 | 后端 | ⬜ 未开始 | — | | L41 完成后讨论 | [详情](#l42) |
 | L43 | 12-05 | 本批追加新图：在同一原始数据集上按一份新配置加一张图 | 两端 | ⬜ 未开始 | — | | L41、D04 跑通后讨论 | [详情](#l43) |
 | L44 | 12-05 | 绘图结果与 plotter 分离：`plot()` 返回按后端划分的结果容器，Plotly 一键一图，翻页显式合成，升 2.0.0 | 后端 | ✅ 完成 | 2 | 12-05 | 727，**plotlib 2.0.0**；[交付帖附迁移对照表](../collab/threads/2026-12-05.md#d04-backend-l44-delivery)；用户验收通过 | [执行记录](kernel_log/2026-12-05.md#l44-第-0-步验证类型方案)起至[验收与归档](kernel_log/2026-12-05.md#l44-验收与归档)，详情原文[已归档](kernel_log/2026-12-05.md#l44-详情原文12-05-归档) |
@@ -188,7 +188,7 @@ DataPlotter(dataset, groups, cmap, 字体, 外观样式对象, plotrange, channe
    plot(layers, by, merge_groups, formatters, figure_formatter, legend_title, colorbar)：曲线类（折线、散点、双 Y 轴）
    plot_bars(channels, x, series, reduce, errors, mode, width, styles, formatters, figure_formatter, legend_title)：柱状图
    → 计划 → _render → figures；add_slider / add_page_slider（Plotly）
-        │ ① 生成计划（plan.py：plan_figures / plan_bars；版式由规则决定：有右侧图层 → dual_y，by='sample' → xy，其余 → multiline，柱状图 → bars）
+        │ ① 生成计划（batch.py：plan_batch 按组 / 样品分图、抄组样式快照、逐张调用 plan.py 的单图核心 plan_figure、统一算共享范围；plan_bars；版式由规则决定：有右侧图层 → dual_y，by='sample' → xy，其余 → multiline，柱状图 → bars）
         ▼
    list[FigureSpec]（plot_spec.py：约定）
    图：key、名字、单位、neglog、版式、图例标题、颜色条；曲线：LineSpec / ScatterSpec / BarSpec（数据、标签、色带位置、样式、左 / 右轴）
@@ -211,7 +211,9 @@ DataPlotter.figures = {FigureSpec.key: DrawnFigure}；取对象 figures[key].art
 | `processor.py` | 选列 `DataProcessLayer`（`select` / `by` / `getdata`）、变换 `DataTransformer`（`apply` / `Norm` / `Reduce`）；汇总方式 `Reduction` 与 `reduce_values` / `reduce_with_error`（分组汇总和柱状图共用） | dataset |
 | `group.py` | `Group`：分组的唯一主人，校验、读写接口、`apply` 分组计算、`reduce` 组内汇总（3.1）；`GroupBuilder`：样品名称自然排序、切分成分组配置、续编、生成脚本代码（步骤 12、13） | dataset、processor、style |
 | `plotter.py` | `DataPlotter`：唯一入口。补齐图层通道、定默认尺寸、把用户回调按轴打包成 `AxesFormatter`、交给后端、存结果；不导入绘图库 | plan、plot_spec、backends、layouts |
-| `plan.py` | 规则：`plan_figures`（曲线类：`by` 定成员、`layers` 定每个样品画哪几条、散点映射的大小和颜色条范围）、`plan_bars`（类别 × 系列的表、汇总与误差），以及 `color_positions`、`resolve_groups`、取数（按列位置索引） | plot_spec、DataSet、Group、processor、style |
+| `batch.py` | 批次（2026-12-05 L41 拆出）：`plan_batch` / `plan_figures`（曲线类：`by`、`merge_groups` 分图，取色带位置，抄组样式快照，逐张调用 `plan_figure`，统一算共享范围）、`plan_bars`（类别 × 系列的表、汇总与误差）、`resolve_groups`；计划模块里唯一认识 `Group` 的 | plan、plot_spec、DataSet、Group、processor、style |
+| `plan.py` | 单图核心：`plan_figure`（按成员表和图层生成一张图，单图设置、单图检查、应用共享范围），图层检查，共享范围的计算和应用，`color_positions`，取数（按列位置索引）；不认识 `Group` | plot_spec、DataSet、style |
+| `figure_editor.py` | 单图编辑（L41）：调用记录 `CurveOrigin`、修改队列 `FigurePatch`、`FigureEditor`（重放、跳过、校验定位、渲染层、回填），重画调 `plan_figure` | plan、plot_spec、backends、formatters、style |
 | `plot_spec.py` | 约定：样式对象 `LineStyle` / `ScatterStyle` / `BarStyle` / `ColorbarStyle` / `AxisStyle` / `FrameStyle` / `LegendStyle` / `TickStyle` 与库默认 `DEFAULT_*`；图层 `Layer`、散点映射 `ScatterMap`；曲线 `CurveBase` → `LineSpec` / `ScatterSpec` / `BarSpec`（并集 `Curve`，画法由类型决定）、`FigureSpec`、`DrawnFigure`、`Appearance`、`AxesFormatter`；不含规则、不导入绘图库 | numpy |
 | `layouts.py` | 排版预设 `LAYOUTS`（multiline、xy、dual_y、bars）：每种版式的图例、边框、各轴（刻度格式、着色）、边距；`resolve_*` 是唯一写叠加顺序的地方（库默认 < 预设 < 全局 < 分组 < 格式化器） | plot_spec |
 | `style.py` | 校验与翻译层：线型 / 标记 / 颜色 / 纹理 / 色带 / 图例位置 / 刻度格式 / 刻度的标准写法 → 各后端原生值；磅、英寸按 dpi 换算；颜色条的取值与对数刻度 | plot_spec、matplotlib.colors |
@@ -453,6 +455,45 @@ Chrome 实测：颜色条标题会把单位里的 `%{...}` 替换掉（`T %{y} K
    - 桌面程序的批次队列是 `PlotRequest` 快照栈，由 Session 持有，各图队列也由 Session 持有。
 9. **滑块**（E10）：曲线滑块的设置记在图上，单图重画后自动补装。
 10. **Plotly 多页里的某一页**（E11）：改完换进容器，再重新合成，合成规则见 L44。
+11. **`FigureEditor` 放在新模块**（12-05 用户确认）：和 `plotter.py` 同在入口层，单图重画直接调单图核心 `plan_figure`，不经过批量包装 `plan_figures`。不放在结果容器上：容器在约定层和后端，调 `plan` 会反向依赖规则层，容器也不读 `origin`、不存可变的队列。模块名第 4 步定。
+12. **队列定稿**（12-05 用户定，[定稿帖](../collab/threads/2026-12-05.md#d04-backend-queue-final)，草案见[提议帖](../collab/threads/2026-12-05.md#d04-backend-queue-draft)）：
+    - 图层标识用方案 A：`Layer.id: str | None = None`，不参与相等比较；桌面由 Session 分配，脚本不写时库按位置补 `'#0'`、`'#1'`；重排保留，删后新建的拿新标识。
+    - `FigurePatch` 分整张图、成员、曲线、柱状图系列四组，字段表见草案帖；样式对象按字段合并，清除按整个字段。
+    - 行数从 0 数、前闭后开，`int` 是前 N 行；`size_range` 只在批次里改，单图重画沿用批次共享范围，新成员的值超出边界时截断。
+    - 缺键表示没改，`None` 表示清除、回到批次，`''` 表示隐藏。`''` 只出现在 `FigurePatch` 里，库应用时统一换成不显示；只有三个轴标题、图例标题、曲线和柱系列图例文字收 `''`，图名不收。
+    - 回填给有效值和是否来自单图修改；重放时目标不在返回 `SkippedChange(index, target, fields, reason)`；`preview` 只计划不画图；图的身份 `FigureRef(kind, key)`。Session 按图汇总并补整张图消失的情况。
+
+**第 1 步的做法**（12-05 用户确认）：
+
+- `plan_figures` 签名和行为不变，内部拆成三段：① 分图，四种模式只产出每张图的成员表；② 逐张调用单图核心 `plan_figure`，它只认成员表、不认识 `Group`，产出尺寸和颜色还是原始值的计划；③ 统一计算共享范围（各尺寸映射图层的原始值边界、颜色条范围）并应用。单图核心单独用时，给了范围就沿用，没给就按本图算。
+- 成员先用 `plan.py` 内部的最小类型：样品号、组名、色带位置、从 `Group` 读好的组样式快照。正式的 `FigureMember` 在第 3 步定义。
+- 新增内部函数 `plan_batch`，返回各图的计划、成员表和共享范围；`plan_figures` 只取计划。写进 `origin` 在第 3 步。
+- 核心不加新检查，校验照旧在包装里做一次；单图的检查（E8）在第 4 步加。
+
+**第 3 步的做法**（12-05 用户确认）：
+
+- **放在哪**：`Layer.id`、曲线计划的 `layer_id`、`FigureMember`、`FigureRef` 放在 `plot_spec`（`plan` 要用）；`FigurePatch` 和四组修改、`_UNSET`、`SkippedChange`、调用记录 `CurveOrigin` 放在新模块 `figure_editor.py`，第 4 步的 `FigureEditor` 也在这里。
+- **`origin` 的数据集存引用**，不存副本；文档写明单图重画读数据集当前的数据。渲染参数已在 `DrawnFigure` 上，不重复存。
+- **图层标识**：没写的库按位置补 `'#0'`、`'#1'`；写了的不能为空、不能以 `'#'` 开头、同一次绘图里不能重复；`id` 不参与相等比较，`repr` 显示。
+- **隐藏快照**：`FigureMember` 里组名、色带位置、组样式用下划线开头的字段，`replace` 保留、`repr` 不显示，另有只读属性可读。
+- **行数**：成员的 `rows` 在计划层生效，替换批次的 `plotrange`；构造时查形状，计划时范围里没有一行 X、Y 都有限就报错。成员颜色的优先级在第 4 步。
+- `plot_bars()` 的 `origin` 仍为 `None`，柱状图的调用记录在第 5 步定义；JSON 读写等桌面存工程文件时再做。
+
+**第 4 步的做法**（12-05 用户确认）：
+
+- **用法**：`FigureEditor.from_figures(figures, key, patches=())` 取底稿；`check`、`apply`、`undo`、`restore` 管队列（队列在编辑器里，可增减；Session 照旧自己存队列，每次用 `patches=` 新建编辑器）；`preview()` 只计划不画，返回计划和跳过清单；`draw()` 画出新图和跳过清单；`state()` 回填；换进容器由调用方 `figures.replaced` 做。`FigureEditor(dataset, config)` 先不做。
+- **计划层字段**（成员、行数、成员颜色、曲线样式、图例文字、图例标题、轴标题、图名）改进成员和计划；**渲染层字段**：三根轴用 `make_axes_formatter` 生成回调、接在批次回调之后；外观和色带用合并后的设置新建后端；尺寸传给 `draw`；颜色条按字段合并、没写范围时沿用批次的。
+- 图例文字 `''` 表示不进图例，两个后端统一处理（Plotly 设 `showlegend=False`）。
+- 曲线滑块补装：`PlotlyFigures.add_slider` 在容器里记下这张图的滑块设置，`replaced` 换图时自动补装。
+- **4b 的两处修正**（12-05 用户确认）：外观修改用新类型 `AppearanceChanges`（字段同 `Appearance`、全部默认 `None`，不开放 dpi），因为 `Appearance` 的字号等有具体默认值、分不出没写；`CurveOrigin` 增加批次的后端、尺寸、回调、整图回调和每张图的原图名、版式（修正第 3 步「渲染参数不重复存」），编辑器只从调用记录取底稿，换进容器后再编辑、再恢复仍回到批次的样子。`state()` 里三根轴的有效值只含单图修改（批次的轴设置已是回调，库看不到）。
+- **拆成三小步各自验收**：4a 队列核心和计划层字段（不含 `state()`）；4b 渲染层字段和 `state()` 回填；4c 滑块补装。4c 之后提醒用户请第三方复验。
+
+**结构调整：方案 A**（12-05 用户定，第 4c 步之前做）：用户 4b 验收时指出编辑器和 `plan.py` 重叠，并问绘图和组该不该耦合。结论：组只是批次的一种分图方式，按组分图时把组样式抄成成员快照，之后单图和组无关。
+
+- **A1 纯搬家**：新建 `batch.py`，放 `resolve_groups`、按组分图、`plan_batch`、`plan_figures`、`plan_bars` 及其辅助函数；`plan.py` 只留单图核心、图层检查、共享范围、取数，不再导入 `Group`。`plan` 不能反向导入 `batch`（循环），所以改导入处：`plotter.py` 和测试的导入路径，测试内容不变。
+- **A2 收回重叠**：编辑器里属于生成计划的部分（成员颜色和曲线样式、颜色映射去色、新成员按本图排名取色、图例标题和轴标题、图例文字、颜色条合并、单图检查 E8）收进 `plan_figure`；编辑器只留队列、校验定位、`''` 约定、渲染层和回填。`plan_figure` 抛 `plan.*` 的键，编辑器接住后补上目标和字段。
+- **方案 B 不做**（用户定）：组不带样式要另建「组名 → 样式」一层，仍认识组名，等于换个地方耦合。
+- 验收：每步现有测试照常通过；补一条测试，确认 `plan.py`、`figure_editor.py` 不导入 `group`。
 
 **下一步**（可以和 L44 并行）：后端写队列草案，交前端，内容是稳定目标标识（图层标识放在哪、怎么分配、回填和保留）、字段的回退语义、冲突时返回的数据；前端据此定两个窗口的数据和控件。
 
@@ -462,12 +503,12 @@ Chrome 实测：颜色条标题会把单位里的 `%{...}` 替换掉（`T %{y} K
 
 | 步 | 内容 | 验收 |
 | --- | --- | --- |
-| 1 | **计划收拢**（单独验收，用户叮嘱要小心）：在 `plan.py` 新增无组的单图计划核心；`plan_figures` 改成批量包装；共享范围的边界写进 `origin`。收拢前后行为完全一致 | 现有测试一条不改就全部通过；新增「核心对每张图逐字段与批量一致」的测试，覆盖总图、按样品、分离分组、合并分组、右轴、散点过滤、尺寸映射，并给出明确的预期值；diff 单独给用户看 |
-| 2 | **队列草案**发帖（可以提前，和 L44 并行）：图层标识放在库的 `Layer` 上还是由请求和配置各自维护（附比较），怎么分配、回填和保留；`FigurePatch` 每个目标分组的字段和回退语义；跳过清单和校验失败时返回的数据 | 前端回复，用户定稿 |
-| 3 | **数据类型**：`FigureMember`（样品、行数范围、成员颜色、隐藏快照）、图层标识、`FigurePatch`、`_UNSET` 哨兵；定义 `origin` 的内容（L44 只留了位置），`DataPlotter` 改为传入 | 隐藏字段在 `replace` 后保留、`repr` 不显示；行数索引规则的测试 |
-| 4 | **`FigureEditor`**：`from_figures`、底图、追加前校验、撤销、恢复、`draw`（声明式设置在渲染前翻译成回调）、曲线滑块补装、跳过清单 | 前端列出的五条接口测试；颜色优先级；不改动时重画与原图一致 |
+| 1 | **计划收拢**（单独验收，用户叮嘱要小心）：在 `plan.py` 新增无组的单图计划核心；`plan_figures` 改成批量包装；共享范围由内部的 `plan_batch` 返回（第 3 步再写进 `origin`）。收拢前后行为完全一致 | 现有测试一条不改就全部通过；新增「核心对每张图逐字段与批量一致」的测试，覆盖总图、按样品、分离分组、合并分组、右轴、散点过滤、尺寸映射，并给出明确的预期值；diff 单独给用户看。✅ 12-05 用户验收通过，728 通过，见[记录](kernel_log/2026-12-05.md#l41-第-1-步计划收拢) |
+| 2 | **队列草案**发帖（可以提前，和 L44 并行）：图层标识放在库的 `Layer` 上还是由请求和配置各自维护（附比较），怎么分配、回填和保留；`FigurePatch` 每个目标分组的字段和回退语义；跳过清单和校验失败时返回的数据 | 前端回复，用户定稿。✅ 12-05 前端回复，用户定稿，见[定稿帖](../collab/threads/2026-12-05.md#d04-backend-queue-final) |
+| 3 | **数据类型**：`FigureMember`（样品、行数范围、成员颜色、隐藏快照）、图层标识、`FigurePatch`、`_UNSET` 哨兵；定义 `origin` 的内容（L44 只留了位置），`DataPlotter` 改为传入 | 隐藏字段在 `replace` 后保留、`repr` 不显示；行数索引规则的测试 ✅ 12-05 用户验收通过，654 + 80 通过，见[记录](kernel_log/2026-12-05.md#l41-第-3-步数据类型) |
+| 4 | **`FigureEditor`**：`from_figures`、底图、追加前校验、撤销、恢复、`draw`（声明式设置在渲染前翻译成回调）、曲线滑块补装、跳过清单 | 前端列出的五条接口测试；颜色优先级；不改动时重画与原图一致 **做完提醒用户请第三方跑严格逻辑复验**（12-05 用户叮嘱），再开始第 5 步  👀 12-05 4a、4b、方案 A、4c 已改完，第三方复验 12 条已修，675 + 80 通过，待用户验收 |
 | 5 | **柱状图格式编辑**：每个系列的 `BarStyle`、图例文字、`mode` 和 `width`（照常经过布局校验） | 柱高、误差、类别不变 |
-| 6 | **Plotly 页编辑**：改完换进容器，再重新合成；带有整张图层面修改的页在合成时报错 | 多组多页时选中非首页编辑后重新合成 |
+| 6 | **Plotly 页编辑**：改完换进容器，再重新合成；带有整张图层面修改的页在合成时报错 | 多组多页时选中非首页编辑后重新合成 做完、收尾之前再提醒一次第三方复验 |
 | 7 | **收尾**：文档字符串和示例、执行记录、给 D04 的接口帖（成员数、分组选项、回填和提交方式、Plotly 累积滑块怎么处理，前端在 12-05 的确认帖里问过） | 全量测试、pyright、Sphinx |
 
 <a id="l42"></a>

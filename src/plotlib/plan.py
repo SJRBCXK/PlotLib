@@ -1,33 +1,28 @@
-"""根据样品、通道和分组生成绘图计划。
+"""单图计划核心：按成员表和图层生成一张图的计划，不认识分组。
 
-各计划函数在渲染前校验输入并确定图键、轴归属和系列顺序，绘图后端据此读取同一份数据。
+`plan_figure` 取每个成员（`~plotlib.plot_spec.FigureMember`）的数据，按图层（`~plotlib.plot_spec.Layer`）
+生成曲线（`~plotlib.plot_spec.LineSpec`、`~plotlib.plot_spec.ScatterSpec`），组装成
+`~plotlib.plot_spec.FigureSpec`：轴的单位和负号、版式、图例标题、颜色条。
+Matplotlib 和 Plotly 共用这里的取数和配色规则，渲染时再应用版式预设和格式化回调。
 
-`plan_figures` 返回 `~plotlib.plot_spec.FigureSpec` 列表：*by* 决定哪些样品进哪张图，
-图层（`~plotlib.plot_spec.Layer`）决定每个样品画哪几条、画成什么、挂哪根 Y 轴。
-计划记录每张图的轴信息，以及曲线数据、顺序和样式；画法由曲线的类型决定
-（`~plotlib.plot_spec.LineSpec`、`~plotlib.plot_spec.ScatterSpec`）。
-Matplotlib 和 Plotly 共用取数、去重和配色规则，渲染时再应用版式预设和格式化回调。
+一批图共用的映射范围（`SharedRanges`：尺寸映射的原始值边界、颜色条范围）也在这里计算和应用：
+批次（`~plotlib.batch`）按全部图统一计算，单图重画时沿用。按组或样品分图在 `~plotlib.batch`。
 
-`plan_bars` 将数据处理层的汇总结果组织成柱状图的类别、系列和样式。
+另有取数函数（`get_xy_data`、`get_column_data`、`sample_name`、`channel_unit`）和 `color_positions`。
 """
 import math
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import replace
-from functools import partial
+from dataclasses import dataclass, replace
 from numbers import Integral, Real
-from typing import Literal
+from typing import Any, Literal, cast
 
 import numpy as np
 
 from .dataset import DataSet
 from .errors import PlotlibRuntimeError, PlotlibTypeError, PlotlibValueError
-from .group import Group
-from .i18n import tr
-from .plot_spec import (DEFAULT_COLORBAR, Axis, BarDimension, BarMode, BarSpec, BarStyle, ColorbarStyle, Curve,
-                        CurveKind, FigureSpec, Layer, Layout, LineSpec, LineStyle, Members, ScatterMap, ScatterSpec,
-                        ScatterStyle)
-from .processor import Reduction, check_reduction, reduce_values, reduce_with_error
-from .style import check_bar_style, check_colorbar_style
+from .plot_spec import (DEFAULT_COLORBAR, Axis, ColorbarStyle, Curve, FigureMember, FigureSpec, Layer, Layout,
+                        LineSpec, LineStyle, Members, ScatterMap, ScatterSpec, ScatterStyle)
+from .style import check_colorbar_style
 
 
 def color_positions(sample_idx):
@@ -56,40 +51,6 @@ def color_positions(sample_idx):
     samples = sorted(set(sample_idx))
     return {sample: i / len(samples) for i, sample in enumerate(samples)}
 
-def resolve_groups(groups: Group | None, dataset: DataSet) -> Group:
-    """
-    检查并规范绘图用的分组参数。
-
-    Parameters
-    ----------
-    groups : Group or None
-        分组对象；None 表示不分组，换成建在 *dataset* 上的空 `Group`，后面的代码不必再判断 None。
-    dataset : DataSet
-        绘图用的数据集。
-
-    Returns
-    -------
-    Group
-        合法的分组对象（传入的原对象，不复制）。
-
-    Raises
-    ------
-    TypeError
-        *groups* 不是 `Group` （如直接传了配置字典）。
-    ValueError
-        *groups* 是建在另一个数据集上的（按对象身份 ``is`` 判断，内容相同的两个数据集也不算同一个）。
-    """
-    if groups is None:
-        # 用空 Group 表示未分组的数据。
-        groups = Group(dataset, {})
-
-    elif not isinstance(groups, Group):
-        raise PlotlibTypeError('plan.groups_type', type=type(groups).__name__)
-    elif groups.dataset is not dataset:
-        # 分组配置必须与绘图引用同一个数据集实例。
-        raise PlotlibValueError('plan.groups_other_dataset')
-
-    return groups
 
 def get_xy_data(dataset: DataSet, sample_idx: int, channel_x: int, channel_y: int,
                 neglog_x: bool = False, neglog_y: bool = False, plotrange: int | None = None, *,
@@ -206,133 +167,139 @@ def channel_unit(dataset: DataSet, channel_idx: int) -> str:
 # 绘图计划
 # ============================================================================
 
-# make_curves 的类型：给出「样品号、分组名、色带位置」，按图层顺序返回这个样品的各条曲线（样式按画法从分组读取）
-type MakeCurves = Callable[[int, str | None, float | None], list[Curve]]
-# make_figure 接收图键、曲线和名称。单位、负刻度及版式已绑定。
-type MakeFigure = Callable[[str | int, list[Curve], str | None], FigureSpec]
+@dataclass(frozen=True)
+class SharedRanges:
+    """一批图共用的映射范围：批量包装按全部图统一计算，单图重画时沿用。"""
+    sizes: tuple[tuple[float, float] | None, ...]
+    """按图层顺序，尺寸映射原始值的 (最小, 最大)；该图层不映射尺寸或没有可画的点时为 None。"""
+    colorbar: ColorbarStyle | None
+    """补好范围和标题的颜色条；没有颜色映射时为 None。"""
+
 
 _BY: tuple[Members, ...] = ('all', 'group', 'sample')
 _SIDES: tuple[Axis, ...] = ('left', 'right')
 
 
-def plan_figures(dataset: DataSet, groups: Group | None, layers: Sequence[Layer], *,
-                 by: Members = 'all', merge_groups: bool = False, plotrange: int | None = None,
-                 legend_title: str | None = 'auto', colorbar: ColorbarStyle | None = None) -> list[FigureSpec]:
+def plan_figure(dataset: DataSet, layers: Sequence[Layer], members: Sequence[FigureMember], *,
+                key: str | int, name: str | None = None, layout: Layout, plotrange: int | None = None,
+                legend_title: str | None = 'auto', colorbar: ColorbarStyle | None = None,
+                ranges: SharedRanges | None = None, titles: Mapping[str, str] | None = None,
+                curve_styles: Mapping[tuple[int, str], LineStyle | ScatterStyle] | None = None,
+                curve_labels: Mapping[tuple[int, str], str | None] | None = None) -> FigureSpec:
     """
-    生成绘图计划（``DataPlotter.plot``）：*by* 决定哪些样品进哪张图，*layers* 决定每个样品画哪几条。
+    单图计划核心：按成员表和图层生成一张图的计划，不认识分组。
+
+    批量包装逐张调用的就是这里的两步（生成曲线、组装成图），所以给同样的成员和范围、不给单图设置时，
+    结果和批量计划里的那张图逐字段相同。单图编辑（`~plotlib.figure_editor.FigureEditor`）把修改队列
+    翻译成成员表和下面几个单图设置后调用这里。
+
+    曲线的颜色：单条曲线的样式 > 成员颜色 > 组颜色（成员的隐藏快照）> 色带位置。
+    成员没有色带位置、而同图其他成员有时（单图里新加的成员），按本图样品号的排名补上。
 
     Parameters
     ----------
     dataset : DataSet
         数据集。
-    groups : Group or None
-        分组，只在 ``by='group'`` 时使用（检查规则见 `resolve_groups`）。
     layers : sequence of Layer
-        绘制的图层，X、Y 通道均须明确。``DataPlotter.plot`` 使用构造参数补齐省略的通道。
-    by : {'all', 'group', 'sample'}, default: 'all'
-        ``'all'``：全部样品一张 ``'main'`` 图，不看分组；``'group'``：按分组画；
-        ``'sample'``：每个样品一张，key 是样品号，不看分组。
-    merge_groups : bool, default: False
-        ``by='group'`` 时把所有分组合并到一张 ``'main'`` 图。
-    plotrange : int, optional
-        每条曲线使用的数据行数上限。None 表示使用全部行。
-    legend_title : str or None, default: 'auto'
-        图例标题，``'{name}'`` 换成每张图自己的名字：``'sample'`` 是样品名，分离模式是组名
-        （只有一个样品或一个分组、只画出一张图时也替换）；``'all'`` 和合并模式的图没有自己的名字，原样保留。
-        ``'auto'``：一个样品画多层时是 ``'{name}'`` （样品名），否则不加；None 表示不加。
+        绘制的图层，规则同 `~plotlib.batch.plan_figures`。
+    members : sequence of FigureMember
+        这张图的成员，按绘制顺序。
+    key : str or int
+        图键。
+    name : str, optional
+        图名，替换图例标题里的 ``'{name}'``。
+    layout : {'multiline', 'xy', 'dual_y'}
+        版式。
+    plotrange, legend_title
+        同 `~plotlib.batch.plan_figures`。
     colorbar : ColorbarStyle, optional
-        颜色条的外观，叠在 ``DEFAULT_COLORBAR`` 上；只有某个图层写了 ``ScatterMap(color=...)`` 时才能给。
+        颜色条外观。给了 *ranges* 时按字段叠在共享范围的颜色条上（没写范围就沿用共享范围）；
+        没给时同 `~plotlib.batch.plan_figures`。
+    ranges : SharedRanges, optional
+        沿用的共享范围（批量计划给出的）。省略时按这张图自己的点计算。
+    titles : mapping, optional
+        轴标题 ``{'x' | 'y' | 'y2': 文字}``，替换默认的通道单位；没有右侧图层时 ``'y2'`` 不起作用。
+    curve_styles : mapping, optional
+        ``{(样品号, 图层标识): 样式}``，按字段叠在这条曲线的样式上，样式类型要和图层画法一致。
+    curve_labels : mapping, optional
+        ``{(样品号, 图层标识): 图例文字}``，替换默认的图例文字；None 表示这条曲线不进图例。
 
     Returns
     -------
-    list of FigureSpec
-        ``'all'`` 和合并模式一张 key 为 ``'main'`` 的图；分离模式每个分组一张，key 是分组名；
-        ``'sample'`` 每个样品一张，key 是样品号，按样品号排序。曲线按「样品 → 图层」的顺序，
-        同一样品各层的顺序与 *layers* 一致。
+    FigureSpec
+        这张图的计划。
 
     Raises
     ------
     ValueError
-        分图方式、画法或轴名无效，或图层缺少通道。至少需要一个左侧图层，同轴图层的负对数设置须相容。
-        ``'all'`` 和 ``'group'`` 模式仅支持一个图层。``'group'`` 模式需要分组，且是 *merge_groups* 唯一适用的模式。
-        散点映射或颜色条取值无效，颜色映射层多于一个，或指定了颜色条但缺少颜色映射层。
-        无穷大映射值和非正的对数色标值也会引发此异常。
-    RuntimeError
-        数据集为空。
-
-    Notes
-    -----
-    - **分组**：分离模式中同一样品可以出现在多张图里，颜色仍按样品取，所以同一样品在各张图里同色。
-      合并模式中同一样品绘制一次，归入配置中第一个包含它的分组；同组的线统一用组首色，即该组写在第一位的样品的颜色。
-      分组样式按画法只读用得上的字段：折线读 ``linestyle``、``marker``、``color``，散点读 ``marker``、``color``。
-    - **颜色**：``'sample'`` 每张图只有一个样品，不按色带取色（版式预设的轴颜色或后端默认色），其余按样品在整个数据集里的排名取。
-    - **标签**：一层时是样品名；一个样品画多层时是各层 Y 通道的单位（样品名在图例标题里）。
-    - **版式**：有右侧图层用 ``'dual_y'``，``'sample'`` 用 ``'xy'``，其余用 ``'multiline'``。
-    - **负对数**：每层的数据各自取绝对值；刻度补负号按轴：共用的 X 轴看左侧图层，左右 Y 轴各看本侧图层。
-      右侧图层的 ``neglog_x`` 只把自己的 X 数据取绝对值。
-    - **轴标题**：X 取第一个左侧图层的 X 单位，左 / 右 Y 取该侧第一个图层的 Y 单位。
-    - **映射**：先按图层取出各点的原始映射值，全部图生成后再按共用范围换算（大小换成直径、颜色条的范围），
-      所以同一个值在每张图、每个样品里都是同色、同大小。
+        没有成员；成员里样品重复，或样品不在数据集里；画多个图层的图有多个成员。
     """
     layers = list(layers)
-    _check_layers(layers, by, merge_groups)
-    colorbar_style = _check_colorbar(layers, colorbar)
+    _check_layers(layers, 'sample', False, auto_ids=True)       # 'sample'：允许多个图层，成员数由 _check_members 管
+    layers = _with_ids(layers)
+    _check_members(dataset, layers, members, key)
     column_index = dataset.column_positions
-    _check_not_empty(dataset)
-    # 仅在分组模式下使用和校验分组。
-    resolved = resolve_groups(groups, dataset) if by == 'group' else None
-    if resolved is not None and not resolved.names:
-        raise PlotlibValueError('plan.by_group_without_groups')
+    axes = _figure_axes(dataset, layers)
+    curves = _plan_curves(dataset, layers, members, plotrange=plotrange, positions=column_index,
+                          styles=curve_styles or {}, labels=curve_labels or {})
+    figure = _assemble(key, curves, name, layers, layout=layout, legend_title=legend_title, axes=axes,
+                       titles=titles or {})
+    if ranges is None:
+        ranges = _shared_ranges([figure], layers, _check_colorbar(layers, colorbar), dataset)
+    elif colorbar is not None and ranges.colorbar is not None:
+        ranges = replace(ranges, colorbar=_overlay_colorbar(ranges.colorbar, colorbar))
+    _apply_ranges([figure], layers, ranges)
+    if ranges.colorbar is not None:
+        _check_final_colorbar(figure, layers, ranges.colorbar, dataset)
+    return figure
 
-    left = [layer for layer in layers if layer.side == 'left']
-    right = [layer for layer in layers if layer.side == 'right']
-    makers = [partial(_make_curve, kind=layer.kind, groups=resolved, dataset=dataset,
-                      positions=column_index, channel_x=_channels(layer)[0], channel_y=_channels(layer)[1],
-                      plotrange=plotrange,
-                      neglog_x=layer.neglog_x, neglog_y=layer.neglog_y, axis=layer.side,
-                      label_from='unit' if len(layers) > 1 else 'name', mapping=layer.mapping)
-              for layer in layers]
-    made: list[list[Curve]] = [[] for _ in layers]      # 每个图层生成的曲线，映射按图层换算范围时用
 
-    def make_curves(sample: int, group_name: str | None, color_position: float | None) -> list[Curve]:
-        curves = [make(sample, group_name, color_position) for make in makers]
-        for own, curve in zip(made, curves):
-            own.append(curve)
-        return curves
+def _overlay_colorbar(shared: ColorbarStyle, change: ColorbarStyle) -> ColorbarStyle:
+    """单图的颜色条修改按字段叠在共享范围的颜色条上；范围里没写（None）的那端沿用共享范围。"""
+    merged = shared.updated(change)
+    if change.limits is not None and shared.limits is not None:
+        low, high = change.limits
+        shared_low, shared_high = shared.limits
+        merged = replace(merged, limits=(cast(float, shared_low if low is None else low),       # 共享范围已补好两端
+                                         cast(float, shared_high if high is None else high)))
+    return merged
 
-    layout: Layout = 'dual_y' if right else ('xy' if by == 'sample' else 'multiline')
-    if legend_title == 'auto':
-        legend_title = '{name}' if len(layers) > 1 else None
-    make_figure = partial(_make_figure, legend_title=legend_title, layout=layout,
-                          x_unit=channel_unit(dataset, _channels(left[0])[0]),
-                          y_unit=channel_unit(dataset, _channels(left[0])[1]),
-                          y2_unit=channel_unit(dataset, _channels(right[0])[1]) if right else None,
-                          neglog=_neglog_axes(x=left[0].neglog_x, y=left[0].neglog_y,
-                                              y2=bool(right) and right[0].neglog_y))
 
-    if by == 'sample':
-        figures = [make_figure(sample, make_curves(sample, None, None),
-                               sample_name(dataset, sample, positions=column_index))
-                   for sample in sorted(set(dataset.sample_idx))]
-    else:
-        positions = color_positions(dataset.sample_idx)   # 按整个数据集排名一次
-        if resolved is None:                                # by='all'
-            figures = [_plan_all_samples(dataset, positions, make_curves, make_figure)]
-        elif merge_groups:
-            figures = [_plan_merged(resolved, positions, make_curves, make_figure)]
-        else:
-            figures = _plan_separate(resolved, positions, make_curves, make_figure)
+def _check_final_colorbar(figure: FigureSpec, layers: list[Layer], colorbar: ColorbarStyle,
+                          dataset: DataSet) -> None:
+    """
+    单图最终的颜色条：范围下限小于上限，外观合法；对数色标时本图所有颜色映射的点都要大于 0
+    （单图加了新成员或改成对数时，批量计划的检查管不到）。
+    """
+    check_colorbar_style(colorbar)
+    low, high = colorbar.limits or (None, None)
+    if low is not None and high is not None and not low < high:
+        raise PlotlibValueError('plan.color_limits_order', low=low, high=high)
+    if colorbar.scale != 'log':
+        return
+    for layer, curves in zip(layers, _layer_curves([figure], len(layers))):
+        if layer.mapping is None or layer.mapping.color is None:
+            continue
+        values = [curve.colors for curve in curves if isinstance(curve, ScatterSpec) and curve.colors is not None]
+        if any((column <= 0).any() for column in values):
+            raise PlotlibValueError('plan.color_log_nonpositive', channel=layer.mapping.color,
+                                    unit=channel_unit(dataset, layer.mapping.color))
 
-    # 颜色范围跨图共享，大小范围按图层独立计算。
-    for layer, curves in zip(layers, made):
-        scatters = [curve for curve in curves if isinstance(curve, ScatterSpec)]
-        if layer.mapping is not None and layer.mapping.size is not None:
-            _apply_sizes(scatters, layer.mapping.size_range)
-        if layer.mapping is not None and layer.mapping.color is not None and colorbar_style is not None:
-            resolved_bar = _resolve_colorbar(scatters, colorbar_style, layer.mapping.color, dataset)
-            for figure in figures:
-                figure.colorbar = resolved_bar
-    return figures
+
+def _check_members(dataset: DataSet, layers: list[Layer], members: Sequence[FigureMember], key: str | int) -> None:
+    """单图检查：至少一个成员，样品不重复且在数据集里；画多个图层的图只能有一个成员。"""
+    if not members:
+        raise PlotlibValueError('plan.members_empty', figure=key)
+    samples = [member.sample for member in members]
+    duplicates = [sample for sample in samples if samples.count(sample) > 1]
+    if duplicates:
+        raise PlotlibValueError('plan.members_duplicate', figure=key, sample=duplicates[0])
+    known = set(dataset.sample_idx)
+    unknown = [sample for sample in samples if sample not in known]
+    if unknown:
+        raise PlotlibValueError('plan.member_unknown', figure=key, sample=unknown[0])
+    if len(layers) > 1 and len(members) > 1:
+        raise PlotlibValueError('plan.layers_single_member', figure=key)
 
 
 def _channels(layer: Layer) -> tuple[int, int]:
@@ -342,7 +309,7 @@ def _channels(layer: Layer) -> tuple[int, int]:
     return layer.x, layer.y
 
 
-def _check_layers(layers: list[Layer], by: str, merge_groups: bool) -> None:
+def _check_layers(layers: list[Layer], by: str, merge_groups: bool, *, auto_ids: bool = False) -> None:
     """
     在取数前校验分图方式、图层组合及各坐标轴的负对数设置。
     """
@@ -373,6 +340,30 @@ def _check_layers(layers: list[Layer], by: str, merge_groups: bool) -> None:
     for side in _SIDES:
         if len({layer.neglog_y for layer in layers if layer.side == side}) > 1:
             raise PlotlibValueError('plan.neglog_y_mismatch', side=side)
+    _check_layer_ids(layers, auto_ids=auto_ids)
+
+
+def _check_layer_ids(layers: list[Layer], *, auto_ids: bool = False) -> None:
+    """
+    自己写的图层标识：是字符串、不为空、不以 '#' 开头（留给库按位置补的），同一次绘图里不重复。
+    *auto_ids* 为真时允许库补过的 '#' 标识（单图核心收到的是调用记录里补好标识的图层）。
+    """
+    seen = set()
+    for layer in layers:
+        if layer.id is None:
+            continue
+        if not isinstance(layer.id, str):
+            raise PlotlibTypeError('plan.layer_id_type', type=type(layer.id).__name__)
+        if not layer.id or (layer.id.startswith('#') and not auto_ids):
+            raise PlotlibValueError('plan.layer_id_invalid', id=layer.id)
+        if layer.id in seen:
+            raise PlotlibValueError('plan.layer_id_duplicate', id=layer.id)
+        seen.add(layer.id)
+
+
+def _with_ids(layers: Sequence[Layer]) -> list[Layer]:
+    """没写标识的图层按位置补成 '#0'、'#1'……，写了的原样保留。"""
+    return [layer if layer.id is not None else replace(layer, id=f'#{i}') for i, layer in enumerate(layers)]
 
 
 def _maps_color(layer: Layer) -> bool:
@@ -428,57 +419,66 @@ def _neglog_axes(**flags: bool) -> frozenset[str]:
     return frozenset(axis for axis, on in flags.items() if on)
 
 
-def _line_style(groups: Group | None, name: str | None) -> LineStyle:
-    """折线从分组读取 ``linestyle``、``marker``、``color``；不分组时是空样式。"""
-    if groups is None or name is None:
-        return LineStyle()
-    return LineStyle(linestyle=groups.linestyle(name), marker=groups.marker(name), color=groups.color(name))
+def _line_style(style: LineStyle) -> LineStyle:
+    """折线用组样式的 ``linestyle``、``marker``、``color``。"""
+    return style
 
 
-def _scatter_style(groups: Group | None, name: str | None) -> ScatterStyle:
-    """散点从分组只读取 ``marker``、``color``，其余字段不解析；不分组时是空样式。"""
-    if groups is None or name is None:
-        return ScatterStyle()
-    return ScatterStyle(marker=groups.marker(name), color=groups.color(name))
+def _scatter_style(style: LineStyle) -> ScatterStyle:
+    """散点只用组样式的 ``marker``、``color``，其余字段不解析。"""
+    return ScatterStyle(marker=style.marker, color=style.color)
 
 
-# 画法 → (这种画法的曲线类型, 从分组读样式的函数)
-_KINDS: dict[str, tuple[type[LineSpec] | type[ScatterSpec], Callable[[Group | None, str | None], LineStyle | ScatterStyle]]] = {
+# 画法 → (这种画法的曲线类型, 从组样式快照取本画法样式的函数)
+_KINDS: dict[str, tuple[type[LineSpec] | type[ScatterSpec], Callable[[LineStyle], LineStyle | ScatterStyle]]] = {
     'line': (LineSpec, _line_style),
     'scatter': (ScatterSpec, _scatter_style),
 }
 
 
-def _make_curve(sample: int, group_name: str | None, color_position: float | None, *,
-                kind: CurveKind, groups: Group | None,
-                dataset: DataSet, positions: Mapping[tuple[int, int], int],
-                channel_x: int, channel_y: int, plotrange: int | None,
-                neglog_x: bool, neglog_y: bool,
-                axis: Axis = 'left', label_from: Literal['name', 'unit'] = 'name',
-                mapping: ScatterMap | None = None) -> Curve:
-    """
-    取一个样品的 X、Y 数据，按 *kind* 生成 `LineSpec` 或 `ScatterSpec`，样式按画法从分组读取。
+_NO_CHANGE = object()   # 单图设置里没写这条曲线的图例文字（None 有含义：不进图例）
 
-    各计划函数预先绑定画法、分组和用于读取曲线的共用参数，包括已经校验的列位置索引；
-    调用处只给样品号、分组名、色带位置。
+
+def _make_curve(member: FigureMember, layer: Layer, *, dataset: DataSet, positions: Mapping[tuple[int, int], int],
+                plotrange: int | None, label_from: Literal['name', 'unit'] = 'name',
+                style_change: LineStyle | ScatterStyle | None = None, label_change: object = _NO_CHANGE) -> Curve:
+    """
+    取一个成员的 X、Y 数据，按图层的画法生成 `LineSpec` 或 `ScatterSpec`。
+
+    *positions* 是已经校验的列位置索引。成员写了 ``rows`` 时按它取行，否则取前 *plotrange* 行。
+    样式：成员的组样式快照，成员颜色覆盖组颜色，再按字段叠上单图设置的 *style_change*。
+    *label_change* 是单图设置的图例文字（`_NO_CHANGE` 表示没写，None 表示不进图例）。
 
     对映射散点按原始行对齐各通道。排除坐标非有限或映射值缺失的行，保留其余行的映射原值。
-    `plan_figures` 收集全部样品后，使用共享范围将大小值换算为直径。颜色映射覆盖分组颜色。
+    大小值留到统一计算共享范围时再换算为直径。颜色映射覆盖所有颜色设置。
     """
-    spec_type, read_style = _KINDS[kind]
+    sample, group_name, color_position = member.sample, member.group_name, member.color_position
+    channel_x, channel_y = _channels(layer)
+    axis, mapping = layer.side, layer.mapping
+    spec_type, read_style = _KINDS[layer.kind]
+    rows = _row_slice(member.rows, plotrange)
     x, y, _, name, _, unit = get_xy_data(
         dataset, sample, channel_x, channel_y,
-        neglog_x=neglog_x, neglog_y=neglog_y, plotrange=plotrange, positions=positions,
+        neglog_x=layer.neglog_x, neglog_y=layer.neglog_y, positions=positions,
     )
+    x, y = x[rows], y[rows]
+    if member.rows is not None and not (np.isfinite(x) & np.isfinite(y)).any():
+        raise PlotlibValueError('figures.member_rows_empty', sample=sample, rows=member.rows)
     label = name if label_from == 'name' else unit
-    style = read_style(groups, group_name)
+    if label_change is not _NO_CHANGE:
+        label = cast(str | None, label_change)
+    style: Any = read_style(member.group_style)
+    if member.color is not None:                        # 成员颜色 > 组颜色
+        style = replace(style, color=member.color)
+    if style_change is not None:                        # 单条曲线的样式 > 成员颜色
+        style = style.updated(style_change)
     if mapping is None:
         return spec_type(sample_idx=sample, x=x, y=y, label=label,
                          group_name=group_name, color_position=color_position,
                          style=style,       # type: ignore[arg-type]  _KINDS 里类型与样式一一对应
-                         axis=axis)
+                         axis=axis, layer_id=layer.id)
 
-    values = {role: _mapping_values(dataset, sample, channel, plotrange, positions, role)
+    values = {role: _mapping_values(dataset, sample, channel, rows, positions, role)
               for role, channel in (('size', mapping.size), ('color', mapping.color)) if channel is not None}
     keep = np.isfinite(x) & np.isfinite(y)          # 排除不可绘制的坐标及对应的映射值。
     for column in values.values():
@@ -490,13 +490,24 @@ def _make_curve(sample: int, group_name: str | None, color_position: float | Non
                        style=style, axis=axis,      # type: ignore[arg-type]  散点读的是 ScatterStyle
                        sizes=values['size'][keep] if 'size' in values else None,
                        colors=values['color'][keep] if 'color' in values else None,
-                       color_unit=None if mapping.color is None else channel_unit(dataset, mapping.color))
+                       color_unit=None if mapping.color is None else channel_unit(dataset, mapping.color),
+                       layer_id=layer.id)
 
 
-def _mapping_values(dataset: DataSet, sample: int, channel: int, plotrange: int | None,
+def _row_slice(rows: int | tuple[int, int] | None, plotrange: int | None) -> slice:
+    """取哪几行：成员写了 *rows* 就按它（前 N 行或 [起, 止)），否则取前 *plotrange* 行。"""
+    if rows is None:
+        return slice(None, plotrange)
+    if isinstance(rows, tuple):
+        return slice(*rows)
+    return slice(None, rows)
+
+
+def _mapping_values(dataset: DataSet, sample: int, channel: int, rows: slice,
                     positions: Mapping[tuple[int, int], int], role: str) -> np.ndarray:
-    """取一个样品映射通道的前 *plotrange* 行（至少双精度）；是复数或有无穷大时报错。"""
-    column, _, unit = get_column_data(dataset, sample, channel, plotrange, positions=positions)
+    """取一个样品映射通道的 *rows* 那几行（至少双精度）；是复数或有无穷大时报错。"""
+    column, _, unit = get_column_data(dataset, sample, channel, positions=positions)
+    column = column[rows]
     if np.iscomplexobj(column):
         raise PlotlibValueError('plan.map_complex', sample=sample, channel=channel, unit=unit, field=role)
     column = np.asarray(column, dtype=np.promote_types(np.asarray(column).dtype, np.float64))
@@ -505,24 +516,28 @@ def _mapping_values(dataset: DataSet, sample: int, channel: int, plotrange: int 
     return column
 
 
-def _apply_sizes(scatters: list[ScatterSpec], size_range: tuple[float, float]) -> None:
-    """
-    把一个图层各条散点的原始大小值按共用范围换成直径（磅），原地改写 ``sizes``。
-
-    面积线性：数值从最小到最大，面积从 ``size_range[0]²`` 变到 ``size_range[1]²``；整列相同时取面积的中点。
-    先各除以 2 再相减，数值跨度接近浮点上限时也不溢出。
-    """
+def _size_bounds(scatters: list[ScatterSpec]) -> tuple[float, float] | None:
+    """一个图层各条散点原始大小值的 (最小, 最大)；没有可画的点时为 None。"""
     present = [curve.sizes for curve in scatters if curve.sizes is not None and curve.sizes.size]
     if not present:
-        return
-    low = min(float(values.min()) for values in present)
-    high = max(float(values.max()) for values in present)
+        return None
+    return min(float(values.min()) for values in present), max(float(values.max()) for values in present)
+
+
+def _apply_sizes(scatters: list[ScatterSpec], size_range: tuple[float, float], bounds: tuple[float, float]) -> None:
+    """
+    把一个图层各条散点的原始大小值按共用的 *bounds* 换成直径（磅），原地改写 ``sizes``。
+
+    面积线性：数值从最小到最大，面积从 ``size_range[0]²`` 变到 ``size_range[1]²``；整列相同时取面积的中点。
+    先各除以 2 再相减，数值跨度接近浮点上限时也不溢出。超出 *bounds* 的值（单图编辑新加的成员）截到两端。
+    """
+    low, high = bounds
     small, large = (d ** 2 for d in size_range)
     for curve in scatters:
         if curve.sizes is None:
             continue
         if high > low:
-            fraction = (curve.sizes / 2 - low / 2) / (high / 2 - low / 2)
+            fraction = np.clip((curve.sizes / 2 - low / 2) / (high / 2 - low / 2), 0, 1)
         else:
             fraction = np.full_like(curve.sizes, 0.5)
         curve.sizes = np.sqrt(small + fraction * (large - small))
@@ -577,336 +592,99 @@ def _widen(value: float, log: bool) -> tuple[float, float]:
     return value - half, value + half
 
 
-def _make_figure(key: str | int, curves: list[Curve], name: str | None, *,
-                 legend_title: str | None, **figure_info) -> FigureSpec:
+# ── 单图核心：生成曲线、组装成图 ─────────────────
+
+def _figure_axes(dataset: DataSet, layers: list[Layer]) -> dict:
     """
-    生成一张图。
+    一张图的轴信息：X 取第一个左侧图层的 X 单位，左 / 右 Y 取该侧第一个图层的 Y 单位；
+    刻度补负号按轴，共用的 X 轴看左侧图层，左右 Y 轴各看本侧图层。
+    """
+    left = [layer for layer in layers if layer.side == 'left']
+    right = [layer for layer in layers if layer.side == 'right']
+    return {'x_unit': channel_unit(dataset, _channels(left[0])[0]),
+            'y_unit': channel_unit(dataset, _channels(left[0])[1]),
+            'y2_unit': channel_unit(dataset, _channels(right[0])[1]) if right else None,
+            'neglog': _neglog_axes(x=left[0].neglog_x, y=left[0].neglog_y, y2=bool(right) and right[0].neglog_y)}
+
+
+def _plan_curves(dataset: DataSet, layers: list[Layer], members: Sequence[FigureMember], *,
+                 plotrange: int | None, positions: Mapping[tuple[int, int], int],
+                 styles: Mapping[tuple[int, str], LineStyle | ScatterStyle] | None = None,
+                 labels: Mapping[tuple[int, str], str | None] | None = None) -> list[Curve]:
+    """
+    按「成员 → 图层」的顺序生成曲线；一个成员画多层时标签是各层 Y 通道的单位。
+
+    *styles*、*labels* 是单图设置，键是 ``(样品号, 图层标识)``。
+    """
+    label_from = 'unit' if len(layers) > 1 else 'name'
+    styles, labels = styles or {}, labels or {}
+    return [_make_curve(member, layer, dataset=dataset, positions=positions, plotrange=plotrange,
+                        label_from=label_from, style_change=styles.get((member.sample, layer.id or '')),
+                        label_change=labels.get((member.sample, layer.id or ''), _NO_CHANGE))
+            for member in _with_positions(members) for layer in layers]
+
+
+def _with_positions(members: Sequence[FigureMember]) -> Sequence[FigureMember]:
+    """
+    成员没有色带位置时按本图样品号的排名补上：单图里新加的成员，或原本只有一个成员、不按色带取色的图
+    （按样品分图）加了成员之后。只有一个成员且没有色带位置时保持原样（用版式预设色）。
+    """
+    if all(member.color_position is not None for member in members) or \
+            (len(members) == 1 and members[0].color_position is None):
+        return members
+    ranks = color_positions(member.sample for member in members)
+    return [member if member.color_position is not None else replace(member, _color_position=ranks[member.sample])
+            for member in members]
+
+
+def _assemble(key: str | int, curves: list[Curve], name: str | None, layers: list[Layer], *,
+              layout: Layout, legend_title: str | None, axes: dict,
+              titles: Mapping[str, str] | None = None) -> FigureSpec:
+    """
+    组装一张图。
 
     *name* 为样品名或组名，保存到 ``FigureSpec.name``，并替换图例标题中的 ``'{name}'``。
-    *name* 为 ``None`` 时保留原始标题文本。公共图形参数由计划函数预先绑定。
+    *name* 为 ``None`` 时保留原始标题文本。``'auto'``：画多层时是 ``'{name}'``，否则不加。
+    *titles* 是单图设置的轴标题 ``{'x' | 'y' | 'y2': 文字}``，替换通道单位；没有右轴时 ``'y2'`` 不起作用。
     """
+    if legend_title == 'auto':
+        legend_title = '{name}' if len(layers) > 1 else None
     if legend_title is not None and name is not None:
         legend_title = legend_title.replace('{name}', name)
-    return FigureSpec(key=key, curves=curves, legend_title=legend_title, name=name, **figure_info)
+    axes = dict(axes)
+    for axis, title in (titles or {}).items():
+        if axis != 'y2' or axes['y2_unit'] is not None:
+            axes[f'{axis}_unit'] = title
+    return FigureSpec(key=key, curves=curves, legend_title=legend_title, name=name, layout=layout, **axes)
 
 
-def _plan_all_samples(dataset: DataSet, positions: dict, make_curves: MakeCurves,
-                      make_figure: MakeFigure) -> FigureSpec:
-    """不分组：一张 'main' 图，全部样品按样品号排序，没有分组名和样式。"""
-    curves = [curve for sample in sorted(set(dataset.sample_idx))
-              for curve in make_curves(sample, None, positions[sample])]
-    return make_figure('main', curves, None)
+# ── 共享范围：统一计算，再应用到每张图 ────────────
+
+def _layer_curves(figures: list[FigureSpec], count: int) -> list[list[Curve]]:
+    """按图层收集各图的曲线：曲线按「成员 → 图层」排列，第 i 个图层是每张图的第 i、i + count、… 条。"""
+    return [[curve for figure in figures for curve in figure.curves[i::count]] for i in range(count)]
 
 
-def _plan_separate(groups: Group, positions: dict, make_curves: MakeCurves,
-                   make_figure: MakeFigure) -> list[FigureSpec]:
-    """分离模式：每个分组一张图，颜色按样品。"""
-    figures = []
-    for name in groups:
-        curves = [curve for sample in groups.sample_ids(name)
-                  for curve in make_curves(sample, name, positions[sample])]
-        figures.append(make_figure(name, curves, name))
-    return figures
+def _shared_ranges(figures: list[FigureSpec], layers: list[Layer], colorbar_style: ColorbarStyle | None,
+                   dataset: DataSet) -> SharedRanges:
+    """按这些图的可画点计算共享范围：大小按图层各算一个边界，颜色条范围跨图共用一个。"""
+    sizes: list[tuple[float, float] | None] = []
+    colorbar = None
+    for layer, curves in zip(layers, _layer_curves(figures, len(layers))):
+        scatters = [curve for curve in curves if isinstance(curve, ScatterSpec)]
+        mapping = layer.mapping
+        sizes.append(_size_bounds(scatters) if mapping is not None and mapping.size is not None else None)
+        if mapping is not None and mapping.color is not None and colorbar_style is not None:
+            colorbar = _resolve_colorbar(scatters, colorbar_style, mapping.color, dataset)
+    return SharedRanges(sizes=tuple(sizes), colorbar=colorbar)
 
 
-def _plan_merged(groups: Group, positions: dict, make_curves: MakeCurves,
-                 make_figure: MakeFigure) -> FigureSpec:
-    """合并模式：一张 'main' 图；先算归属，再按归属生成线。"""
-    # 以首次出现为准确定分组，字典的插入顺序即绘制顺序。
-    owner: dict[int, str] = {}
-    for name in groups:
-        for sample in groups.sample_ids(name):
-            owner.setdefault(sample, name)
-
-    # 默认颜色取该组首个样品的色带位置，分组样式可覆盖它。
-    curves = []
-    for sample, name in owner.items():
-        head = groups.sample_ids(name)[0]
-        curves.extend(make_curves(sample, name, positions[head]))
-    return make_figure('main', curves, None)
-
-
-# ============================================================================
-# 柱状图计划
-# ============================================================================
-_BAR_DIMENSIONS: tuple[BarDimension, ...] = ('sample', 'group', 'channel')
-_BAR_MODES: tuple[BarMode, ...] = ('group', 'stack')
-type BarErrors = Literal['std', 'sem'] | Mapping[int, int] | None
-
-
-def plan_bars(dataset: DataSet, groups: Group | None, channels: int | Sequence[int], *,
-              x: BarDimension = 'sample', series: BarDimension = 'channel',
-              reduce: Reduction | None = None, errors: BarErrors = None,
-              mode: BarMode = 'group', width: float = 0.8,
-              styles: BarStyle | Mapping[int, BarStyle] | Mapping[str, BarStyle] | None = None,
-              plotrange: int | None = None, legend_title: str | None = 'auto') -> FigureSpec:
-    """
-    生成柱状图计划，在 X 轴上排列类别，在每个类别内并排或堆叠各系列。
-
-    数据处理层计算柱高和误差。本函数确定类别、系列顺序和样式。
-
-    Parameters
-    ----------
-    dataset : DataSet
-        数据集。
-    groups : Group or None
-        分组，只在 *x* 或 *series* 是 ``'group'`` 时使用（检查规则见 `resolve_groups`）。
-    channels : int or sequence of int
-        原数据集的通道号。按传入顺序排列，各通道号须唯一。
-    x, series : {'sample', 'group', 'channel'}
-        类别（X 轴）和系列（图例）使用的维度。其中一维为 ``'channel'``，另一维为 ``'sample'`` 或 ``'group'``。
-        ``'sample'`` 使用全部样品，按样品号排序。``'group'`` 使用分组顺序。
-    reduce : str, callable or None, default: None
-        将每个类别与系列组合汇总为柱高的方法，见 `~plotlib.processor.DataTransformer.Reduce`。
-        None 要求每格至多有一个有效值。分组时先按 *reduce* 汇总每个样品，再对组内结果取均值。
-    errors : {'std', 'sem'}, dict or None, default: None
-        误差棒。``'std'`` / ``'sem'``：用到分组时是组内各样品汇总值之间的，否则是同一列多行之间的（要配
-        ``reduce='mean'``）。``{值通道: 误差通道}``：误差来自另一个通道，按原行与柱高对齐
-        （见 `~plotlib.processor.reduce_with_error`），用到分组时不能用。
-    mode : {'group', 'stack'}, default: 'group'
-        并排或堆叠。堆叠时分别累加正值和负值。
-    width : float, default: 0.8
-        单个类别的总柱宽占类别间距的比例，取值范围为 ``(0, 1]``。
-    styles : BarStyle or dict, optional
-        一个 `BarStyle` 用于全部系列；``{系列键: BarStyle}`` 逐个系列指定。优先于分组配置。
-    plotrange : int, optional
-        每列只取前几行再汇总；None 取全部。
-    legend_title : str or None, default: 'auto'
-        图例标题；``'auto'`` 和 None 都不加。
-
-    Returns
-    -------
-    FigureSpec
-        一张 key 为 ``'main'``、版式为 ``'bars'`` 的图，每个系列一个 `~plotlib.plot_spec.BarSpec`。
-
-    Raises
-    ------
-    ValueError
-        参数值或组合无效、通道重复或不存在、使用 ``'group'`` 时没有分组，或样式引用了未知系列。
-        需要汇总但省略 *reduce*，或指定 *errors* 后没有任何可绘制的误差棒，也会引发此异常。
-    TypeError
-        通道号、柱宽或样式的类型无效。
-    RuntimeError
-        数据集为空。
-
-    Notes
-    -----
-    - **系列的键**：样品号、通道号（原数据集里的）或组名。
-    - **颜色**：系列是样品 → 按样品在整个数据集里的排名取色带；是分组 → 分组写的 ``color``，没写用组首样品的位置；
-      是通道 → 按在 *channels* 里的名次取色带。分组写的 ``color``、``hatch`` 只在系列是分组时生效。
-    - **Y 轴标题**：一个通道是它的列标题；多个通道只在列标题完全相同时沿用，否则留空。
-    - **缺数据**：某格全是 NaN 时保留位置、不画。
-    """
-    channels = _bar_channels(channels)
-    by_group = 'group' in (x, series)
-    _check_bar_options(x, series, reduce, errors, mode, width, by_group)
-    index = dataset.column_positions
-    _check_not_empty(dataset)
-    resolved = resolve_groups(groups, dataset) if by_group else None
-    if resolved is not None and not resolved.names:
-        raise PlotlibValueError('plan.bar_group_without_groups')
-    available = set(dataset.channel_idx)
-    error_map = dict(errors) if isinstance(errors, Mapping) else None
-    for channel in channels + list((error_map or {}).values()):
-        if channel not in available:
-            raise PlotlibValueError('plan.bar_channel_missing', channel=channel, available=sorted(available))
-    if error_map is not None and not set(error_map) <= set(channels):
-        raise PlotlibValueError('plan.error_keys', keys=sorted(set(error_map) - set(channels)), channels=channels)
-
-    # 在汇总前确定各系列的键并校验样式。
-    samples = sorted(set(dataset.sample_idx))
-    members: list[int] | list[str] = samples if resolved is None else resolved.names
-    keys: list = list(channels) if series == 'channel' else list(members)
-    _check_bar_styles(styles, keys)
-
-    used_samples = samples if resolved is None else sorted({s for name in resolved for s in resolved.sample_ids(name)})
-    _check_finite(dataset, index, used_samples, channels, error_map, plotrange)
-    units = [channel_unit(dataset, channel) for channel in channels]
-    # 汇总成一张表：行是成员，列是通道（按 channels 的顺序，保留原通道号）
-    if resolved is None:
-        member_names = [sample_name(dataset, sample, positions=index) for sample in samples]
-        table, table_errors = _sample_table(dataset, index, samples, member_names, channels, reduce, errors,
-                                            error_map, plotrange)
-    else:
-        member_names = list(resolved.names)
-        table, table_errors = _group_table(resolved, plotrange, channels, reduce, errors)
-
-    if np.isinf(table).any():
-        i, j = np.argwhere(np.isinf(table))[0]
-        raise PlotlibValueError('plan.bar_infinite_height', name=member_names[i], unit=units[j], value=table[i, j])
-    if table_errors is not None:
-        _check_bar_errors(table, table_errors, errors, member_names, units)
-
-    if series == 'channel':
-        labels, categories = units, member_names
-        heights, series_errors = table.T, None if table_errors is None else table_errors.T
-    else:
-        labels, categories = member_names, units
-        heights, series_errors = table, table_errors
-
-    bars = []
-    positions = color_positions(dataset.sample_idx)     # 各系列共用一份，不在循环里重算
-    for i, key in enumerate(keys):
-        errors_i = None if series_errors is None else series_errors[i]
-        if series == 'channel' and error_map is not None and key not in error_map:
-            errors_i = None                         # 没写误差通道的系列不画误差棒
-        color_position, group_name, style = _bar_series_style(key, i, len(keys), series, positions, resolved)
-        if isinstance(styles, BarStyle):
-            style = style.updated(styles)
-        elif styles is not None:
-            style = style.updated(styles.get(key))
-        bars.append(BarSpec(
-            key=key, label=labels[i], group_name=group_name, color_position=color_position,
-            categories=list(categories), heights=heights[i], errors=errors_i,
-            caps=errors_i is None or not np.any(~np.isnan(heights[i]) & np.isnan(errors_i)),
-            series_index=i, series_count=len(keys), mode=mode, width=width, style=style,
-        ))
-    return FigureSpec(key='main', curves=list(bars), x_unit='', y_unit=units[0] if len(set(units)) == 1 else '',
-                      layout='bars', legend_title=None if legend_title == 'auto' else legend_title)
-
-
-def _bar_channels(channels) -> list[int]:
-    """将 *channels* 规范为非空整数列表，并校验通道号的唯一性。"""
-    written = [channels] if isinstance(channels, Integral) else list(channels)
-    if not written:
-        raise PlotlibValueError('plan.channels_empty')
-    for channel in written:
-        if isinstance(channel, bool) or not isinstance(channel, Integral):
-            raise PlotlibTypeError('plan.channel_type', value=channel)
-    result = [int(channel) for channel in written]
-    duplicates = sorted({c for c in result if result.count(c) > 1})
-    if duplicates:
-        raise PlotlibValueError('plan.channels_duplicate', channels=duplicates)
-    return result
-
-
-def _check_bar_options(x, series, reduce, errors, mode, width, by_group: bool) -> None:
-    """入口校验：维度、模式、柱宽、汇总方式和误差的写法与组合，在取数之前报错。"""
-    for name, value in (('x', x), ('series', series)):
-        if value not in _BAR_DIMENSIONS:
-            raise PlotlibValueError('plan.bar_dimension', name=name, value=value)
-    if (x == 'channel') == (series == 'channel'):
-        raise PlotlibValueError('plan.bar_x_series', x=x, series=series)
-    if mode not in _BAR_MODES:
-        raise PlotlibValueError('plan.bar_mode', value=mode)
-    if isinstance(width, bool) or not isinstance(width, Real):
-        raise PlotlibTypeError('plan.bar_width_type', value=width)
-    if not 0 < float(width) <= 1:                   # NaN 也不满足
-        raise PlotlibValueError('plan.bar_width_range', value=width)
-    check_reduction(reduce)
-    if isinstance(errors, Mapping):
-        if by_group:
-            raise PlotlibValueError('plan.error_dict_with_groups')
-        for value_channel, error_channel in errors.items():
-            for channel in (value_channel, error_channel):
-                if isinstance(channel, bool) or not isinstance(channel, Integral):
-                    raise PlotlibTypeError('plan.error_dict_type', value=channel)
-    elif errors is not None and errors not in ('std', 'sem'):
-        raise PlotlibValueError('plan.errors_unknown', value=errors)
-    elif errors is not None and not by_group and reduce != 'mean':
-        raise PlotlibValueError('plan.errors_need_mean', value=errors)
-
-
-def _check_bar_errors(table: np.ndarray, table_errors: np.ndarray, errors, member_names: list[str],
-                      units: list[str]) -> None:
-    """
-    校验汇总后的误差：NaN 表示这根柱没有误差，其余必须有限且非负（原始误差都合法时，函数汇总也可能得到负数或无穷大）；
-    指定误差时，至少一根有效柱须有可绘制的误差棒。
-    """
-    bad = ~np.isnan(table_errors) & ~(np.isfinite(table_errors) & (table_errors >= 0))
-    if bad.any():
-        i, j = np.argwhere(bad)[0]
-        raise PlotlibValueError('plan.bar_error_invalid', name=member_names[i], unit=units[j],
-                                value=table_errors[i, j])
-    if not np.any(~np.isnan(table) & ~np.isnan(table_errors)):
-        raise PlotlibValueError('plan.errors_none', value=errors)
-
-
-def _check_finite(dataset: DataSet, index: Mapping[tuple[int, int], int], samples: list[int], channels: list[int],
-                  error_map: dict[int, int] | None, plotrange: int | None) -> None:
-    """
-    在汇总前校验选定样品和通道的前 *plotrange* 行。
-    相反符号的无穷大求均值会产生 NaN，须在计算前区分无穷大与缺失值。
-    """
-    error_channels = set((error_map or {}).values())
-    for sample in samples:
-        for channel in [*channels, *sorted(error_channels - set(channels))]:
-            position = index.get((sample, channel))
-            if position is None or not np.isinf(dataset.data[:plotrange, position]).any():
-                continue
-            if channel in error_channels:
-                raise PlotlibValueError('plan.bar_error_channel_infinite', name=dataset.names[position], sample=sample,
-                                        unit=dataset.units[position])
-            raise PlotlibValueError('plan.bar_value_infinite', name=dataset.names[position], sample=sample,
-                                    unit=dataset.units[position])
-
-
-def _sample_table(dataset: DataSet, index: Mapping[tuple[int, int], int], samples: list, names: list[str],
-                  channels: list[int], reduce, errors, error_map: dict[int, int] | None, plotrange: int | None):
-    """不用分组：每个样品、每个通道汇总成一格（只取前 *plotrange* 行）；误差是同一列多行之间的，或来自误差通道（按原行对齐）。"""
-    table = np.full((len(samples), len(channels)), np.nan)
-    table_errors = None if errors is None else np.full_like(table, np.nan)
-    for i, (sample, name) in enumerate(zip(samples, names)):
-        for j, channel in enumerate(channels):
-            if (sample, channel) not in index:
-                raise PlotlibValueError('plan.sample_channel_missing', name=name, sample=sample, channel=channel)
-            column = dataset.data[:plotrange, index[(sample, channel)]]
-            where = tr('processor.where_sample', name=name, sample=sample, unit=dataset.units[index[(sample, channel)]])
-            if error_map is not None and channel in error_map:
-                if (sample, error_map[channel]) not in index:
-                    raise PlotlibValueError('plan.sample_error_channel_missing', name=name, sample=sample,
-                                            channel=error_map[channel])
-                table[i, j], table_errors[i, j] = reduce_with_error(       # type: ignore[index]
-                    column, dataset.data[:plotrange, index[(sample, error_map[channel])]], reduce, where)
-                continue
-            table[i, j] = reduce_values(column, reduce, where)
-            if error_map is None and table_errors is not None:
-                table_errors[i, j] = reduce_values(column, errors, where)
-    return table, table_errors
-
-
-def _group_table(groups: Group, plotrange: int | None, channels: list[int], reduce, errors):
-    """
-    按组计算柱高和误差，使用各样品的汇总值作为组内统计的输入。
-    ``Group.reduce(rows=...)`` 在读取原分组的数据时截取行。
-    """
-    shape = (len(groups.names), len(channels))      # Group.reduce 的结果按「分组 → 通道」排列
-    if errors is None:
-        return groups.reduce('mean', within=reduce, channels=channels, rows=plotrange).data[0].reshape(shape), None
-    # 柱高和误差共用第一步汇总结果，自定义汇总函数无需重复调用。
-    means, spreads = groups.reduce(['mean', errors], within=reduce, channels=channels, rows=plotrange)
-    return means.data[0].reshape(shape), spreads.data[0].reshape(shape)
-
-
-def _bar_series_style(key, index: int, count: int, series: BarDimension, positions: dict[int, float],
-                      groups: Group | None) -> tuple[float | None, str | None, BarStyle]:
-    """
-    一个系列的默认配色位置、分组名和分组样式（只有系列是分组时读分组的 ``color``、``hatch``）。
-    *positions* 是整个数据集的 `color_positions`，由调用方算一次、各系列共用。
-    """
-    if series == 'sample':
-        return positions[key], None, BarStyle()
-    if series == 'group':
-        assert groups is not None
-        head = groups.sample_ids(key)[0]
-        return (positions[head], key,
-                BarStyle(color=groups.color(key), hatch=groups.hatch(key)))
-    return index / count, None, BarStyle()
-
-
-def _check_bar_styles(styles, keys: list) -> None:
-    """*styles* 是一个 `BarStyle`、``{系列键: BarStyle}`` 或 None；键必须是系列的键，样式逐个校验。"""
-    if styles is None:
-        return
-    if isinstance(styles, BarStyle):
-        check_bar_style(styles)
-        return
-    if not isinstance(styles, Mapping):
-        raise PlotlibTypeError('plan.styles_type', type=type(styles).__name__)
-    unknown = [key for key in styles if key not in keys]
-    if unknown:
-        raise PlotlibValueError('plan.styles_keys', keys=unknown, choices=keys)
-    for key, style in styles.items():
-        if not isinstance(style, BarStyle):
-            raise PlotlibTypeError('plan.style_type', key=key, type=type(style).__name__)
-        check_bar_style(style)
+def _apply_ranges(figures: list[FigureSpec], layers: list[Layer], ranges: SharedRanges) -> None:
+    """把共享范围应用到这些图：大小值换成直径，颜色条写到每张图上。"""
+    for layer, curves, bounds in zip(layers, _layer_curves(figures, len(layers)), ranges.sizes):
+        if bounds is not None and layer.mapping is not None:
+            scatters = [curve for curve in curves if isinstance(curve, ScatterSpec)]
+            _apply_sizes(scatters, layer.mapping.size_range, bounds)
+    if ranges.colorbar is not None:
+        for figure in figures:
+            figure.colorbar = ranges.colorbar

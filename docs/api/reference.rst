@@ -100,14 +100,20 @@ API 参考
 ----
 
 ``DataPlotter.plot`` 绘制折线和散点，``DataPlotter.plot_bars`` 绘制柱状图。
-两者返回按图键访问的结果容器。每个 ``DrawnFigure`` 保存原生图形、按侧别索引的坐标轴、
-图层对象引用及渲染参数。结果的使用方式和 1.0 写法的迁移示例见 :doc:`plotting`。
+两者返回按图键访问的结果容器，Matplotlib 对应 :class:`~plotlib.backends.matplotlib_backend.MatplotlibFigures`，
+Plotly 对应 :class:`~plotlib.backends.plotly_backend.PlotlyFigures`。每个 ``DrawnFigure`` 保存原生图形、
+按侧别索引的坐标轴、图层对象引用及渲染参数。Plotly 的翻页结果由 :class:`~plotlib.backends.plotly_backend.PlotlyPages` 表示。
+结果类型的导入路径见下表。使用方式和 1.0 写法的迁移示例见 :doc:`plotting`。
 
 .. autosummary::
    :toctree: generated
    :nosignatures:
 
    DataPlotter
+   plot_spec.Figures
+   backends.matplotlib_backend.MatplotlibFigures
+   backends.plotly_backend.PlotlyFigures
+   backends.plotly_backend.PlotlyPages
    plot_spec.DrawnFigure
    available_fonts
 

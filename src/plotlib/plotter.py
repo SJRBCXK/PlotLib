@@ -15,7 +15,8 @@ from .dataset import DataSet
 from .fonts import _default_family
 from .group import Group
 from .errors import PlotlibValueError
-from .plan import BarErrors, plan_bars, plan_figures, resolve_groups
+from .figure_editor import CurveOrigin
+from .batch import BarErrors, plan_bars, plan_batch, resolve_groups
 from .plot_spec import (_FORMATTER_BACKEND_ATTR, Appearance, AxesFormatter, BarDimension, BarMode, BarStyle,
                         ColorbarStyle, DrawnFigure, FigureFormatter, Figures, FigureSpec,
                         FrameStyle, Layer, LegendStyle, LineStyle, Members, TickStyle)
@@ -34,6 +35,9 @@ class _Renderer[F: Figures](Protocol):
 
     @property
     def name(self) -> str: ...
+
+    @property
+    def cmap_name(self) -> str: ...
 
     def draw(self, spec: FigureSpec, figsize: tuple, formatters: dict[str, AxesFormatter] | None = None,
              figure_formatter: FigureFormatter | None = None) -> DrawnFigure: ...
@@ -275,12 +279,12 @@ class DataPlotter[F: Figures = MatplotlibFigures | PlotlyFigures]:
 
     def _render(self, specs: list[FigureSpec], figsize: tuple,
                 formatters: dict[str, AxesFormatter],
-                figure_formatter: FigureFormatter | None = None) -> F:
+                figure_formatter: FigureFormatter | None = None, *, origin: object = None) -> F:
         """
-        每张计划单独画一张图，由后端打包成结果容器返回。
+        每张计划单独画一张图，由后端打包成结果容器返回，*origin* 是本次调用的记录。
 
         某张图失败时，关闭本次调用中已画好的图再抛出，绘图器没有要回滚的状态。
-        结果的 ``origin`` 暂为 ``None``，本次调用的冻结记录由单图编辑（L41）定义后填入。
+        曲线图的 ``origin`` 是 `~plotlib.figure_editor.CurveOrigin`；柱状图暂为 ``None``。
         """
         drawn = []
         try:
@@ -290,7 +294,7 @@ class DataPlotter[F: Figures = MatplotlibFigures | PlotlyFigures]:
             for page in drawn:
                 self.backend.close(page)
             raise
-        return self.backend.collect(drawn, origin=None)
+        return self.backend.collect(drawn, origin=origin)
 
     # ========================================================================
     # 绘图方法：计划 → 打包回调 → _render
@@ -347,7 +351,7 @@ class DataPlotter[F: Figures = MatplotlibFigures | PlotlyFigures]:
         Raises
         ------
         ValueError
-            分图方式、图层配置或负对数设置无效，具体规则见 `~plotlib.plan.plan_figures`。
+            分图方式、图层配置或负对数设置无效，具体规则见 `~plotlib.batch.plan_figures`。
             回调的轴名无效、右轴回调没有对应图层，或图例回调配置在右侧时也会报错。
             校验在渲染前进行。
 
@@ -388,9 +392,9 @@ class DataPlotter[F: Figures = MatplotlibFigures | PlotlyFigures]:
         # 图层未指定的通道沿用构造参数。
         layers = [replace(layer, x=self.channel_x if layer.x is None else layer.x,
                           y=self.channel_y if layer.y is None else layer.y) for layer in layers]
-        specs = plan_figures(self.dataset, self.groups if by == 'group' else None, layers, by=by,
-                             merge_groups=merge_groups, plotrange=self.plotrange, legend_title=legend_title,
-                             colorbar=colorbar)
+        batch = plan_batch(self.dataset, self.groups if by == 'group' else None, layers, by=by,
+                           merge_groups=merge_groups, plotrange=self.plotrange, legend_title=legend_title,
+                           colorbar=colorbar)
         if formatters is None:
             formatters = {}
         elif isinstance(formatters, AxesFormatter):
@@ -398,7 +402,14 @@ class DataPlotter[F: Figures = MatplotlibFigures | PlotlyFigures]:
         _check_formatters(formatters, has_right=any(layer.side == 'right' for layer in layers),
                           backend=self.backend.name)
         figsize = self.figsize or self._DEFAULT_FIGSIZE[by]
-        return self._render(specs, figsize, formatters, figure_formatter)
+        origin = CurveOrigin(dataset=self.dataset, layers=batch.layers,
+                             kind='merged' if by == 'group' and merge_groups else by,
+                             plotrange=self.plotrange, legend_title=legend_title, colorbar=colorbar,
+                             members=batch.members, ranges=batch.ranges,
+                             names={figure.key: figure.name for figure in batch.figures},
+                             layout=batch.figures[0].layout, renderer=self.backend, figsize=figsize,
+                             formatters=dict(formatters), figure_formatter=figure_formatter)
+        return self._render(batch.figures, figsize, formatters, figure_formatter, origin=origin)
 
     def plot_bars(self,
                   channels: int | Sequence[int] | None = None,
@@ -461,7 +472,7 @@ class DataPlotter[F: Figures = MatplotlibFigures | PlotlyFigures]:
         ------
         ValueError
             维度、通道、柱宽、汇总、误差、样式或回调配置无效（含工厂造的回调和所选后端不一致），或数据不符合汇总要求。
-            具体规则见 `~plotlib.plan.plan_bars`。校验参数和汇总结果后才开始渲染。
+            具体规则见 `~plotlib.batch.plan_bars`。校验参数和汇总结果后才开始渲染。
 
         Notes
         -----

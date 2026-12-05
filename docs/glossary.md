@@ -5,7 +5,7 @@
 ## 三个词
 
 | 词 | 含义 | 代码名字（括号内为步骤 2 之前的旧名） |
-|---|---|---|
+| --- | --- | --- |
 | **样品**（sample） | 一个来源的一次测量，对应 DataSet 里连续的若干列 | `sample_idx`（`groups_idx`、`Column.group_idx`）；`num_samples`（`num_datagroups`）；`select('samples', […])`（`select('group', …)`，现在只认这一个写法）；`iter('samples')`（`iter('groups')`）、`for sample in dataset`（步骤 7.2，同 `iter('samples')`）；`DataTransformer` 的 `new_sample`（`New_group`） |
 | **通道**（channel） | 样品里的第几列，如 Freq、Zs'、Voltage | `channel_idx`（`group_local_idx`）；`iter('channels')`；取数函数 `plan.get_xy_data(dataset, sample_idx, channel_x, channel_y)`；绘图参数 `channel_x` / `channel_y`（2026-11-20 由 `plotdataRowNum_x` / `_y` 改名） |
 | **分组**（group） | 按分析需要挑出若干样品、起一个名字组成的集合 | 不变：`data_groups` 字典、`Group` 类、`DataPlotter.plot(by='group')`（原 `plot_groups` / `group_plotter`）、`merge_groups` |
@@ -35,7 +35,7 @@ DataSet 可以看成一张「样品 × 通道」的表，行是样品，列是�
 ## 两个例子
 
 | 脚本 | 分组 | 含义 |
-|---|---|---|
+| --- | --- | --- |
 | `scripts/eis_bode.py` | `'1st': [0, 1]` … `'9th': [16, 17]` | **有顺序的配对**。同一份配置既用来画图，又交给 `Group.apply(rev_camp)` 计算 `slices[1] / slices[0]`，写成 `[1, 0]` 就得到倒数，顺序就是角色 |
 | `scripts/piezo.py` | `'1st': [0, 1, 2]`，`'2nd': [7, 8, 9]` | **无顺序的批次**。只用于分组绘图，顺序只影响合并模式的组首色 |
 

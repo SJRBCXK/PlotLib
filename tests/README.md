@@ -1,5 +1,8 @@
 # PlotLib 测试说明
 
+D29 增加了预处理的中英文输入校验测试。
+桌面接线测试同时核对重排失败后的英文提示和成功后的派生名称与来源。
+
 这份文档告诉你**测试保证了什么**，不用逐行读测试代码。
 想看某条行为具体怎么测的，再按测试名去对应文件里找。
 
@@ -14,7 +17,7 @@
 在项目根目录 `PlotLib/` 下：
 
 | 命令 | 作用 |
-|---|---|
+| --- | --- |
 | `python -m pytest` | 跑全部测试 |
 | `python -m pytest -v` | 逐条列出测试名和结果 |
 | `python -m pytest tests/kernel/test_plotter.py` | 只跑一个文件 |
@@ -60,7 +63,7 @@ python -m pytest -q --basetemp $plotlibTestRun
 `conftest.py` 留在 `tests/` 根部，各目录共用。测试里要用其中的辅助函数时，统一写 `from conftest import ...`。
 
 | 测试文件 | 被测代码 | 一句话 |
-|---|---|---|
+| --- | --- | --- |
 | `conftest.py` | — | 共享的测试数据与环境（见下节），不含测试 |
 | `kernel/test_dataloader.py` | `src/plotlib/dataloader.py` | 数据文件能正确读成 DataSet；空表（0 列、0 行有列）给中文报错，只有表头得到 0 行数据 |
 | `kernel/test_dataset.py` | `src/plotlib/dataset.py` | DataSet 的创建、拼接（`columns_to_dataset` 的列行数不同时补 NaN，逐行计算则报错）、列视图（改样品号、单位都校验并回滚；名字、单位只收字符串，样品号只收整数，类型不对报 `TypeError`，校验抛任何异常都完整恢复）、遍历、重排；列位置索引 `column_positions` 与逐列扫描对拍；直接改列表后「使用时自动检查」（各入口、失败不留旧索引、没改不重查） |
@@ -99,7 +102,7 @@ python -m pytest -q --basetemp $plotlibTestRun
 再用真实的 `Dataloader` 读进来。
 
 | 名称 | 类型 | 提供什么 |
-|---|---|---|
+| --- | --- | --- |
 | `eis_dataset` | fixture | 3 个样品 × 3 行 EIS 数据（见下表）；**S1 = S0×2，S2 = S0×3**，期望结果可心算 |
 | `sparse_dataset` | fixture | 样品号不连续（0、5、9）的数据集，每个样品 2 个通道；测试配色用 |
 | `make_dataset(units, groups, fmt)` | fixture（工厂） | 按需造任意列数、任意格式（`csv`/`xlsx`/`txt`）的数据集 |
@@ -112,7 +115,7 @@ python -m pytest -q --basetemp $plotlibTestRun
 `eis_dataset` 的 9 列：
 
 | 列号 | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
-|---|---|---|---|---|---|---|---|---|---|
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 样品 | S0 | S0 | S0 | S1 | S1 | S1 | S2 | S2 | S2 |
 | 单位 | Freq | Zs' | Zs'' | Freq | Zs' | Zs'' | Freq | Zs' | Zs'' |
 
@@ -121,6 +124,7 @@ python -m pytest -q --basetemp $plotlibTestRun
 ## 测试清单（测试保证的行为）
 
 ### 数据加载 — `test_dataloader.py`
+
 - 每列的样品名、单位、样品号、通道号按「样品 × 通道」正确展开；标识列和单位行不进入数值矩阵
 - 每个样品 6 / 8 / 10 列（piezo / eis_nyquist / eis_bode）都能读
 - **csv、xlsx、txt 三种格式读出完全相同的结果**
@@ -135,6 +139,7 @@ python -m pytest -q --basetemp $plotlibTestRun
 - 三种格式的数字样品名都原样是文本：`'101'`、`'1.50'` 不变成 `101.0`、`1.5`，数据照常是数字（55576fb 复审 1）
 
 ### 数据容器 — `test_dataset.py`
+
 - `form_array`：自动补全样品号、通道号、father/initial 索引；标量和一维数组转成二维
 - 未指定样品号（None）的列共用一个新样品（已有最大样品号 + 1），样品数与通道号与之一致
 - 元数据长度与数据列数不一致 → `RuntimeError`
@@ -151,6 +156,7 @@ python -m pytest -q --basetemp $plotlibTestRun
 - `sort_columns`（步骤 7.3，原 `_rearrange_columns`）按「样品号 → 通道号」原地排序并返回自己
 
 ### 选列 — `test_processor.py`
+
 - `select('all')` 选全部列；`by('all')` 时 `initial_idx` 仍指向原始数据
 - `select('samples', [1, 2])` 按样品号选；关键字必须完全一致，`'Samples'`、`'group'` 等其他写法按名字查找，找不到报错
 - 名字/单位找不到 → `ValueError`（指出是哪个）；不支持的条件类型（如 float）→ `TypeError`
@@ -164,6 +170,7 @@ python -m pytest -q --basetemp $plotlibTestRun
 - 未先 `select` 就 `by` → `RuntimeError`；`getdata` 参数不全 → `ValueError`
 
 ### 变换 — `test_transformer.py`
+
 - `apply`：结果数值正确；可传 `indicies`（int / list，支持负索引）、`column`，或都不传（全部列）
 - func 即使原地修改收到的数组（`data *= 0`），原始数据也不变
 - 跨样品、单位不同的多列结果归为同一样品，不报单位冲突
@@ -176,9 +183,11 @@ python -m pytest -q --basetemp $plotlibTestRun
 - `new_sample=True`：新样品号 = 已有最大样品号 + 1，再次分配继续 + 1；样品号不连续（如 `[0, 3]`）也不撞号
 
 ### 分组 — `test_group.py`
+
 全部通过 `Group` 测试；校验与格式化的内部函数 `_check_group` / `_resolve_num` 不直接测。
 
 **`num` 的写法与格式化**
+
 - `num` 写成 list / tuple / int / range / numpy 整数 / ndarray 都格式化为 `list[int]`，元素是 Python `int`
 - 样品号 `0` 是合法值（不会被当成「空」跳过）
 - 缺 `num` 或 `num` 为空 → `ValueError`；类型不对（str、None、float…）→ `TypeError`
@@ -186,11 +195,13 @@ python -m pytest -q --basetemp $plotlibTestRun
 - 原地格式化只改 `num`，其余字段原样保留（样式字段只校验、不改写，RGB 元组不会被改成色号）
 
 **样式字段（`linestyle` / `marker` / `color`）**
+
 - 只收标准写法（见 `test_style.py`）：后端写法 `'--'`、`'o'`、`'tab:red'`、matplotlib 原生元组 `(0, (3, 5))` 等在创建时就报错，信息含分组名和写错的值
 - `linestyle(name)` / `marker(name)` / `color(name)` 按原样返回写的值，没写返回 `None`；`options(name)` 仍包含这三项
 - 自定义虚线 `(3, 5)` 原样保存；`set` 时样式不合法也是先校验、不改动
 
 **`Group` 的校验与接口**
+
 - 只接受完整写法 `{分组名: {'num': [...], 其余字段}}`；简写 `{'A': [0, 1]}` → `TypeError`，提示正确写法
 - 样品号重复 → `ValueError`；样品号不在数据集里 → `ValueError`，信息含分组名、全部不存在的样品号、已有样品号
 - 各种配置错误（缺 num、为空、类型、简写、重复、样品不存在、样式不是标准写法）都是库异常，查键，参数里带出错的分组名（报错文字随语言变，不比对原文）
@@ -201,6 +212,7 @@ python -m pytest -q --basetemp $plotlibTestRun
 - 修改先校验全部再生效：任何一个分组不合法，`Group` 保持原样
 
 ### 分组计算 — `test_group_apply.py`
+
 - 两个样品相减、相除结果正确
 - 配置里有几个分组，结果就有几个样品，样品号从 0 依次编号
 - 未提供 `naming` 时自动命名为 `组名_函数名`（如 `'diff_subtract'`，多个分组各用自己的组名）；提供时使用自定义名字和单位（含频率透传列、结果列多于输入列）
@@ -209,6 +221,7 @@ python -m pytest -q --basetemp $plotlibTestRun
 - 配置引用了不存在的样品号 → 创建 `Group` 时就报错（不等到 `apply`）；各样品列数不同 → 报错（键 `group.column_count_mismatch`，带各样品列数）
 
 ### 计划的公共函数 — `test_plan_helpers.py`
+
 - `color_positions`：去重、排序后，位置 = 排名 ÷ 样品数。`[0, 5, 9]` 与 `[0, 1, 2]` 得到相同的 0、1/3、2/3；
   乱序、重复不影响结果；单个样品为 0；空输入得到空字典
 - 样品号连续时与旧公式「样品号 ÷ 样品数」结果相同，已有图的颜色不变
@@ -217,6 +230,7 @@ python -m pytest -q --basetemp $plotlibTestRun
 - `get_xy_data`：`neglog_y` 只对 Y 取绝对值，X 不变；返回 X、Y 各自的列名和单位
 
 ### 绘图计划 — `test_plot_plan.py`
+
 - 不分组：一张 `'main'` 图，全部样品按样品号排序，色带位置 0、1/3、2/3，没有分组名和样式
 - 分离模式：每个分组一张图（key 为分组名），同一样品可出现在两张图里，颜色按样品，样式只属于写了它的分组
 - 合并模式：同一样品只画一次、归第一个包含它的分组（先到先得）；书写顺序即优先级（B 写在前面，重叠样品就归 B）；同组用组首色——组首按本组配置，即使组首样品已归别的组
@@ -244,6 +258,7 @@ python -m pytest -q --basetemp $plotlibTestRun
   入口校验 19 种写错（折线写映射、`size_range`、无穷大、对数遇到不为正、色带词、`limits`、有 `colorbar` 没颜色映射、两个颜色映射层）
 
 ### 样式标准写法 — `test_style.py`
+
 - 合法：线型 `'solid'` / `'dash'` / `'dot'` / `'dashdot'` 与自定义虚线 `(3, 5)`、`[3, 5]`；7 个标记名；
   颜色为 CSS 颜色名（不区分大小写）、`'#rrggbb'`（大小写都行）、RGB 三个 0~255 的整数
 - 非法：后端写法（`'--'`、`'dashed'`、`'o'`、`'tab:red'`、`'r'`、`'C0'`）、未知名字、三位色号 → `ValueError`；
@@ -263,12 +278,14 @@ python -m pytest -q --basetemp $plotlibTestRun
 - 色带（4.5）：5 个标准词名 → matplotlib 原名 / Plotly 首字母大写；后端原生名、`'Greys'`、未知词报错并列出可选词
 
 ### 绘图 — `test_plotter.py`
+
 分组规则不在这里测（见 `test_plot_plan.py`）；这里只测 matplotlib 把计划画对，以及它独有的功能。
 
 绘图只有一个入口 `DataPlotter.plot`（4.8）：`by` 决定分图（`'all'` / `'group'` / `'sample'`），图层 `Layer` 决定画什么，
 回调按轴打包成 `AxesFormatter`。
 
 **`by='all'`**
+
 - 每个样品一条线，全部在一张图上；X/Y 轴标题是单位，图例是样品名
 - `plotrange` 限制绘制点数
 - `Layer(neglog_x=…, neglog_y=…)`：数据取绝对值，刻度文字带负号；两轴同时启用时各保留自己的格式；
@@ -281,6 +298,7 @@ python -m pytest -q --basetemp $plotlibTestRun
 - `figsize`：不传时按 `by`：`'all'` (10, 8)、`'group'` (16, 12)、`'sample'` (12, 8)；传了都用它
 
 **`by='group'`**
+
 - 计划里每张 `FigureSpec` 画成一张图：分离模式 `figures` 的键是 `'A'`、`'B'`，合并模式是 `'main'`；每张图的线与计划的曲线一一对应
 - 分组样式翻译成 matplotlib 原生值：`'dash'` → `'--'`、`'circle'` → `'o'`、RGB 和色号 → 对应颜色；没写样式时实线、无标记
 - 分组没写线型时用全局的 `lines=LineStyle(linestyle=...)`（经 `rc_context` 生效）；默认实线、线宽 3，只收标准写法；`lines` 不收颜色
@@ -288,17 +306,20 @@ python -m pytest -q --basetemp $plotlibTestRun
 - 没有分组时报错（原 `plot_groups` 会退回画全部样品，4.8 起 `by='group'` 是明确的意思）
 
 **结果形状（6.5）**
+
 - 各种 `by` 的结果都是 `figures = {计划的 key: DrawnFigure}`：`spec`、`fig`、`axes`（单轴 `{'left'}`，双 Y 轴 `{'left', 'right'}`）、`artists`（与 `spec.curves` 一一对应）
 - 按样品号取线：`figures['B'].artist(1)`；双 Y 轴 `artist(0, 'right')` 是蓝色；取不存在的样品 → `KeyError`
 - 颜色一次赋值：分组写的 `color` 对散点图、柱状图也生效（以前只对折线）
 
 **matplotlib 后端（6.6）**
+
 - 后端只读计划：手工写一张 `FigureSpec`（不经过数据集、分组）交给 `MatplotlibBackend.draw`，画出的数据、标签、颜色、轴标题、尺寸就是计划写的
 - `backend` 参数：默认 `'matplotlib'`；`'plotly'` → `NotImplementedError`（6.7）；写错 → `ValueError` 并列出可选值
 - 外观（`Appearance`，后端无关）由后端翻译成 `rc_params`：`font_size=30` → `font.size`，`LineStyle(linestyle='dash')` → `'--'`；
   样式对象按「库默认 < 用户写的那一层」叠加（只写线型时线宽仍是 3），边框宽、图例字号（含标题）也进 rc
 
 **默认排版（6.6b 起由 `layouts.py` 的排版预设决定）**
+
 - 图例：多线图在图外右侧、可拖动；xy 在右下角；一张图只有一个图例，建在左轴上
 - 双 Y 轴图例（2026-11-20，参照 Origin 图，**渲染后**断言）：左右两条线都在（红、蓝），写各自的单位，标题是样品名；
   在绘图区上方、右边对齐、不超出画布；右轴 `lines_formatter` 改色后图例跟着变，左轴 `legend_formatter` 设的字号和标题不被重建冲掉
@@ -311,14 +332,17 @@ python -m pytest -q --basetemp $plotlibTestRun
 - 轴工厂只改写了的：只把 X 轴改成对数，Y 轴仍是预设的两位小数（回归：曾总调用 `set_yscale` 冲掉预设格式）
 
 **刻度 TickStyle（2026-11-20，渲染后断言）**
+
 - 默认主刻度 6 × 3 磅、线性轴也有次刻度、次刻度不写文字；`DataPlotter(ticks=...)` 只写要改的，其余沿用默认（长 10、宽仍 3；文字 12 磅 serif）
 - 关掉次刻度后，轴工厂把 X 轴改成对数也不冒出次刻度（改刻度类型会重置次刻度，后端在回调之后只补还是默认值的）
 - 对数轴次刻度文字：`none` 不写、`short` 只写 2 ~ 9、`full` 每个都写；线性轴 `full` 也能写且可单独设字号，`short` 不写
 
 **配色**
+
 - 柱状图也按计划的位置上色：合并模式同组的柱子统一为组首色（步骤 6.2 起；以前 `BarContainer` 没有 `set_color`，各用各的样品色）
 
 **`by='sample'`（原 `plot_xy` / `subplotter_yy`）和左右两个图层（原 `plot_dual_y`）**（都按计划画）
+
 - 每个样品一张图，以样品号为键
 - 一个图层：X/Y 数据与轴标题对应所选两列（如 Nyquist 图）；线仍是 matplotlib 默认色 `#1f77b4`（不按样品换色）
 - 左右两个图层：两侧各用自己的 X、Y 列；左轴红、右轴蓝，两轴共享 X 轴，`twinx` 不新开图窗；整图回调 `figure_formatter(fig, axes)` 每个样品调用一次
@@ -326,10 +350,12 @@ python -m pytest -q --basetemp $plotlibTestRun
   线条、散点回调只收到对应轴、对应画法的对象；右侧坐标轴回调改 X 也作用在共用的 X 轴上
 
 ### 格式化器 — `test_formatters.py`
+
 样式对象化（2026-11-20）起参数都是样式对象：`make_axes_formatter(x=AxisStyle, y=AxisStyle, frame=FrameStyle, ticks=TickStyle, custom=)`、
 `make_lines_formatter(LineStyle, custom=)`、`make_legend_formatter(LegendStyle, custom=)`；没写的字段不改。
 
 **matplotlib（默认 backend）**
+
 - axes：什么都不给就什么都不改——刻度类型、已有的刻度格式（如预设的两位小数）、边框保持原样
   （回归：以前刻度类型默认 `'linear'` 且总调用 `set_*scale`，会重置已有格式；边框默认隐藏上 / 右边）
 - axes：可设对数刻度、坐标范围、刻度格式与换算倍数（`AxisStyle.scaler`）；只给 `scaler` 不给格式时按 `{x:g}` 显示换算后的值
@@ -339,6 +365,7 @@ python -m pytest -q --basetemp $plotlibTestRun
 - legend：字号、边框、可拖拽、位置（与预设同一张位置表）；可直接交给 `DataPlotter` 使用
 
 **Plotly（`backend="plotly"`）**
+
 - 不传刻度格式时不写 `tickformat`（保留 Plotly 自动格式）；传入时翻译成 d3 格式（如 `'{x:.1e}'` → `.1e`）
 - 坐标轴边界：两侧都给时固定 `range`；只给一侧时用 `autorangeoptions.minallowed` / `maxallowed`，另一侧自动；对数轴边界取 log10；只影响设置了边界的那根轴（没写的轴根本不写）
 - 渲染测试（标记 `render`）：用 kaleido 调真实的 Plotly.js，断言实际画出的坐标范围。
@@ -353,9 +380,11 @@ python -m pytest -q --basetemp $plotlibTestRun
 - `combine_formatters`：按传入顺序调用、跳过 `None`、参数原样转交（两个后端通用，只合并同一种回调）
 
 ### Plotly 后端 — `test_plotly_backend.py`
+
 分组规则不在这里测（见 `test_plot_plan.py`）；翻译（字号、尺寸、图例位置、刻度格式）在 `test_style.py`。这里只测 Plotly 把计划画对、把排版预设和外观应用上。
 
 **按计划画**
+
 - 后端只读计划：手工写一张 `FigureSpec` 交给 `PlotlyBackend.draw`，trace 的数据、名字、颜色、轴标题，以及图尺寸（figsize × dpi）就是计划写的；`axes` 是 `{'left': 'yaxis'}`
 - 每条 trace 与不分组计划的曲线一一对应；重复调用生成新的 Figure
 - 合并模式用组首色
@@ -364,6 +393,7 @@ python -m pytest -q --basetemp $plotlibTestRun
 - 空数据集 → 明确的 `RuntimeError`（键 `plan.dataset_empty`）
 
 **排版与外观**
+
 - 双 Y 轴：右轴 `yaxis2` 叠在左轴上、放在右侧，按自己的数据选刻度（`tickmode='auto'`，Plotly 默认 `'sync'` 对齐左轴会让刻度值不整齐），
   右线 `yaxis='y2'`；左红右蓝（线和轴标题）；右轴四位小数；
 - 边框：多线图默认不镜像；双 Y 轴上边是 X 轴镜像、左 Y 轴不镜像（右边是右轴的线）；全局 `frame` 盖过预设
@@ -377,6 +407,7 @@ python -m pytest -q --basetemp $plotlibTestRun
 - 负对数：对应的轴 `tickprefix='-'`
 
 **回调与滑块**
+
 - 按轴回调只拿到这根轴的东西：左右轴回调分别收 `('yaxis', fig)`、`('yaxis2', fig)`，线回调只有这根轴上的 trace，
   图例回调 `[fig.layout.legend]`（回归：三种回调曾都只收 `fig`）；双 Y 轴的整图回调拿到 Plotly 配置里的轴名（用 `fig.layout['yaxis2']` 改右轴）
 - `DataPlotter.add_slider`：`single` / `cumulative` 的档位与可见性、档位标签和标题是样品名（标题用带点的路径 `'title.text'`）、重复添加只保留一个；默认外观与 `slider_formatter` 覆盖；名称太长时隐藏刻度标签
@@ -384,6 +415,7 @@ python -m pytest -q --basetemp $plotlibTestRun
 - 两种滑块只管计划登记的曲线：整图回调加的参考线不分档，每档保持原来的显隐（含 `'legendonly'`）（回归：翻页滑块曾每档隐藏它，曲线滑块曾多出一档；55576fb 复审 4）
 
 **多页与翻页滑块（6.8）**
+
 - 分组分离模式：两页共用一个 Figure、共 4 条 trace，每页的 `artists` 只有自己那页的；刚画完只显示第一页
 - 每页就是那张计划：同一样品在 A、B 两页是两条 trace，各用各组的样式，颜色按样品（两页同色）
 - xy、双 Y 轴每个样品一页（后端只认计划，不认绘图方法）；只有一张计划的多线图不分页、全部显示
@@ -393,6 +425,7 @@ python -m pytest -q --basetemp $plotlibTestRun
 - 两种滑块用错 → `RuntimeError` 并提示该用哪个；`mode` 写错 → `ValueError`；未绘图 → `RuntimeError`；matplotlib → `NotImplementedError`
 
 ### 两个后端对照 — `test_backend_parity.py`
+
 - 分组参数（两个后端各测一遍）：只接受 `Group` 对象，传字典 → `TypeError`；基于别的数据集的 `Group` → `ValueError`；不传时是建在本数据集上的空 `Group`
 - 计划里的版式、画法写错时，两个后端都明确报错（`ValueError`）
 - 结果同一形状（两个后端 × 原来的四种写法）：`figures` 的键是计划的 key，每张图（页）的线与 `spec.curves` 一一对应，`axes` 单轴 `{left}`、双 Y 轴 `{left, right}`
@@ -410,6 +443,7 @@ python -m pytest -q --basetemp $plotlibTestRun
 - 颜色不在这里比：两个库的色带实现不同，各自「位置 → 颜色」分别在 `test_plotter.py`、`test_plotly_backend.py` 里测
 
 ### HTML 导出 — `test_html_export.py`
+
 - 图的尺寸先取 layout、再取模板，layout 优先；两处都没有固定宽高 → `ValueError`
 - 无侧边面板：画框尺寸等于图的尺寸；页面不出现滚动条；Plotly 的 `responsive` 默认关闭，图只由外壳整体缩放
 - 有侧边面板：画框宽 = 图宽 + 间距 + 面板宽；面板位于图之后、画框之内；网页标题经过 HTML 转义
@@ -417,6 +451,7 @@ python -m pytest -q --basetemp $plotlibTestRun
 - 写文件不修改传入的 Figure；与 Plotly 后端配合时（多线图默认 1000 × 800）画框为 1324 × 800
 
 ### 实验脚本 — `test_scripts.py`
+
 - 脚本的入口是 `main(path=None, show=True)`：直接运行时弹窗选文件、最后 `plt.show()`；测试传文件路径和 `show=False`，不弹窗、不阻塞
   （Agg 后端的 `plt.show()` 不阻塞，但会警告「不能显示」，所以不调用）
 - 一条测试循环 7 个场景：`rows()` 按列标题造数据（第 0 列各样品相同，其余列按样品号放大、都是正值），列标题与脚本里 `select(...)` 用到的一致；
@@ -433,7 +468,7 @@ python -m pytest -q --basetemp $plotlibTestRun
 对应测试现在是回归测试，测试 docstring 里以「回归：」开头说明了原来的问题。
 
 | 位置 | 原来的问题 | 修法 |
-|---|---|---|
+| --- | --- | --- |
 | `dataloader.py` 读 txt | pandas 3 删除了 `delim_whitespace`，txt 读不了 | 改用 `sep=r'\s+'` |
 | `processor.select('all')` | 必定报「数据选择未执行」 | 改走 `getdata`，与其他条件同一路径 |
 | `processor.select` 名字拼错 | 静默忽略；跟在有效条件后会把上一结果再追加一遍 | 找不到报 `ValueError`，不支持的类型报 `TypeError` |
@@ -475,6 +510,7 @@ python -m pytest -q --basetemp $plotlibTestRun
 （`match` 语法需 3.10+；类内不加引号的自引用类型标注在 3.14 之前导入即报错）。
 
 仍**待确认**（行为可能是有意的，未改）：
+
 - `num=True` 被当成样品号 1（`bool` 是 `int` 的子类）。
 - `column[i].unit = ...` 改单位时不校验「同通道同单位」约束（样品号的 setter 会校验）。
 - `formatters.py` 模块文档示例写 `lambda ax: ...`，代码实际以 `(ax, fig)` 调用 `custom_formation`；
@@ -483,6 +519,7 @@ python -m pytest -q --basetemp $plotlibTestRun
 ## 未覆盖的部分
 
 覆盖率报告中剩下没测到的行：
+
 - `dataloader.py` 的文件对话框本身（需要真实 GUI）
 - 各处「理论上走不到」的防御性检查、`__repr__`
 - `tools/`（`data_reorder_qt.py` 除外）、`learning/gui/`、`scripts/`：界面和脚本，不做自动化测试，仍靠手动运行检查

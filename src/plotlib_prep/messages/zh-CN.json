@@ -1,0 +1,17 @@
+{
+  "channel_required": "至少要选一个通道",
+  "column_label": "列号",
+  "config_channel_name_type": "通道标签 name 应为字符串，收到 {value!r}",
+  "config_column_missing": "通道 '{name}' 缺少列号 col",
+  "config_column_type": "columns 的每一项应为对象，收到 {value!r}",
+  "config_columns_type": "columns 应为列表，收到 {type_name}",
+  "config_file_type": "file_type 应为字符串，收到 {value!r}",
+  "config_root_type": "配置文件的顶层应为对象，收到 {type_name}：{path}",
+  "count_minimum": "{name} 至少为 {minimum}，收到 {value}",
+  "count_type": "{name} 应为整数，收到 {value!r}",
+  "files_required": "没有要收集的文件",
+  "no_data": "跳过开头 {skip_lines} 行后，这些文件没有数据：{files}",
+  "unsupported_format": "不支持的文件格式: {suffix}",
+  "unsupported_language": "不支持预处理语言 {language!r}，可用 'zh-CN' 或 'en'。",
+  "unreadable_text": "无法读取文件: {path}"
+}

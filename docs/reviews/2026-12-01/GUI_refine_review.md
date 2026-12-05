@@ -13,7 +13,7 @@
 当前界面在 **Minimalist Flat + Corporate Clean**（瑞士栅格、0 px 直角、2 px `#0F172A` 轮廓、`#1E40AF` 企业蓝、思源黑体 + SF Pro / Inter）的主体方向上已经非常稳健，但距离真正“现代、凌厉、整洁、好看”还存在 **6 处高感知短板**：
 
 | 编号 | 涉及组件与截图 | 现状问题 | 精修方向 |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | V1 | `ColorField`、`GroupEditorDialog`<br>([15-bar-series-styles.png](../../../output/plotlib-gui-all-windows/15-bar-series-styles.png)、[21-axis-x.png](../../../output/plotlib-gui-all-windows/21-axis-x.png)、[08-group-new.png](../../../output/plotlib-gui-all-windows/08-group-new.png)) | 其它输入均为无框 2 px 底线左对齐，`ColorField` 却渲染为拉通整行的粗蓝方框 + 居中文字 + Fusion 右下角微小蓝三角；分组编辑器的颜色又另起一行放 `选色…` 按钮，视觉割裂。 | `ColorField` 统一为底线输入语法 + 右侧 `chevron-down.xpm` + 左对齐 14×14 px 直角色块与文本；分组编辑器颜色控件整理为紧凑同行排布。 |
 | V2 | `QCheckBox`、`QTreeWidget`、`QTableView`<br>([10-curve-line.png](../../../output/plotlib-gui-all-windows/10-curve-line.png)、[04-dataset-catalog.png](../../../output/plotlib-gui-all-windows/04-dataset-catalog.png)、[05-sample-table.png](../../../output/plotlib-gui-all-windows/05-sample-table.png)) | Qt Fusion 原生圆角灰复选框、选中蓝底上几乎隐身的黑色展开三角、表格首格半透明圆角焦点框以及 `Voltage ...` 过早截断，钝化了整体锐利度。 | 自定义 0 px 直角 `QCheckBox::indicator`；替换树控件展开箭头并在选中态反白；清理表格默认焦点框并合理调整列宽。 |
 | V3 | 弹窗底栏与行内工具按钮<br>([06-import.png](../../../output/plotlib-gui-all-windows/06-import.png)、[10-curve-line.png](../../../output/plotlib-gui-all-windows/10-curve-line.png)、[14-bar.png](../../../output/plotlib-gui-all-windows/14-bar.png)、[26-export-png.png](../../../output/plotlib-gui-all-windows/26-export-png.png)) | 行内工具按钮（上移/下移/删除等）和次操作按钮（取消/关闭）全是 2 px 亮蓝描边，分散了主按钮焦点；弹窗底栏按钮偏大偏重且缺少顶部分隔线；路径输入框底线与 `浏览…` 按钮基线错位。 | 引入中性描边变体 `variant="neutral"` 让 `#1E40AF` 聚焦主操作；弹窗底栏用更均衡的紧凑比例 + 1 px 顶部分隔线；对齐路径输入框与浏览按钮基线。 |

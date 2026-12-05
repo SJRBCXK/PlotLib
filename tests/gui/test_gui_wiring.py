@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 
-from plotlib_gui import wiring as wiring_module
+from plotlib_gui import i18n, wiring as wiring_module
 from plotlib_gui.forms import bar_request, curve_request
 from plotlib_gui.i18n import ui_count, ui_text
 from plotlib_gui.main_window import MainWindow
@@ -34,6 +34,7 @@ from plotlib_gui.panels.curve_plot_form import CurvePlotForm
 from plotlib_gui.panels.data_views import DataPreview
 from plotlib_gui.panels.feedback import ErrorDialog
 from plotlib_gui.panels.reorder import GroupWorkbenchDialog, ReorderDialog
+from plotlib_gui.records import DerivedSource
 from plotlib_gui.requests import CurveRequest
 from plotlib_gui.session import Session
 from plotlib_gui.theme.qt_theme import ElidedLabel
@@ -716,6 +717,7 @@ def test_reorder_dialog_derives_dataset(workbench, tmp_path, monkeypatch):
     """重排对话框：接线层给它自然顺序、绑定父数据集的编组函数和数值预览；提交失败时报错、窗口和 Session 不动，
     成功后登记派生数据集和分组、关掉窗口、新数据集成为当前。"""
     session, window = workbench
+    monkeypatch.setattr(i18n, '_language', 'en')
     given = {}
     for method in ('set_natural_order', 'set_group_planner', 'set_preview_source'):
         original = getattr(ReorderDialog, method)
@@ -743,11 +745,14 @@ def test_reorder_dialog_derives_dataset(workbench, tmp_path, monkeypatch):
     errors = open_dialogs(window, ErrorDialog)
     assert len(errors) == errors_before + 1
     assert error_text(errors[-1]).startswith(ui_text('error.reorder_failed', error=''))
+    assert "Group 'A' contains samples [1] outside the reorder selection." in error_text(errors[-1])
     assert list(session.datasets) == [1] and open_dialogs(window, ReorderDialog) == [dialog]   # 草稿留着改
 
     dialog.submit_requested.emit(1, [2, 1, 0], plan)
     assert list(session.datasets) == [1, 2]
     derived = session.entry(2)
+    assert derived.name == 'a.csv (reordered)'
+    assert derived.source == DerivedSource(parent_id=1, description='Reordered')
     assert [sample['name'] for sample in sample_items(derived.dataset)] == ['S1', 'S2', 'S10']
     assert derived.groups.to_config() == {'1st': {'num': [0, 1], 'linestyle': 'solid'},
                                           '2nd': {'num': [2], 'linestyle': 'dash'}}

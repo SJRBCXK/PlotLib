@@ -14,7 +14,8 @@ PlotLib 桌面程序支持从原始文件收集样品、导入和重排数据集
    python -m pip install -e ".[gui]"
    plotlib-gui
 
-也可以运行 ``python -m plotlib_gui``。默认使用简体中文，加 ``--language en`` 时同时切换界面文案和库中已接入翻译的报错。
+也可以运行 ``python -m plotlib_gui``。默认使用简体中文，加 ``--language en`` 可同时切换界面、绘图库和原始文件预处理的语言。
+报错详情会保留底层异常原文，便于定位文件读写与数据解析问题。
 
 导入或收集数据
 --------------

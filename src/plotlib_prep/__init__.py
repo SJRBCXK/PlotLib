@@ -14,5 +14,6 @@ Examples
 >>> write_table(collect(files, [("电压 (V)", 3), ("时间 (s)", 1)], skip_lines=2), output)
 """
 from .collector import CollectConfig, collect, list_files, read_raw, write_table
+from .i18n import set_language
 
-__all__ = ['CollectConfig', 'collect', 'list_files', 'read_raw', 'write_table']
+__all__ = ['CollectConfig', 'collect', 'list_files', 'read_raw', 'set_language', 'write_table']

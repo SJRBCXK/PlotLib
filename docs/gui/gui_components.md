@@ -30,7 +30,7 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 下面这些字段的 `None` 有自己的意思，界面上的文字要按这个写：
 
 | 字段 | 取值和含义 |
-|---|---|
+| --- | --- |
 | 样式对象的字段（线宽、线型、边框、图例、刻度、柱样式等） | `None` = 默认（沿用下一层） |
 | `legend_title` | `'auto'` = 自动；`None` = 不加标题；其他字符串 = 自定义 |
 | 图层的 `x`、`y` | `None` = 用全局设置的 X、Y 通道 |
@@ -73,7 +73,7 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 下拉框**显示**中文，**发出和接收**的是下面的标准值（字符串原样）。前五项可以直接读 `plotlib.style` 里对应字典的键。
 
 | 选项 | 标准值 | 来源 |
-|---|---|---|
+| --- | --- | --- |
 | 线型 | `solid` `dash` `dot` `dashdot` | `plotlib.style.LINESTYLES` |
 | 标记 | `circle` `square` `triangle-up` `triangle-down` `diamond` `cross` `x` | `plotlib.style.MARKERS` |
 | 柱纹理 | `slash` `backslash` `vertical` `horizontal` `cross` `x` `dot` `none` | `plotlib.style.HATCHES` |
@@ -166,7 +166,7 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 对应库的 `DataPlotter.plot(...)`。打开时由接线层用上一次提交的设置填入（`set_values`）。窗口内的修改保留为草稿，点「绘制」时才提交（G4.1 第 1 项）。
 
 | 字段 | 控件 | 说明 |
-|---|---|---|
+| --- | --- | --- |
 | `dataset` | 下拉 | 值为 `dataset_id`，选项由 `set_datasets` 给出。首次打开由接线层用目录选择初始化，之后以下拉选择为准。切换时发出 `dataset_changed(dataset_id)`，接线层更新通道与分组信息。X、Y 和散点启用的映射通道缺失时保留原值、标记缺失并禁用「绘制」。 |
 | `by` | 三选一 | 分图方式。多图层时提示按样品分图。 |
 | `merge_groups` | 勾选 | 只在 `by='group'` 时可用：所有分组画在一张图上 |
@@ -183,7 +183,7 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 一张图可以有多个图层，每行一个，可增删、上下移动：
 
 | 字段 | 控件 |
-|---|---|
+| --- | --- |
 | `x`、`y` | 通道下拉（选项由 `set_channels(channels)` 给出，同 3.3；「默认」= `None`） |
 | `kind` | 折线 / 散点 |
 | `side` | 左轴 / 右轴 |
@@ -225,7 +225,7 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 曲线图和柱状图设置窗口都可打开「外观与坐标轴」。外观对应 `DataPlotter(...)` 的构造参数，应用到本次绘图请求的整批图形。
 
 | 分组 | 字段 |
-|---|---|
+| --- | --- |
 | 整体 | 西文字体、中文回退（共同填写 `font_family`）、字号 `font_size`（磅）、字重 `font_weight`、样品配色色带 `cmap`、图尺寸 `figsize`（宽、高，英寸，可空 = 按分图方式自动）、`dpi`、只画前 N 个点 `plotrange`（可空） |
 | 线条 `lines` | 曲线图可设线宽、线型、标记和标记大小。颜色按样品自动配，或在分组里指定。 |
 | 边框 `frame` | 线宽、上边框（三态）、右边框（三态） |
@@ -247,7 +247,7 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 对应 `DataPlotter.plot_bars(...)`，同样有「绘制」按钮和 `plot_requested(values: dict)`：
 
 | 字段 | 控件 |
-|---|---|
+| --- | --- |
 | `dataset` | 同 3.6 |
 | `channels` | 有序通道编号列表，支持添加、移除和上下移动。切换数据集时保留缺失的通道编号并标记。 |
 | `x`、`series` | 维度下拉（样品 / 分组 / 通道）；类别和系列里恰好有一个是「通道」，不对时库会报错，界面可以给默认搭配（`x='sample'`、`series='channel'`） |
@@ -314,7 +314,7 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 除明确标为可省的字段外，表中键均必填。组件接收列表的刷新方法可标为 `Sequence[条目类型]`。颜色值 `ColorValue` 为 CSS 颜色名、色号或三个整数的 RGB 列表／元组。线型值 `LineStyleValue` 为标准词或自定义虚线段长的数值列表／元组。读入时保留既有样式表示，样式对象写入冻结请求时将可变序列转成元组。
 
 | 类型 | 字段及类型 | 语义与对应 |
-|---|---|---|
+| --- | --- | --- |
 | `DatasetOption` | `id: int`、`name: str` | 两个绘图表单共用，对应 `DatasetEntry.id`、`.name`。 |
 | `DatasetItem` | 继承 `DatasetOption`，加 `parent: int \| None` 和可选的 `source: str` | `parent` 对导入条目为 `None`，对派生条目为来源编号，找不到父项时显示在顶层。`source` 是悬停时显示的来源。 |
 | `ChannelItem` | `id: int`、`unit: str` | 样品表、绘图表单、图层列表和通道排序共用。无单位用空字符串。 |
@@ -354,7 +354,7 @@ G4.5b 定义窗口状态三态，G4.5f 接入隐藏窗口及其目录显示。�
 嵌套样式允许省略字段。初始化草稿可以是空字典，`PlotStyleButton.values()` 会按后端和轴可用性筛掉部分键，柱图的外观也没有 `lines`。这些样式字典用 `TypedDict(total=False)` 表达，省略与显式 `None` 都表示由下一层选默认。颜色条作为例外始终给出完整的四个键，其中的 `title=None` 和 `title=""` 各有独立含义。
 
 | 类型 | 字段及类型 | 语义与对应 |
-|---|---|---|
+| --- | --- | --- |
 | `ScatterMapValues` | `color: int \| None`、`size: int \| None`、`size_range: list[float]` | 两个通道键各自可空，范围恰好两个数，单位为磅。转为 `ScatterMap` 的范围元组。 |
 | `LayerValues` | `x: int \| None`、`y: int \| None`、`kind: str`、`side: str`、`neglog_x: bool`、`neglog_y: bool`、`mapping: ScatterMapValues \| None` | 通道的 `None` 沿用全局通道。`mapping=None` 表示没有映射。层序原样转为 `CurveRequest.layers`。 |
 | `ColorbarValues` | `cmap: str \| None`、`limits: list[float \| None]`、`scale: str \| None`、`title: str \| None` | 范围恰好两端，端点空表示自动。两端都空可统一转为 `ColorbarStyle.limits=None`。标题的 `None` 自动取列标题，空字符串隐藏标题。无颜色映射时仍保存设置，绘图翻译按现有规则忽略该设置。 |
@@ -375,12 +375,12 @@ G4.5b 定义窗口状态三态，G4.5f 接入隐藏窗口及其目录显示。�
 
 **转换规则（`forms.py`）**
 
-   - `Request → Values` 产出规范形式：样式对象里为 `None` 的字段省略；颜色、线型的 tuple 转成 list；`limits` 为 `None` 时写成 `[None, None]`（颜色条）或省略（坐标轴）。
-   - `Values → Request` 把省略和 `None` 同样处理；list 转回 tuple；两端都空的 `limits` 转成 `None`。所以「规范化请求」往返后完全相等，`Values` 一侧往返也逐键相等。
-   - 顶层可省的 `CurveFormValues.accumulate`：省略按 `False` 处理；`Request → Values` 总是写出这个键（2026-12-01）。
-   - 超出 GUI 字段范围的设置在反向转换时报 `ValueError`，不静默丢弃。目前有两种：`LineStyle.color`（界面不开放）和回调型 `reduce`。
-   - 正向转换时 `dataset` 为 `None`、`figsize` 只填了一边，都报 `ValueError`，由接线层弹窗。表单最好在这两种情况下先禁用「绘制」，`forms.py` 是兜底。
-   - 选项值标 `str`，转成请求时由 `forms.py` 用库的 `Literal`（`typing.get_args`）检查，不合法报 `ValueError`，不在 GUI 里另抄一份选项表。
+- `Request → Values` 产出规范形式：样式对象里为 `None` 的字段省略；颜色、线型的 tuple 转成 list；`limits` 为 `None` 时写成 `[None, None]`（颜色条）或省略（坐标轴）。
+- `Values → Request` 把省略和 `None` 同样处理；list 转回 tuple；两端都空的 `limits` 转成 `None`。所以「规范化请求」往返后完全相等，`Values` 一侧往返也逐键相等。
+- 顶层可省的 `CurveFormValues.accumulate`：省略按 `False` 处理；`Request → Values` 总是写出这个键（2026-12-01）。
+- 超出 GUI 字段范围的设置在反向转换时报 `ValueError`，不静默丢弃。目前有两种：`LineStyle.color`（界面不开放）和回调型 `reduce`。
+- 正向转换时 `dataset` 为 `None`、`figsize` 只填了一边，都报 `ValueError`，由接线层弹窗。表单最好在这两种情况下先禁用「绘制」，`forms.py` 是兜底。
+- 选项值标 `str`，转成请求时由 `forms.py` 用库的 `Literal`（`typing.get_args`）检查，不合法报 `ValueError`，不在 GUI 里另抄一份选项表。
 
 **定稿补充**
 
@@ -411,7 +411,11 @@ G4.5b 定义窗口状态三态，G4.5f 接入隐藏窗口及其目录显示。�
 
 ### 启动与预览
 
-- `plotlib-gui` 默认启动简体中文界面。使用 `plotlib-gui --language en` 启动英文界面，模块入口 `python -m plotlib_gui` 接受相同参数。两个入口在创建界面前把所选语言同步给 `plotlib.set_language()`，使已经接入翻译的库报错与界面使用同一语言。
+- `plotlib-gui` 默认使用简体中文，`--language en` 可切换到英文。
+  `python -m plotlib_gui` 接受相同参数。
+  创建窗口前将语言同步给绘图库和预处理包。
+  操作摘要按所选语言显示，错误详情保留底层异常原文。
+- 重排结果的名称后缀和来源说明跟随界面语言，数据集原名照录。
 - `python -m gui_preview.gallery --state curve-scatter --language en` 可单独预览英文散点设置。
 - `python -m gui_preview._preview_all_windows --language en --compact` 在最小工作台尺寸生成英文总预览。省略 `--compact` 可检查正常尺寸，省略 `--language en` 可检查中文。预览输出目录带相应后缀。
 

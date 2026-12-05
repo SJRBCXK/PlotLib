@@ -10,6 +10,7 @@ import sys
 from PySide6.QtWidgets import QApplication
 
 import plotlib
+import plotlib_prep
 from plotlib_gui.i18n import DEFAULT_LANGUAGE, LANGUAGES, set_language
 from plotlib_gui.main_window import MainWindow
 from plotlib_gui.session import Session
@@ -20,7 +21,8 @@ from plotlib_gui.wiring import Wiring, install_error_hook
 def main():
     """启动桌面程序并返回 Qt 的退出状态码。
 
-    用 ``--language zh-CN`` 或 ``--language en`` 同时选择界面语言和库的提示语言，其余启动选项交给 Qt 解析。
+    用 ``--language zh-CN`` 或 ``--language en`` 同时选择界面、绘图库和预处理的提示语言。
+    其余启动选项交给 Qt 解析。
 
     Returns
     -------
@@ -32,6 +34,7 @@ def main():
     args, qt_args = parser.parse_known_args()
     set_language(args.language)
     plotlib.set_language(args.language)
+    plotlib_prep.set_language(args.language)
     app = QApplication(qt_application_args([sys.argv[0], *qt_args]))
     app.setStyle("Fusion")
     configure_fonts(app)

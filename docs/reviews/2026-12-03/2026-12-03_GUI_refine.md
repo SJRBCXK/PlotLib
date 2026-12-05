@@ -3,6 +3,7 @@
 > 2026-12-03 · 第三方视觉精修指导（基于用户实机截图提出的两类共性问题，逐一排查全库前端源码后形成的**全应用统一整改指令**）。
 >
 > 审阅与修改范围覆盖 [`src/plotlib_gui/theme/plotlib.qss`](../../../src/plotlib_gui/theme/plotlib.qss)、[`src/plotlib_gui/theme/qt_theme.py`](../../../src/plotlib_gui/theme/qt_theme.py)、[`src/plotlib_gui/main_window.py`](../../../src/plotlib_gui/main_window.py) 及 [`src/plotlib_gui/panels/`](../../../src/plotlib_gui/panels/) 下相关界面模块。本文严格延续 [`docs/gui/gui_design_prompt.txt`](../../gui/gui_design_prompt.txt)、[`docs/gui/gui_plan.md`](../../gui/gui_plan.md#351-前端样式与组件规范) 与 [`CLAUDE.md`](../../../CLAUDE.md#6-桌面程序前端主窗口组件样式文案) 的设计体系：
+>
 > - 保持 **Minimalist Flat + Corporate Clean** 基调（全界面 0 px 直角、无阴影、无渐变、无位移动画、8 px 间距网格）；
 > - **不改动**任何组件的公开信号、方法签名、`view_types.py` 数据契约与 `i18n` 键值语义；
 > - 悬停、聚焦、禁用、只读与键盘 Tab / 方向键导航保持完整可用；
@@ -17,7 +18,7 @@
 经对照用户截图与实测复现排查全部前端源码，整理出以下七项精修与重构条目（**R1～R7 全部已交付并通过复验**；R6 仅余第 4 步旧组件清理按既有协作节奏收口）：
 
 | 编号 | 覆盖范围 | 根因诊断 | 全应用统一目标 |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | **R1** | **全应用所有表单与行内按钮行**（8 个面板文件 + [`theme/qt_theme.py`](../../../src/plotlib_gui/theme/qt_theme.py) + [`theme/plotlib.qss`](../../../src/plotlib_gui/theme/plotlib.qss)） | 1. 实测 Qt 6 `QFormLayout` 会把标签固定按单行首行顶排，**即使设 `setLabelAlignment(AlignBottom)` 标签底边仍悬空高于输入框底边约 10 px**；<br>2. 各面板标签字号不统一：`collect.py` 用 `make_label(..., "label")`（13 px / 500），其余 6 个面板传纯字符串或裸 `QLabel`（16 px / 400）；<br>3. `collect.py` 中「输入目录」独自竖排在上方，与下方左置标签割裂；<br>4. 全应用 8 处「输入框 + 行内按钮/连接词」的 `QHBoxLayout` 均未设 `AlignBottom`，且按钮与输入框高度不匹配。 | 在 `qt_theme.py` 提供统一的底边对齐表单网格工具（基于 `QGridLayout`），全应用所有表单标签统一采用 `role="label"`（13 px / 500）且底边与对应输入控件 2 px 底线像素级对齐；全部行内按钮（`浏览…`、`…`、`添加`、`分组`）与范围连接词 `至` 统一 `AlignBottom` 且行内按钮与输入框等高（约 32 px）。（✅ 已复验） |
 | **R2** | **全应用所有表单输入控件**（`QLineEdit`、`QComboBox`、`ChoiceField`、`NumberField`、`IntegerField`、`QSpinBox`、`ColorField`）<br>[`theme/plotlib.qss`](../../../src/plotlib_gui/theme/plotlib.qss) · [`theme/qt_theme.py`](../../../src/plotlib_gui/theme/qt_theme.py) | 1. 输入框背景 `transparent`（透出 `#F8FAFC`）、文字继承 `#0F172A` 黑色与 16 px 界面正文无衬线字体，与静态标题/标签缺乏一眼区分度；<br>2. `QLineEdit` / `QComboBox` 全局 `padding: 12px 0` 导致文字悬空距底线过远，而 `QSpinBox` 是 `padding: 6px 4px`（左缩进多 4 px、高度差 3 px），部分弹窗单独覆盖 `padding: 6px 0` 进一步造成全应用割裂。 | 统一赋予冷灰蓝微沉底纹（常态 `#F1F5F9` / 悬停 `#E9EFF6` / 聚焦 `#EFF6FF`）、深企业蓝墨水文字（`#1E3A8A`）与 14 px 等宽技术字体（`Menlo`/`Consolas` + 思源黑体中文回退）；统一将底部内边距压紧至 `3px`、左内边距统一 `8px`、控件总高统一至 `32px`，所有输入控件同高、左齐、贴底。（✅ 已复验） |
 | **R3** | **「视图 → 层叠窗口」图窗尺寸越界与标题栏遮挡**<br>[`panels/figure_window.py`](../../../src/plotlib_gui/panels/figure_window.py) · [`main_window.py`](../../../src/plotlib_gui/main_window.py) · [`tests/gui/test_gui_panels.py`](../../../tests/gui/test_gui_panels.py) | `main_window.py` 直接绑定 Qt 原生 `QMdiArea.cascadeSubWindows()`，Qt 内部会强制把子窗口重置为 `sizeHint()` 且不裁剪至绘图区视口（300 DPI 图窗 `sizeHint` 高达 `2404×1879`，连 100 DPI 的 `804×679` 也超出 `872×604` 视口），同时因无边框自绘标题栏使 Qt 默认纵向步距仅 `20px`，遮挡了 36 px 标题栏的一半。 | 在前端 `panels/figure_window.py` 实现 `cascade_subwindows(area)` 并在 `main_window.py` 替换原生调用：按当前绘图区视口按比例计算统一层叠尺寸并做硬边界裁剪（绝不超出视口）、纵向步距对齐自绘标题栏（`38–40px`）完整露出每张图的标题栏、超界自动折回下一叠，并补自动化回归测试。（✅ 已复验） |
@@ -33,12 +34,15 @@
 ### R1 · 全应用表单标签、行内按钮与输入框底边统一对齐
 
 #### 1. Qt 6 布局行为实测结论（务必避坑）
+
 在本仓库 Python + PySide6 环境离屏实测验证：
+
 - **`QFormLayout.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom)` 无效**：`QFormLayout` 仍将 13 px 标签限制在行顶区域（实测 `label.bottom = 32`，对应 `QLineEdit.bottom = 42`，悬空 10 px）；
 - 若仅靠把 `QLabel` 垂直策略改为 `Expanding` 强行拉伸，在带多余垂直空间的容器里标签会抢占纵向拉伸空间；
 - **可靠方案**：使用 `QGridLayout`，列 0 放标签并传 `Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom`，列 1 放控件或子布局并传 `AlignBottom`（且外层保留 `addStretch()`）。实测 `QLabel`、`QLineEdit`、`QComboBox`、`QSpinBox`、`QPushButton` 的 `geometry().bottom()` **误差严格为 0 px**，且不抢占垂直空间。
 
 #### 2. 在 [`src/plotlib_gui/theme/qt_theme.py`](../../../src/plotlib_gui/theme/qt_theme.py) 新增通用对齐表单辅助工具
+
 为避免在 8 个面板中重复手写大量 `QGridLayout` 样板代码，在 `qt_theme.py` 新增一组轻量通用辅助函数（或 `FormGrid(QGridLayout)` 小封装，仅前端内部复用，不影响任何对外接口）：
 
 ```python
@@ -94,11 +98,14 @@ class FormGrid(QGridLayout):
 ```
 
 > **实现注意**：
+>
 > 1. 当 `label` 为 `""` 或 `None` 时（如条件显隐的自定义图例标题 `self._legend_title`、颜色条标题 `self._title`、状态提示 `self._group_status`），第 0 列不插入空 `QLabel`，确保控件隐藏时整行高度自动归零，不留空隙；
 > 2. 若 2× 截图复核发现 `QLabel[role="label"]` 因字体降部（descent）在视觉上比输入框 2 px 底线低/高 1–2 px，在 `plotlib.qss` 里统一对 `QLabel[role="label"]` 设 `padding-bottom: 1px;` 或 `2px;` 一次性校准全应用所有表单标签，不要在单个面板里写硬编码高度。
 
 #### 3. 统一行内按钮高度与底边对齐（[`theme/plotlib.qss`](../../../src/plotlib_gui/theme/plotlib.qss)）
+
 - 统一紧凑按钮与浏览按钮高度，使其与 R2 新输入控件（总高 ~32 px）一致：
+
   ```css
   QPushButton[density="compact"] {
       padding: 4px 10px;
@@ -112,6 +119,7 @@ class FormGrid(QGridLayout):
       min-height: 20px;
   }
   ```
+
   （`20px + 4*2 padding + 2*2 border = 32px`，与 32 px 输入框上下沿平齐；配合布局内 `Qt.AlignmentFlag.AlignBottom`，底边误差严格为 0 px。）
 - 所有和输入控件并排的水平行（`QHBoxLayout`），所有成员控件均显式传 `Qt.AlignmentFlag.AlignBottom`。
 
@@ -181,6 +189,7 @@ class FormGrid(QGridLayout):
 ### R2 · 全应用表单输入控件统一视觉升级（底纹、字体、颜色与贴底间距）
 
 #### 1. 现状与源码根因
+
 - **输入内容与界面骨架无区分度**（[`plotlib.qss` L6-L9](../../../src/plotlib_gui/theme/plotlib.qss#L6-L9)、[`L626-L632`](../../../src/plotlib_gui/theme/plotlib.qss#L626-L632)、[`L727-L753`](../../../src/plotlib_gui/theme/plotlib.qss#L727-L753)）：
   - `QLineEdit`、`QComboBox`、`QSpinBox`、`ColorField` 均为 `background-color: transparent`（直接透出 `#F8FAFC` 卡片底），文字继承 `#0F172A` 黑色与 16 px 界面正文无衬线字体；
   - 填好的路径、参数、下拉选项与静态标题/标签几乎同色同字体，第一眼分辨不出哪里是可编辑输入值。
@@ -192,7 +201,7 @@ class FormGrid(QGridLayout):
 #### 2. 全应用统一输入视觉规范（Minimalist Flat + Corporate Clean）
 
 | 视觉属性 | 精确取值 | 设计理由 |
-|---|---|---|
+| --- | --- | --- |
 | **输入字体** | `"SF Mono", "Menlo", "Cascadia Mono", "Consolas", "Source Han Sans SC", "Source Han Sans CN", "Microsoft YaHei UI", monospace` | 界面骨架保留无衬线比例字（Inter + 思源黑体），输入内容统一用**等宽技术字**（Windows 本机已验证存在 `Menlo`、`Consolas` 与 `Source Han Sans CN`）：路径中的 `/ \ : .` 与 `0/O`、`1/l/I` 清晰可辨，数值天然等宽对齐；中文输入自动平滑回退思源黑体。 |
 | **输入字号** | `14px` | 搭配 13 px 表单标签与 14 px 数据表，层次精准且长路径单行多显示约 15% 字符。 |
 | **常态底纹** | `#F1F5F9` | 直接复用色板浅蓝灰，在 `#F8FAFC` 面板表面形成克制的「微沉输入槽」，0 px 直角无外框，完全契合 Minimalist Flat 以纯色块建层级的理念。 |
@@ -208,6 +217,7 @@ class FormGrid(QGridLayout):
 
 1. **统一 `QLineEdit` 与 `QComboBox`（[`plotlib.qss` L727-L781](../../../src/plotlib_gui/theme/plotlib.qss#L727-L781)）**：
    - 删除原 L775-L781 针对部分弹窗的旧 `padding: 6px 0` 特殊覆盖，统一改为全局规则：
+
    ```css
    QLineEdit, QComboBox {
        background-color: #f1f5f9;
@@ -257,10 +267,12 @@ class FormGrid(QGridLayout):
        border: 0;
    }
    ```
+
    - 同步 `QComboBox QAbstractItemView`（L768-L773）补充 `font-size: 14px;` 与收起态协调。
 
 2. **统一 `QSpinBox`（[`plotlib.qss` L626-L662](../../../src/plotlib_gui/theme/plotlib.qss#L626-L662)）**：
    - 经离屏实测，Qt 6 `QSpinBox` 内部会额外附加约 3 px 控件框架高度，故用 `padding: 4px 26px 2px 8px; min-height: 21px;` 使其最终渲染总高（32 px）、左内边距（8 px）与文字底距和 `QLineEdit` / `QComboBox` 完全一致：
+
    ```css
    QDialog[role="formDialog"] QSpinBox, QFrame#reorderToolbar QSpinBox {
        background-color: #f1f5f9;
@@ -296,6 +308,7 @@ class FormGrid(QGridLayout):
        border-bottom-color: #e5e7eb;
    }
    ```
+
    - `QDialog[role="formDialog"] QSpinBox::up-button` / `::down-button` 改为 `subcontrol-origin: border; width: 24px; border: 0;`，确保箭头在 32 px 高度内居中不压底线；
    - **保护现有例外规则**（须继续位于上述全局规则之后）：
      - L671-L674 `QFrame#reorderToolbar QSpinBox` 保持工具栏紧凑内边距；
@@ -303,6 +316,7 @@ class FormGrid(QGridLayout):
 
 3. **同步对齐 `QPushButton[role="colorField"]`（[`plotlib.qss` L592-L622](../../../src/plotlib_gui/theme/plotlib.qss#L592-L622)）**：
    - 使 `ColorField` 与邻近 `QLineEdit` / `QComboBox` 外观完全统一：
+
      ```css
      QPushButton[role="colorField"] {
          background-color: #f1f5f9;
@@ -348,13 +362,16 @@ class FormGrid(QGridLayout):
 ### R3 · 「视图 → 层叠窗口」图窗尺寸越界与标题栏遮挡修复
 
 #### 1. 源码根因与实测复现数据
+
 并非手动写错了层叠窗口的尺寸参数，而是**直接调用了 Qt 原生 `QMdiArea.cascadeSubWindows()`**：
+
 - [`main_window.py` L124](../../../src/plotlib_gui/main_window.py#L124)：`self._add_action(view_menu, "cascade_windows", ..., self.mdi_area.cascadeSubWindows)`；
 - Qt 原生 `cascadeSubWindows()` 内部会对每个子窗口强行执行 `window.resize(window.sizeHint())` 且**不裁剪至 `QMdiArea` 视口边界**；
 - 后端 `ScaledCanvas.sizeHint()`（[`figure_windows.py` L64-L66](../../../src/plotlib_gui/figure_windows.py#L64-L66)）返回的是图的原始像素尺寸 `inches * base_dpi`（如 8×6 英寸图在 300 DPI 下为 `2400×1800`），叠加自绘标题栏与工具条后远超绘图区视口；
 - 同时因 `FigureWindow` 采用 `FramelessWindowHint` + 36 px 自绘标题栏（[`figure_window.py` L36、L191](../../../src/plotlib_gui/panels/figure_window.py#L36)），Qt 原生层叠器不知道标题栏高度，纵向步距只偏移 20 px，把后方窗口的标题栏遮掉将近一半。
 
 **在当前工作树实测复现结果**（主窗口 `1240×800`，`QMdiArea` 视口 `872×604`）：
+
 - `show()` 刚打开时：三张图窗均为 `640×480`（正常落在视口内）；
 - 点击 `cascadeSubWindows()` 后：
   - `Fig 1 (dpi=100)`：`pos=(0, 0)`、`size=804×679`（底边 `678 > 604`，**已越界**）
@@ -363,12 +380,14 @@ class FormGrid(QGridLayout):
 - 另实测 `tileSubWindows()`（平铺窗口）表现正常（三窗均严格落在 `872×604` 内），无需改动。
 
 #### 2. 明确修改要求（纯前端文件即可闭环，不涉及后端 `figure_windows.py`）
+
 1. **在 [`src/plotlib_gui/panels/figure_window.py`](../../../src/plotlib_gui/panels/figure_window.py) 新增 `cascade_subwindows(area: QMdiArea)`**（紧邻已有的 `_arrange_minimized(area)`，二者出于完全相同的无边框自绘标题栏原因）：
    - **筛选参与层叠的窗口**：按 `area.subWindowList(QMdiArea.WindowOrder.StackingOrder)`（自然保留当前激活窗口处于最顶层）筛选 `window.isVisible() and not window.isMinimized()` 的窗口；**绝不触碰**隐藏窗口（`FigureWindows.hide()` 隐藏的图窗）与最小化窗口；若某参与窗口处于最大化状态，先调用 `window.showNormal()`；
    - **计算可用视口区域**：取 `viewport = area.viewport().size()`，若存在可见最小化图标行，可预留最小化停靠区高度（至少保证 `avail_h = max(min_h, vh - reserved_minimized_h)`），确保视口有效（`vw > 0 and vh > 0`）；
    - **计算统一层叠尺寸与阶梯步距**：
      - 步距对齐 8 px 栅格与 36 px 自绘标题栏：`_CASCADE_STEP_X = 32`、`_CASCADE_STEP_Y = _TITLE_HEIGHT + 4`（即 `40px`，完整露出后方窗口的 2 px 顶边 + 36 px 标题栏 + 2 px 呼吸间隙，所有标题与关闭/最大化按钮均可直接点击）；
      - 基准单窗尺寸按当前视口比例计算（不采用原始 `sizeHint()`），并受子窗口 `minimumSizeHint()` 与视口上限双约束：
+
        ```python
        min_w = max((w.minimumSizeHint().width() for w in windows), default=240)
        min_h = max((w.minimumSizeHint().height() for w in windows), default=180)
@@ -376,16 +395,19 @@ class FormGrid(QGridLayout):
        win_w = min(vw, max(min_w, round(vw * ratio_w)))
        win_h = min(avail_h, max(min_h, round(avail_h * ratio_h)))
        ```
+
        （在 `872×604` 常规视口下多窗约 `645×471`，与刚打开时的 `640×480` 观感一致；在 `860×620` 紧凑主窗口下自动缩至约 `385×343`，同样绝不越界。）
    - **阶梯排布 + 超界折回 + 硬边界裁剪**：
      - 从 `(x, y) = (0, 0)` 开始递增；每放一个窗口前，若 `x + win_w > vw` 或 `y + win_h > avail_h`，则折回下一叠（例如先重置 `y = 0` 并尝试右移起始列；若右移后仍放不下则回到 `(0, 0)`）；
      - 落位前做**硬边界兜底裁剪**，数学上杜绝任何越界可能：
+
        ```python
        x = min(x, max(0, vw - win_w))
        y = min(y, max(0, avail_h - win_h))
        window.setGeometry(x, y, win_w, win_h)
        window.raise_()
        ```
+
      - 若存在最小化窗口，末尾调用一次 `_arrange_minimized(area)` 保持底边停靠整齐；若原先有当前激活窗口，最后恢复其激活态。
 2. **更新 [`src/plotlib_gui/main_window.py` L124](../../../src/plotlib_gui/main_window.py#L124)**：
    - 将 `"cascade_windows"` 动作回调从 `self.mdi_area.cascadeSubWindows` 改为调用 `lambda: cascade_subwindows(self.mdi_area)`（或 `MainWindow._cascade_windows` 方法内部调用 `cascade_subwindows(self.mdi_area)`）。
@@ -400,6 +422,7 @@ class FormGrid(QGridLayout):
 ### R4 · 错误详情弹窗、确认通知弹窗与状态通知条的文字与排版精修
 
 #### 1. 截图现状与源码定位
+
 结合用户上传的「错误详情」实机截图，以及预览图 [`06-dataset-delete-confirmation.png`](../../../output/gui-input-refine-2026-12-03/zh-CN/06-dataset-delete-confirmation.png) 和 [`03-workspace-error.png`](../../../output/gui-input-refine-2026-12-03/zh-CN/03-workspace-error.png)，三类反馈界面普遍存在**扁平、缺层级、信息不易扫读**问题：
 
 1. **错误详情弹窗 `ErrorDialog`（[`panels/feedback.py` L98-L143](../../../src/plotlib_gui/panels/feedback.py#L98-L143)、[`plotlib.qss` L106-L117](../../../src/plotlib_gui/theme/plotlib.qss#L106-L117)）**：
@@ -421,6 +444,7 @@ class FormGrid(QGridLayout):
 #### 2. 明确修改要求（纯前端文件闭环）
 
 ##### A. 精修 `ErrorDialog`（[`panels/feedback.py`](../../../src/plotlib_gui/panels/feedback.py)、[`theme/plotlib.qss`](../../../src/plotlib_gui/theme/plotlib.qss)、[`i18n/messages/*.json`](../../../src/plotlib_gui/i18n/messages/)）
+
 1. **结构升级为「标题栏 + 错误摘要卡 + 完整详情原文区 + 底栏」**：
    - **默认尺寸**：`resize(720, 440)`、`setMinimumSize(480, 300)`，无需最大化即可清晰看完常见调用栈；
    - **标题行**：`QHBoxLayout` 左侧为 24 px 标题 `错误详情`，紧邻一枚极简 0 px 直角语义徽章 `QLabel#errorBadge`（文案如 `错误` / `ERROR`，`background-color: #9f2d20; color: #ffffff; font-size: 12px; font-weight: 700; padding: 3px 8px;`），立刻确立警示层级；
@@ -433,6 +457,7 @@ class FormGrid(QGridLayout):
      - 上方配小节标头 `error.details_heading`（中文 `完整详情与调用栈` / 英文 `Full Details & Traceback`，`role="label"` 13 px / 600，`#475569`）；
      - `QPlainTextEdit#errorDetailsText` 仍通过 `setPlainText(text)` 保留**一字不差的完整原始文本**（100% 保持 `toPlainText() == full_text`）；
      - **字体与排版**：
+
        ```css
        QPlainTextEdit#errorDetailsText {
            background-color: #f1f5f9;
@@ -447,6 +472,7 @@ class FormGrid(QGridLayout):
            selection-color: #ffffff;
        }
        ```
+
      - **行距增强**：在 `set_text()` 设置文本后，对 `self._text.document()` 施加 `QTextBlockFormat` 行高 `setLineHeight(145, QTextBlockFormat.LineHeightTypes.ProportionalHeight)`，让每行栈帧有充足垂直呼吸空间；
      - **纯视觉轻量语义高亮（`QSyntaxHighlighter`，绝不修改文本内容）**：为 `self._text.document()` 挂载一个轻量 `_ErrorHighlighter(QSyntaxHighlighter)`：
        - `File "...", line N, in ...` 栈帧定位行 → `#64748b`（石板灰退后降噪）；
@@ -459,7 +485,9 @@ class FormGrid(QGridLayout):
        - 将 `QPlainTextEdit#errorDetailsText QScrollBar:vertical` / `:horizontal` 纳入 `plotlib.qss` 统一的 8 px 无箭头扁平滚动条样式（含 `::handle`、`::add-line`、`::sub-line`、`::add-page`、`::sub-page`）。
 
 ##### B. 精修确认 / 通知弹窗 `QMessageBox`（[`theme/plotlib.qss`](../../../src/plotlib_gui/theme/plotlib.qss)、[`panels/catalog.py`](../../../src/plotlib_gui/panels/catalog.py)、[`i18n/messages/*.json`](../../../src/plotlib_gui/i18n/messages/)）
+
 1. **在 `plotlib.qss` 新增危险按钮变体与完整 `QMessageBox` 主题样式**：
+
    ```css
    QPushButton[variant="danger"] {
        background-color: #9f2d20;
@@ -509,6 +537,7 @@ class FormGrid(QGridLayout):
        font-size: 14px;
    }
    ```
+
 2. **在 [`panels/catalog.py` L193-L201](../../../src/plotlib_gui/panels/catalog.py#L193-L201) `_delete_confirmation()` 与组删除确认中统一分层文案与按钮权重**：
    - **数据集删除确认**：将原 `catalog.delete_dataset_prompt` 拆分为主问题（`dialog.setText(...)`，仍完整包含数据集名、来源路径与 `#编号`，确保 [`test_gui_panels.py` L397](../../../tests/gui/test_gui_panels.py#L397) 原样通过）与次级说明 `dialog.setInformativeText(ui_text("catalog.delete_dataset_note"))`（中文 `仅从当前工作区移除，磁盘上的源文件不会被删除。` / 英文 `The dataset is removed from this workspace only; source files on disk are kept.`）；
    - **分组删除确认**：`GroupList` 执行删除（含 R6 行尾小 `×` 与右键菜单删除）同样弹出同款 `QMessageBox` 确认（主问题写明组名，次级说明提示「仅删除该分组定义，数据集内的样品和已绘图形不受影响」），防止误触直接丢组；
@@ -517,7 +546,9 @@ class FormGrid(QGridLayout):
 3. **覆盖确认弹窗（[`panels/collect.py` L278-L282](../../../src/plotlib_gui/panels/collect.py#L278-L282)）**：保留 `QMessageBox.question(...)` 调用不变（兼容测试桩），自动继承上述 `QMessageBox` 主题样式与紧凑按钮比例。
 
 ##### C. 精修底部状态通知条 `StatusStrip`（[`panels/feedback.py`](../../../src/plotlib_gui/panels/feedback.py)、[`theme/plotlib.qss`](../../../src/plotlib_gui/theme/plotlib.qss)）
+
 1. **同步 `level` 属性到 `StatusStrip` 自身**：在 `StatusStrip.show_message()` 中除更新 `self._message` 的 `level` 外，同步设置 `self.setProperty("level", level)` 并 `unpolish` / `polish` / `update`：
+
    ```css
    QStatusBar#statusStrip[level="success"] {
        background-color: #ecfdf5;
@@ -529,8 +560,10 @@ class FormGrid(QGridLayout):
        border-top-color: #9f2d20;
    }
    ```
+
 2. **优化「查看详情…」按钮与右侧摘要分隔**：
    - `#errorDetailsButton` 在错误条上采用醒目克制的红边白底按钮：
+
      ```css
      QPushButton#errorDetailsButton {
          background-color: #ffffff;
@@ -546,6 +579,7 @@ class FormGrid(QGridLayout):
          color: #ffffff;
      }
      ```
+
    - 在 `self._details`（或 `self._busy`）与 `self._summary` 之间加入一条 1 px × 16 px 细竖分隔线（`QFrame#statusDivider`，`background-color: #cbd5e1`），右侧摘要加 `padding-left: 8px`，彻底消除截图 `03-workspace-error.png` 中 `查看详情…` 与 `18 个样品` 紧贴粘连的问题。
 
 ---
@@ -553,7 +587,9 @@ class FormGrid(QGridLayout):
 ### R5 · 数据预览双行表头（样品名 / 单位分行）与多选勾选筛选
 
 #### 1. 实机截图现状、源码定位与取舍说明
+
 在真实科研数据（如 162 列 EIS 数据 `data_Set_test.csv`）的实机截图中暴露出两处高感知痛点：
+
 - **单行表头截断导致所有列无法分辨**（[`views.py` L114-L124](../../../src/plotlib_gui/views.py#L114-L124)、[`panels/data_views.py` L88-L96、L153-L158](../../../src/plotlib_gui/panels/data_views.py#L88-L96)）：
   - 当前表头直接显示单行 `title = f"{name} · {unit}"`（高度 `32px`）。真实样品名较长时（`AI_100uA_1h-rev-ne...`），`ElideRight` 把末尾的通道单位完全截掉，相邻 5 列全都显示成相同的 `AI_100uA_1h-rev-ne...`，根本看不出哪列是频率、实部还是虚部；
   - **为何采用「每列独立双行表头」而非「跨列合并单元格」**：
@@ -567,6 +603,7 @@ class FormGrid(QGridLayout):
 #### 2. 明确修改要求（纯前端闭环）
 
 ##### A. 两行式水平表头 `_PreviewHeader(QHeaderView)`（[`panels/data_views.py`](../../../src/plotlib_gui/panels/data_views.py)）
+
 1. **模型提供两行数据角色**：
    - 在 `_ValueModel` 中补充两套轻量只读访问（或自定义角色 `_SAMPLE_HEADER_ROLE` / `_UNIT_HEADER_ROLE`）：
      - **上行（样品名称）**：优先取 `column.get("sample_name")`，为空时回退 `ui_text("common.sample_no", sample=column["sample"])`（需要区分同名或强调编号时可统一在悬停 tooltip 显示完整编号 + 完整样品名）；
@@ -583,6 +620,7 @@ class FormGrid(QGridLayout):
      - 默认列宽可由 `184` 优化为 `156`（仍支持用户手动拖拽调宽 `Interactive`），单屏可多浏览 1–2 列数据。
 
 ##### B. 样品 / 通道多选勾选筛选器 `_CheckFilterButton`（[`panels/data_views.py`](../../../src/plotlib_gui/panels/data_views.py)、[`theme/plotlib.qss`](../../../src/plotlib_gui/theme/plotlib.qss)）
+
 1. **触发控件外观与 R2 完全统一**：
    - 外观采用 `QPushButton[role="filterField"]`，复刻 R2 统一输入下拉视觉语法：
      - 常态 `#F1F5F9` 底纹 + `2px solid #64748b` 底线 + `#1E3A8A` 14 px 文字 + 右侧 `chevron-down.xpm` 箭头 + 总高 `32px`（`padding: 5px 28px 3px 8px; min-height: 22px; text-align: left;`）；
@@ -612,7 +650,9 @@ class FormGrid(QGridLayout):
 > **协作提示（对齐 `CLAUDE.md` 第 3、7 节）**：R6 涉及用户核心操作流、共享接口及前后端职责（清理旧 `GroupEditorDialog`、在 `Session` 补齐整批分组同步接口），因此先在本节给出完整功能设计与架构取舍分析，**待用户拍板并在 `docs/collab/threads/2026-12-03.md` 前后端确认接口后再实施**。
 
 #### 1. 编组目录栏 `GroupList` 界面与交互重构（[`panels/catalog.py` L227-L357](../../../src/plotlib_gui/panels/catalog.py#L227-L357)）
+
 基于实机截图与用户明确需求，重构「组」页签使其与「数据集」页签一样简洁直接：
+
 1. **移除顶部「编辑…」「删除」按钮栏**（删除 L278-L287 的 `toolbar`），列表直接从顶部开始，释放垂直空间并消除冗余控件。
 2. **补齐 8 px 扁平滚动条**：把 `QListWidget#groupList QScrollBar:vertical` 纳入 `plotlib.qss` 统一的 8 px 无箭头滚动条规则（解决截图右侧原生灰滚动条问题）。
 3. **每行组卡片（`_GroupRow`）的视觉与交互升级**：
@@ -637,7 +677,7 @@ class FormGrid(QGridLayout):
 对照当前源码（[`group_editor.py`](../../../src/plotlib_gui/panels/group_editor.py)、[`reorder.py`](../../../src/plotlib_gui/panels/reorder.py)、[`wiring.py` L264-L327](../../../src/plotlib_gui/wiring.py#L264-L327)、[`session.py` L235-L264](../../../src/plotlib_gui/session.py#L235-L264)）逐项核对两套工具的能力矩阵：
 
 | 能力 | 现有批量编组 (`GroupCreateDialog`, `reorder.py`) | 旧单组编辑器 (`GroupEditorDialog`, `group_editor.py`) |
-|---|---|---|
+| --- | --- | --- |
 | 样品自然排序 + 拖拽/键盘调序 | ✅ 支持 | ⚠️ 仅支持 `上移/下移` |
 | 单样品数值预览（「查看数值…」） | ✅ 支持 | ❌ 无 |
 | 批量切分（固定组数 / 每组数量）与一次建多组 | ✅ 支持 | ❌ 仅单组 |
@@ -679,6 +719,7 @@ class FormGrid(QGridLayout):
 ### R7 · 目录树分支箭头、图窗状态标记及全应用低分图标的矢量 / 高分重绘
 
 #### 1. 实机截图根因定位与环境实测避坑
+
 对照用户上传的图形目录实机放大截图与全库图标源码，问题根因完全清晰（且全应用共用同一套低分位图根因）：
 
 1. **展开 / 折叠箭头与复选框勾号全部来自 1-bit 低分 XPM 位图**：
@@ -696,6 +737,7 @@ class FormGrid(QGridLayout):
 #### 2. 明确修改要求
 
 ##### A. 矢量重绘目录树分支区 `_CatalogTree.drawBranches()`（[`panels/catalog.py`](../../../src/plotlib_gui/panels/catalog.py)、[`theme/plotlib.qss`](../../../src/plotlib_gui/theme/plotlib.qss)）
+
 - 在已有的 `_CatalogTree(QTreeWidget)` 中重写 `drawBranches(self, painter: QPainter, rect: QRect, index: QModelIndex)`：
   1. **背景与选中态无缝贯通**：检查 `self.selectionModel().isSelected(index)`，选中行填 `#1e40af`，未选中填 `#f8fafc`；
   2. **补齐连续底部分隔线**：在 `rect.bottom()` 绘 1 px `#e5e7eb` 横线（选中行不画灰线，与行主体浑然一体），彻底消除父节点左侧底线断口；
@@ -703,7 +745,9 @@ class FormGrid(QGridLayout):
   4. **清理旧 QSS**：移除 [`plotlib.qss`](../../../src/plotlib_gui/theme/plotlib.qss) 中 `QTreeWidget#datasetTree::branch:has-children:*` 与 `QTreeWidget#resultTree::branch:has-children:*` 的 4 条 `.xpm` `image:` 规则（同时可一并删除不再使用的 `chevron-right.xpm`、`chevron-right-light.xpm`、`chevron-down-light.xpm`）。
 
 ##### B. 统一 HiDPI 多倍率 0 px 直角图标助手 `render_hidpi_icon()`（[`theme/qt_theme.py`](../../../src/plotlib_gui/theme/qt_theme.py) + 3 处自绘图标）
+
 - 在 [`qt_theme.py`](../../../src/plotlib_gui/theme/qt_theme.py) 新增共享辅助函数：
+
   ```python
   def render_hidpi_icon(
       width: int,
@@ -723,6 +767,7 @@ class FormGrid(QGridLayout):
               icon.addPixmap(pixmap, mode)
       return icon
   ```
+
 - **重绘 `ResultTree._window_indicator()`（[`panels/catalog.py` L385-L399](../../../src/plotlib_gui/panels/catalog.py#L385-L399)）**：
   - 使用 `render_hidpi_icon(16, 16, ..., modes=(QIcon.Mode.Normal, QIcon.Mode.Selected))`，**横竖矩形直线关闭 AA 并用整数像素坐标 `fillRect` 拼框**（杜绝任何 1.5 px 半像素糊边和圆角！），按 Minimalist Flat 语义绘制极锐利的**「迷你窗口图标」**（一眼区分于普通复选框！）：
     - **已打开（非激活）**：`12×10`（左上角 `(2, 3)`）纯直角 1 px/2 px 外框 + 顶部 2 px 实色标题栏条（常规 `#64748b`，选中 `#ffffff`）；
@@ -734,6 +779,7 @@ class FormGrid(QGridLayout):
   - [`panels/form_fields.py` L156-L190](../../../src/plotlib_gui/panels/form_fields.py#L156-L190) `style_icon()` 改走 `render_hidpi_icon(20, 20, ...)`（色块 0 px 直角无糊边、线型/标记/纹理在 2×/3× 屏下彻底清晰）。
 
 ##### C. 淘汰全应用 1-bit `.xpm`，替换为 3× 抗锯齿 PNG（[`theme/`](../../../src/plotlib_gui/theme/)、[`theme/plotlib.qss`](../../../src/plotlib_gui/theme/plotlib.qss)、[`pyproject.toml`](../../../pyproject.toml)）
+
 1. 用确定性 `QPainter` 脚本（按 3× 像素渲染、开启 `Antialiasing` + `SquareCap` + `MiterJoin`）生成以下 3 枚高清透明背景 PNG，取代全部 6 枚 1-bit `.xpm`：
    - `theme/check-mark.png`（`36×36` px 供 `12×12` 勾选指示器使用：白色 `#ffffff` 锐利直角对勾，居中留合理边距，彻底消除复选框勾号锯齿）；
    - `theme/chevron-down.png`（`33×18` px 供 `11×6` 下拉/步进向下箭头使用：`#64748b` 清晰锐利折线）；
@@ -746,7 +792,7 @@ class FormGrid(QGridLayout):
 ## 三、涉及文件快速核对表
 
 | 文件 | 改动摘要 |
-|---|---|
+| --- | --- |
 | [`src/plotlib_gui/theme/qt_theme.py`](../../../src/plotlib_gui/theme/qt_theme.py) | （R1/R2 ✅）`FormGrid` 与 `PlaceholderText`；<br>（R7）新增 `render_hidpi_icon()` 多倍率（1×/2×/3×）高分屏图标绘制助手。 |
 | [`src/plotlib_gui/theme/plotlib.qss`](../../../src/plotlib_gui/theme/plotlib.qss) | （R1/R2/R4/R5 ✅）已完成；<br>（R7）移除树分支 4 条 `.xpm` 规则、其余 `*.xpm` 引用全部切换为 3× 抗锯齿 `*.png`；顺手补 `QTableView#dataPreviewTable QHeaderView { background-color: #f1f5f9; }`；<br>（R6 下一步）新增组预览浮窗与底部 `+` 新建卡片样式。 |
 | [`src/plotlib_gui/theme/*.png`](../../../src/plotlib_gui/theme/) · [`pyproject.toml`](../../../pyproject.toml) | （R7）以 3× 抗锯齿 `check-mark.png`、`chevron-down.png`、`chevron-up.png` 取代全部 6 枚 1-bit `.xpm`，并按第 7 节通知后同步 `pyproject.toml` L52 `package-data`。 |
@@ -895,6 +941,7 @@ class FormGrid(QGridLayout):
 对照用户 3 张实机截图与 [`output/gui-refine-r6-2026-12-03/`](../../../output/gui-refine-r6-2026-12-03/) 2× 预览及源码，以下 **5 项精修（R6-P1～P5）**均不涉及后端接口变动，请前端在本轮一并修改到位后再进入第 4 步旧组件清理：
 
 #### R6-P1 · 组目录行尾 `×` 删除区视觉隔离与垂直居中空心方框按键（[`panels/catalog.py` L266-372](../../../src/plotlib_gui/panels/catalog.py#L266-L372)）
+
 - **实机问题**：当前 `delete_rect` 为 `QRect(row.right() - 28, row.top() + 4, 24, 24)`，仅在行顶右侧紧贴样式小样画了一个 6×6 px 的裸 `×`，既没有竖线隔离也没有按键框体，与左侧的线型小样（`—`、`--`）及叉号标记（`×`）高度一致、颜色一致，极易混淆成「第 5 个样式图标」；另外 `_GroupRows` 虽开了 `setMouseTracking(True)`，但未重写 `mouseMoveEvent` / `leaveEvent` 触发局部重绘，且 `paint()` 中 `mapFromGlobal` 用了 `option.widget` 而非 `viewport()` 坐标。
 - **精确修改要求**：
   1. **右侧独立删除槽 + 1 px 竖线隔离**：在每行右侧划出固定 **`36 px` 宽**的操作列（`divider_x = row.right() - 36`），沿 `divider_x` 绘制 1 px 细竖分隔线，上下各留 `8 px` 呼吸边距（`y` 从 `row.top() + 8` 到 `row.bottom() - 8`；未选中态 `#e2e8f0`，选中态 `QColor(255, 255, 255, 90)`）；
@@ -910,6 +957,7 @@ class FormGrid(QGridLayout):
      - 在 `_GroupRows` 补 `mouseMoveEvent` / `leaveEvent` 记录当前悬停删除热区的行，移入/移出 `delete_rect` 时局部刷新对应行并切 `PointingHandCursor`，`paint()` 中悬停判断统一基于 `viewport()` 坐标（或直接读 `_GroupRows` 悬停状态）。
 
 #### R6-P2 · 组目录底部固定预览框（摘要卡）分层排版与等宽数据样式（[`panels/catalog.py` L404-506](../../../src/plotlib_gui/panels/catalog.py#L404-L506)、[`theme/plotlib.qss` L378-382、L461-519](../../../src/plotlib_gui/theme/plotlib.qss#L378-L382)）
+
 - **实机问题**：当前固定预览框标题行与成员列表混在同一白底中无底纹分层、无分隔线，成员文本用普通正文无衬线字体直接拼 `0 · AI_100uA_1h-rev-neg.txt` 缺乏层次感，下方常留大段空白；且 `QListWidget#groupSummaryMembers` 遗漏在 `plotlib.qss` 的 8 px 扁平滚动条规则外，成员多于 3 个时会回退到原生带箭头灰滚动条。
 - **精确修改要求**（参照 R4 错误摘要卡 + R2 输入框/日志等宽数据排版）：
   1. **上下两段清晰分层**：外框 `QFrame#groupSummaryCard`（保持 `2px solid #0f172a` 0 px 直角，外布局 `contentsMargins(0, 0, 0, 0)`、`spacing(0)`）：
@@ -921,6 +969,7 @@ class FormGrid(QGridLayout):
   3. **补齐 8 px 扁平滚动条**：把 `QListWidget#groupSummaryMembers QScrollBar:vertical`（及其 `::handle`、`::add-line`、`::sub-line`、`::add-page`、`::sub-page`）纳入 `plotlib.qss` 8 px 无箭头扁平滚动条规则。
 
 #### R6-P3 · 编组工作台按钮对齐成规整矩形/单排 + 文案改为「根据勾选更新此组」（[`panels/reorder.py` L146-254、L589-649](../../../src/plotlib_gui/panels/reorder.py#L589-L649)、[`i18n/messages/*.json`](../../../src/plotlib_gui/i18n/messages/)）
+
 - **实机问题**：左侧样品栏下方的 `全选`、`清除勾选`、`反选` 与下一行孤零零的 `仅勾选未分组` 宽窄参差；右侧分组栏下方的 `添加为新组`、`移除组` 与下一行的 `用勾选更新成员`、`上移`、`下移` 分散两行四角，缺乏秩序感。
 - **精确修改要求**：
   1. **左侧「样品」栏选择按钮 → 规整 `2×2` 等宽满幅矩形网格**（`QGridLayout`，`spacing = 8`，两列 `setColumnStretch(0, 1)` / `setColumnStretch(1, 1)`，每个按钮横向 `Expanding` 与上方列表左右框线严格对齐）：
@@ -935,6 +984,7 @@ class FormGrid(QGridLayout):
      - [`en.json`](../../../src/plotlib_gui/i18n/messages/en.json)：同步更新为 `"Update Group"`（tooltip `"group_workbench.member_order"` 保持完整描述不变）。
 
 #### R6-P4 · 从组目录进入工作台时「查看数值…」默认打开已勾选样品（含左下角联动）（[`panels/reorder.py` L361-371、L508-525、L666-678](../../../src/plotlib_gui/panels/reorder.py#L666-L678)）
+
 - **实机问题**：通过「组」目录双击某组（例如 `实验组`，成员为 `Run6, Run1`）进入工作台时，左侧复选框已正确勾选 `Run6, Run1`，但列表高亮焦点仍停在首行 `Run10 · Reference`（样品 0，并不在 `实验组` 内！），左下角仍显示 `Run10 · Reference / 样品 0`，点「查看数值…」只打开样品 0 的单列数据，违和感极强。
 - **推荐交互逻辑（仅作用于 `GroupWorkbenchDialog`，保持 `ReorderDialog` 原行为及单测不变）**：
   1. **`GroupWorkbenchDialog._open_preview()` 重写为「优先查看已勾选样品」**：
@@ -946,11 +996,13 @@ class FormGrid(QGridLayout):
      - **兼容性**：`ReorderDialog`（创建派生数据集）的 `_open_preview` 保持只看当前焦点单样品，确保 [`tests/gui/test_gui_preprocessing.py`](../../../tests/gui/test_gui_preprocessing.py#L86-L90) 既有测试零破坏，同时为 `GroupWorkbenchDialog` 新增一条预览已勾选多样品的单测。
 
 #### R6-P5 · 根治「颜色」`ColorField`（「默认」）与「标记」「纹理」左内边距错位 7 px（[`panels/form_fields.py` L193-238](../../../src/plotlib_gui/panels/form_fields.py#L193-L238)、[`panels/data_views.py` L182-234](../../../src/plotlib_gui/panels/data_views.py#L182-L234)）
+
 - **实测根因（Qt 6 `QStyleSheetStyle` 经典缺陷）**：
   - 已在本仓库 Python + PySide6 环境实测确认：只要 `QPushButton` 调用了 `setMenu(menu)` 并配 `::menu-indicator`，Qt 的 `QStyleSheetStyle` 在绘制 `CE_PushButtonLabel` 时会**完全忽略 QSS 的 `padding-left: 8px`**！
   - 实测像素坐标：`QComboBox`（「标记」「纹理」「线型」）的「默认」起始于 **`x = 8, y = 9`**；而 `ColorField`（「颜色」）的「默认」紧贴左缘起始于 **`x = 1, y = 9`**（左偏整整 **7 px**！），带色块时同样左偏 7 px（`x = 4` vs `11`）；同源控件 `DataPreview` 的 `_CheckFilterButton`（同样是 `QPushButton` + `setMenu`）也存在完全相同的 7 px 左偏。
 - **精确零误差解法（已在本机实测 `min_x = 8, min_y = 9, max_y = 18` 与 `QComboBox` 0 px 误差，且右端 `chevron-down.png` 正常绘制）**：
   - 在 `ColorField`（及 `_CheckFilterButton`，或抽成 `qt_theme.py` 一个轻量 `paint_menu_field_button(button, painter)` 共享助手）重写 `paintEvent`：
+
     ```python
     def paintEvent(self, event):
         option = QStyleOptionButton()
@@ -961,9 +1013,11 @@ class FormGrid(QGridLayout):
             option.rect = self.rect().adjusted(8, 5, -28, -5)
             self.style().drawControl(QStyle.ControlElement.CE_PushButtonLabel, option, painter, self)
     ```
+
   - 保留 QSS 的背景、悬停/聚焦/禁用状态、2 px 底线与右侧下拉箭头，同时让 `ColorField` 与 `_CheckFilterButton` 的图标与文字左缘严格对齐 `x = 8`（与所有 `QComboBox` / `QLineEdit` 0 px 对齐）；在 `test_gui_forms.py` 或 `test_gui_panels.py` 中可顺手补一条截图/几何回归检查。
 
 ### 3. 下一阶段收口顺序
+
 1. 前端按 `R6-P1～P5` 完成本轮精修，重出 `output/gui-refine-r6-polish-2026-12-04/`（✅ 已交付并通过复验，见第 4 节）；
 2. 按 [`docs/collab/threads/2026-12-04.md`](../../collab/threads/2026-12-04.md#L30) 执行第 4 步旧组件清理（前端删 `GroupEditorDialog`、`GroupCreateDialog` 及废弃文案键，后端删 `Session.add_group` / `edit_group`）。
 

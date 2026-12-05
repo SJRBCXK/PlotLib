@@ -13,11 +13,11 @@
 
 **讲。** 代码里「组」这个字指两件不同的事，这是分组概念模糊的根源：
 
-|            | 第一层                                                                                                  | 第二层                                                                      |
-| ---------- | ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| 实际含义   | 一个样品，或一次测量                                                                                    | 若干个样品组成的、有名字的集合                                              |
+| | 第一层 | 第二层 |
+| --- | --- | --- |
+| 实际含义 | 一个样品，或一次测量 | 若干个样品组成的、有名字的集合 |
 | 现在的名字 | `groups_idx`、`num_datagroups`、`select('group', …)`、`iter('groups')`、绘图里的 `group_idx` | `data_groups` 字典、`Group` 类、`plot_data_groups`、`group_plotter` |
-| 归属       | `DataSet`                                                                                             | 目前是裸字典，计算和绘图各自解析                                            |
+| 归属 | `DataSet` | 目前是裸字典，计算和绘图各自解析 |
 
 `DataSet` 本质是一张「样品 × 通道」的表：每一列属于某个样品，是该样品的第几个通道。
 `_group_local_indices_unify_check` 保证了同一通道在所有样品里列标题相同，所以它确实是一张规整的表。
@@ -27,13 +27,13 @@
 
 **定。**
 
-| # | 要定的事                          | 建议                                                                            | 理由                                                                                           |
+| # | 要定的事 | 建议 | 理由 |
 | - | --------------------------------- | ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| 1 | 第一层叫什么                      | 样品，`sample`                                                                | 与实验语言一致；`names` 里存的本来就是样品名                                                 |
-| 2 | 「样品内的第几列」叫什么          | 通道，`channel`（备选 `quantity`、`field`）                               | 需要一个不含 group 的词                                                                        |
-| 3 | 第二层叫什么                      | 分组，`group`，保持不变                                                       | 现有的 `Group`、`group_plotter` 本来就指这一层，不用动                                     |
-| 4 | `names`、`units` 这一轮改不改 | 不改，只在词汇表里写明：`names` 是样品名，`units` 是列标题（物理量 + 单位） | 出现约 140 处，`.names` 这种写法太通用，无法靠搜索安全替换                                   |
-| 5 | 旧名字留不留别名                  | 不留，仓库内一次改完                                                            | 别名会让两个名字长期并存，正是现在的问题。前提：用户没有仓库以外的脚本在用旧名字，需向用户确认 |
+| 1 | 第一层叫什么 | 样品，`sample` | 与实验语言一致；`names` 里存的本来就是样品名 |
+| 2 | 「样品内的第几列」叫什么 | 通道，`channel`（备选 `quantity`、`field`） | 需要一个不含 group 的词 |
+| 3 | 第二层叫什么 | 分组，`group`，保持不变 | 现有的 `Group`、`group_plotter` 本来就指这一层，不用动 |
+| 4 | `names`、`units` 这一轮改不改 | 不改，只在词汇表里写明：`names` 是样品名，`units` 是列标题（物理量 + 单位） | 出现约 140 处，`.names` 这种写法太通用，无法靠搜索安全替换 |
+| 5 | 旧名字留不留别名 | 不留，仓库内一次改完 | 别名会让两个名字长期并存，正是现在的问题。前提：用户没有仓库以外的脚本在用旧名字，需向用户确认 |
 
 **用户练习（不写代码）。** 打开 `scripts/eis_bode.py` 的 `data_groups`，用一两句话写下：每个分组在实验里代表什么；
 组内第 0 个和第 1 个样品各是什么角色（`rev_camp` 用 `slices[1]` 除以 `slices[0]`）。
@@ -49,18 +49,18 @@
 
 按步骤 1 定下的名字执行。下表按建议的名字（`sample`、`channel`）写，用户改了名字就相应替换。
 
-| 旧名字                                                                                                                     | 新名字                                                                      | 出现次数（src / tests / scripts）                                              |
-| -------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| `groups_idx`                                                                                                             | `sample_idx`                                                              | 85 / 31 / 3                                                                    |
-| `num_datagroups`                                                                                                         | `num_samples`                                                             | 42 / 11 / 0                                                                    |
-| `group_local_idx`                                                                                                        | `channel_idx`                                                             | 35 / 13 / 2                                                                    |
-| `Column.group_idx`，及字典键 `'group_idx'`                                                                             | `sample_idx`                                                              | 见 `dataset.py` 的 `_ALLOWED_KEYS`、`plotter.py` 的 `_get_column_data` |
-| `select('group', [...])` 的关键字                                                                                        | `'sample'`                                                                | `processor.py` 的 `re.match(r'group\w*', …)`；测试里约 14 处              |
-| `iter('groups')`                                                                                                         | `iter('samples')`                                                         | `dataset.py` 的 `iter`；scripts 5 处、tests 1 处                           |
-| `New_group`、`input_groups_idx`、`norm_groups_idx`、`TransformMetadata['groups_idx']`                              | `new_sample`、`input_sample_idx`、`norm_sample_idx`、`'sample_idx'` | `processor.py` 的 `DataTransformer`                                        |
-| `form_array(group_idx=…)`                                                                                               | `sample_idx=`                                                             | `dataset.py`                                                                 |
-| `_get_data(group_idx=…)`、`_get_column_data(group_idx, group_local_idx, …)`                                          | `sample_idx`、`channel_idx`                                             | `plotter.py`、`interactive.py`                                             |
-| 同含义的私有方法：`get_groupnumber`、`_get_group_local_idx`、`_group_local_indices_unify_check`、`_next_new_group` | 一并改成 sample / channel 的说法                                            | `dataset.py`、`dataloader.py`、`processor.py`                            |
+| 旧名字 | 新名字 | 出现次数（src / tests / scripts） |
+| --- | --- | --- |
+| `groups_idx` | `sample_idx` | 85 / 31 / 3 |
+| `num_datagroups` | `num_samples` | 42 / 11 / 0 |
+| `group_local_idx` | `channel_idx` | 35 / 13 / 2 |
+| `Column.group_idx`，及字典键 `'group_idx'` | `sample_idx` | 见 `dataset.py` 的 `_ALLOWED_KEYS`、`plotter.py` 的 `_get_column_data` |
+| `select('group', [...])` 的关键字 | `'sample'` | `processor.py` 的 `re.match(r'group\w*', …)`；测试里约 14 处 |
+| `iter('groups')` | `iter('samples')` | `dataset.py` 的 `iter`；scripts 5 处、tests 1 处 |
+| `New_group`、`input_groups_idx`、`norm_groups_idx`、`TransformMetadata['groups_idx']` | `new_sample`、`input_sample_idx`、`norm_sample_idx`、`'sample_idx'` | `processor.py` 的 `DataTransformer` |
+| `form_array(group_idx=…)` | `sample_idx=` | `dataset.py` |
+| `_get_data(group_idx=…)`、`_get_column_data(group_idx, group_local_idx, …)` | `sample_idx`、`channel_idx` | `plotter.py`、`interactive.py` |
+| 同含义的私有方法：`get_groupnumber`、`_get_group_local_idx`、`_group_local_indices_unify_check`、`_next_new_group` | 一并改成 sample / channel 的说法 | `dataset.py`、`dataloader.py`、`processor.py` |
 
 **不改的（它们本来就是第二层）：** `Group`、`group_config`、`groups_config`、`plot_data_groups`、`group_plotter`、
 `merge_groups`、`apply_group_linestyle`、`group_name`、`resolve_num`、`resolve_group_indices`。
@@ -124,12 +124,12 @@ DataPlotter(ds).plot_objects()      # 样品 5 和 9 颜色相同，不报错
 
 **定。**
 
-| # | 要定的事                                             | 建议                                  | 理由                                                                                                                  |
+| # | 要定的事 | 建议 | 理由 |
 | - | ---------------------------------------------------- | ------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| 1 | 样品号 0 / 5 / 9 应该得到色带上的哪三个位置          | 0、1/3、2/3，即「排名 ÷ 样品数」     | 样品号连续时与现在的结果完全相同，已有的图颜色不变。备选「排名 ÷ (样品数 − 1)」能用满色带，但会改变所有现有图的颜色 |
-| 2 | 函数放在哪                                           | 新文件 `src/plotlib/plot_common.py` | 它是公共层的第一块，步骤 6 会继续往里放；`plot_spec.py` 按 `BACKEND_PLAN.md` 留到第 4 步再建                      |
-| 3 | 两个绘图器构造函数里的 `num_datagroups` 参数怎么办 | 删除                                  | 修好后配色不再用它；测试和脚本里没有任何地方传这个参数                                                                |
-| 4 | 从全集里选出一部分样品再画，颜色要不要和全集里一致   | 这一步不做，记为遗留                  | 现在也不支持；需要时再设计「传入完整样品号列表」的入口                                                                |
+| 1 | 样品号 0 / 5 / 9 应该得到色带上的哪三个位置 | 0、1/3、2/3，即「排名 ÷ 样品数」 | 样品号连续时与现在的结果完全相同，已有的图颜色不变。备选「排名 ÷ (样品数 − 1)」能用满色带，但会改变所有现有图的颜色 |
+| 2 | 函数放在哪 | 新文件 `src/plotlib/plot_common.py` | 它是公共层的第一块，步骤 6 会继续往里放；`plot_spec.py` 按 `BACKEND_PLAN.md` 留到第 4 步再建 |
+| 3 | 两个绘图器构造函数里的 `num_datagroups` 参数怎么办 | 删除 | 修好后配色不再用它；测试和脚本里没有任何地方传这个参数 |
+| 4 | 从全集里选出一部分样品再画，颜色要不要和全集里一致 | 这一步不做，记为遗留 | 现在也不支持；需要时再设计「传入完整样品号列表」的入口 |
 
 **测。** 先写、先看到失败：
 
@@ -163,12 +163,12 @@ DataPlotter(ds).plot_objects()      # 样品 5 和 9 颜色相同，不报错
 
 **定。**
 
-| # | 要定的事                     | 建议                                                                                                                                                                               |
+| # | 要定的事 | 建议 |
 | - | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1 | 接受哪些写法                 | 两种都收：简写 `{'A': [0, 1]}`；完整 `{'A': {'num': [0, 1], 'linestyle': 'dash'}}`。重排工具生成的是后一种（`tools/data_reorder_qt.py` 的 `generate_groups_code`），不能废弃 |
-| 2 | 对外提供什么                 | 分组名列表（保持书写顺序）；按名字取样品号列表（保持书写顺序，顺序就是角色）；按名字取样式字典（`num` 以外的键）；遍历                                                           |
-| 3 | 创建时校验什么               | `num` 的类型（已有）；样品号是否存在于数据集。现在样品号写错要到绘图时才报「未找到对应的列数据」，看不出是哪个分组                                                               |
-| 4 | 同一分组里样品号重复算不算错 | 报错                                                                                                                                                                               |
+| 1 | 接受哪些写法 | 两种都收：简写 `{'A': [0, 1]}`；完整 `{'A': {'num': [0, 1], 'linestyle': 'dash'}}`。重排工具生成的是后一种（`tools/data_reorder_qt.py` 的 `generate_groups_code`），不能废弃 |
+| 2 | 对外提供什么 | 分组名列表（保持书写顺序）；按名字取样品号列表（保持书写顺序，顺序就是角色）；按名字取样式字典（`num` 以外的键）；遍历 |
+| 3 | 创建时校验什么 | `num` 的类型（已有）；样品号是否存在于数据集。现在样品号写错要到绘图时才报「未找到对应的列数据」，看不出是哪个分组 |
+| 4 | 同一分组里样品号重复算不算错 | 报错 |
 
 **测。** 每个分组名对应的样品号顺序与书写一致；两种写法结果相同；样品号不存在时创建即报错，且报错信息里有分组名；
 已有的 `tests/test_group.py`、`tests/test_group_apply.py` 保持通过（`test_group_index_out_of_range_raises` 的报错时机会提前，期望可能要调整，由用户判断）。
@@ -180,7 +180,8 @@ DataPlotter(ds).plot_objects()      # 样品 5 和 9 颜色相同，不报错
 - **定**：
   1. 只收完整写法 `{分组名: {'num': [...], 其余字段...}}`，不支持简写（用户：组配置应放在一起，且以后要扩展字段）。简写 → `TypeError`，提示正确写法。
   2. 读接口：`names`（property）、`for name in group`、`sample_ids(name)`、`options(name)`（`num` 以外的全部字段，原名 `style` 因要扩展字段而改）、`to_config()`（当前配置的新字典）。全部返回副本。`resolve_group_indices` 删除。
-  3. 创建时校验样品号存在（报错含分组名、不存在的、已有的样品号）；4. 同一分组内重复 → `ValueError`。
+  3. 创建时校验样品号存在（报错含分组名、不存在的、已有的样品号）；
+  4. 同一分组内重复 → `ValueError`。
   5. 用户追加修改接口：`add(config)` 只新增（已存在报错）、`set(config)` 整体替换已有分组且位置不变（不存在报错）、`delete(name)`；
      参数格式与构造函数相同，先校验全部再修改，返回 `self`。
   6. 字段拼写检查（如 `linestlye`）留到 4.3。
@@ -199,10 +200,10 @@ DataPlotter(ds).plot_objects()      # 样品 5 和 9 颜色相同，不报错
 
 **定。**
 
-| # | 要定的事                                          | 建议                                                                                                                                                                  |
+| # | 要定的事 | 建议 |
 | - | ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1 | 绘图器参数收什么                                  | `Group` 或字典都收；传字典时内部立即包成 `Group`。旧脚本不用改                                                                                                    |
-| 2 | 两个绘图器的参数名                                | 统一成一个名字（如 `groups`），`DataPlotter` 的 `plot_data_groups` 是否保留为旧名由用户定                                                                       |
+| 1 | 绘图器参数收什么 | `Group` 或字典都收；传字典时内部立即包成 `Group`。旧脚本不用改 |
+| 2 | 两个绘图器的参数名 | 统一成一个名字（如 `groups`），`DataPlotter` 的 `plot_data_groups` 是否保留为旧名由用户定 |
 | 3 | `InteractivePlotter` 那个必填却没用的第一个参数 | 去掉，分组改为可选的关键字参数。测试里 `InteractivePlotter(None, eis_dataset)` 这种调用有 11 处，脚本一处（`piezo_interactive.py`），随之更新（这部分是机械工作） |
 
 **测。** 传字典和传 `Group` 画出的结果相同（曲线数、数据、标签、顺序）；已有的分组绘图测试不变。
@@ -237,11 +238,11 @@ DataPlotter(ds).plot_objects()      # 样品 5 和 9 颜色相同，不报错
 
 **定。**
 
-| # | 要定的事                                     | 建议                                                                                                                   |
+| # | 要定的事 | 建议 |
 | - | -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| 1 | 公共线型                                     | 只有 `'-'`、`'--'`、`':'`、`'-.'` 四种                                                                         |
+| 1 | 公共线型 | 只有 `'-'`、`'--'`、`':'`、`'-.'` 四种 |
 | 2 | 元组写法（如 `(0, (3, 5))`，EIS 脚本在用） | 视为 matplotlib 原生设置：matplotlib 照常使用；Plotly 遇到时明确报错，报错信息指出分组名（`BACKEND_PLAN.md` 原则 5） |
-| 3 | 线型的翻译表放哪                             | `formatters.py` 的线条工厂里已有一份 `dashes` 字典，提成模块级常量，两处共用                                       |
+| 3 | 线型的翻译表放哪 | `formatters.py` 的线条工厂里已有一份 `dashes` 字典，提成模块级常量，两处共用 |
 
 **测。** 四种公共线型在两个后端各自得到对应的原生值；元组线型在 Plotly 报错。Plotly 一侧的测试要等步骤 5 有了分组绘图才能写完整，这里先测翻译函数本身。
 
@@ -291,6 +292,7 @@ DataPlotter(ds).plot_objects()      # 样品 5 和 9 颜色相同，不报错
 这会改变一条已有测试的期望值，新的期望值由用户写。
 
 **已定（2026-11-18）：**
+
 - 范围只改命名：不传 `naming` 时，结果每一列都叫「组名_函数名」（如 `'diff_subtract'`），去掉原来的样品名；`units` 不变。
   保留函数名是用户的决定：图例一眼看出算的是什么，不用每次手改图例（执行者原建议只用组名）。
 - `_auto_naming` 增加 `group_name` 参数，`callback` 参数保留（取函数名）。
@@ -310,11 +312,11 @@ DataPlotter(ds).plot_objects()      # 样品 5 和 9 颜色相同，不报错
 
 **定。**
 
-| # | 要定的事                         | 建议                                                                                              |
+| # | 要定的事 | 建议 |
 | - | -------------------------------- | ------------------------------------------------------------------------------------------------- |
 | 1 | 改 `apply` 的返回值，还是新增方法 | 新增方法（如 `apply_as_group`，返回 `Group`，其 `.dataset` 就是结果）；`apply` 返回值不变，两个 EIS 脚本不用改 |
-| 2 | 带过去哪些字段                   | 样式字段 `linestyle / marker / color` 带过去；其余字段（如 `label`）待定                           |
-| 3 | 传了 `naming` 时组名还对不对得上 | 组名与配置一致，样品名由 `naming` 决定，两者可以不同                                               |
+| 2 | 带过去哪些字段 | 样式字段 `linestyle / marker / color` 带过去；其余字段（如 `label`）待定 |
+| 3 | 传了 `naming` 时组名还对不对得上 | 组名与配置一致，样品名由 `naming` 决定，两者可以不同 |
 
 **已取消（2026-11-18，用户决定）。** 曾按上表建议定下 `apply_as_group`，写测试前用户提出：`DataSet` 本来就不带样式，计算结果一般就是最终要画的东西，很少再分组。
 真需要让结果的线型与原始数据图一致时，不加代码也能做到——结果的第 i 个样品就是第 i 个分组的结果，手动套一个 `Group` 即可：
@@ -331,6 +333,7 @@ DataPlotter(input_dataset=result, groups=styled).group_plotter(merge_groups=True
 `scripts/eis_bode.py`、`eis_nyquist.py`、`piezo.py` 不改也能用；用户能说清楚 `Group` 对外回答哪几个问题。
 
 **验收记录（2026-11-18）：**
+
 - `_resolve_num`、`_check_group` 和对 `'num'` 的读取都只在 `group.py`；`InteractivePlotter` 的 `plot_data_groups` 只保存不解析（步骤 5.1 删除）。
 - 三个分组脚本：用 `ast` 取出 `data_groups`，按其样品号造小数据集建 `Group`，全部通过校验（组名 `1st`…，线型为标准写法）；6 个脚本的导入检查通过。脚本没有实际运行（会弹窗）。
 - 第三条（用户说清 `Group` 对外回答哪几个问题）在步骤 5 开始时由用户口述：分组名与顺序、每组的样品号（有序）、样式与其余字段、配置副本、增删改、分组计算。
@@ -358,6 +361,7 @@ DataPlotter(input_dataset=result, groups=styled).group_plotter(merge_groups=True
 这一步只接上，不画分组（分组绘图在 6.3）。
 
 **执行记录（2026-11-18，已完成，359 passed）：** 全按建议（函数名 `resolve_groups(groups, dataset)`；数据集成为第一个参数；旧参数不留别名）。
+
 - 测试先写、先失败：`test_interactive.py` 仿照 `test_plotter.py` 加 3 条（传字典 `TypeError`、别的数据集 `ValueError`、默认空 `Group` 且建在本数据集上），
   `test_plot_common.py` 加 1 条（合法 `Group` 原样返回，不复制）。
 - 用户编写 `plot_common.resolve_groups`，并把 `DataPlotter.__init__` 的三段检查换成一行调用。
@@ -375,6 +379,7 @@ DataPlotter(input_dataset=result, groups=styled).group_plotter(merge_groups=True
 **测 / 验。** 有现成测试保护：移动前后 `test_plotter.py`、`test_interactive.py` 全部通过，测试数不减；为新的公共函数各补一条直接测试。
 
 **执行记录（2026-11-18，已完成，364 passed）：** 全按建议，参数顺序按用户写法（`plotrange` 放在 `neglog_*` 之后，调用处用关键字传）。
+
 - 读的发现：`_ensure_ready` 的 `data is None or column is None` 永远不成立（`DataSet()` 的 `data` 是 `np.empty((0, 0))`，`column` 每次现造），
   补全 `plotrange` 也多余（`[:None]` 就是全部行）。所以两边的 `_ensure_ready` 直接删除，不搬；`self.plotrange` 不再被改写成行数。
 - 用户编写 `plot_common.get_column_data(dataset, sample_idx, channel_idx, plotrange=None)` 与 `get_xy_data(dataset, sample_idx, channel_x, channel_y, neglog_x, neglog_y, plotrange)`。
@@ -410,6 +415,7 @@ CurveSpec(sample_idx, x, y, label, color_position, group_name,
 3. 分离模式：每个分组一张图；颜色按样品。
 4. 合并模式：所有分组一张图；被多个分组引用的样品只画一次，用第一个包含它的分组的样式；同一分组的线统一为组首色；柱状图保留各自颜色。
 4'. 两种模式共同（步骤 4.3 起）：分组写了 linestyle / marker / color 就应用（仅折线），color 覆盖上面的默认颜色；没写线型用 `plot_style`；`lines_formatter` 最后执行、优先级最高。
+
 5. 结果按「分组名 → {样品号: 曲线}」保存，合并模式的键是 `'main'`。
 
 然后让用户列出：画一条线，matplotlib 和 Plotly 各自需要知道什么（参照 `group_plotter` 与 `plot_plotly_object`）。两边都需要的就是计划的字段。
@@ -429,6 +435,7 @@ CurveSpec(sample_idx, x, y, label, color_position, group_name,
 注意 `Group` 会原地格式化传入的配置，测试里每次新建配置字典（参考 `test_plotter.py` 的 `make_groups`）。
 
 **执行记录（2026-11-18，已完成，370 passed）：** 「定」全按建议。
+
 - 「读」：用户口述 `group_plotter` 的规则，两处更正——合并模式是**先到先得**（不是最后一次）；分组样式两种模式都应用（不只是分离模式）。
   另补：分离模式下同一样品出现在多张图里；坐标轴单位取每张图最后一条线；退回普通绘图时 `artists` 是列表（6.5 统一）。
 - 讨论「重复样品听谁的」：这是多对多关系里的单值属性冲突，没有标准答案（先到先得 / 后到覆盖 / 报错 / 按属性分别判定 / 画多次 / 让用户选）。
@@ -446,6 +453,7 @@ CurveSpec(sample_idx, x, y, label, color_position, group_name,
 `group_plotter` 和 `plot_objects` 改为「生成计划 → 按计划画」。**旧测试一条不改，全部通过**才算完成——旧测试就是这次重构的安全网。
 
 **执行记录（2026-11-19，已完成，374 passed）：** 旧测试一条未改，全部通过。
+
 - 新增 `_draw_figure(spec, plot_kind, figsize, ...)`：按一张 `FigureSpec` 建图、画线（`self.cmap(curve.color_position)`）、折线应用分组样式、默认格式、
   三个 formatter、负对数刻度，整段在 `rc_context` 里；返回 `(fig, ax, {样品号: artist})`。只读计划，不读 `Group`。
 - `plot_objects`：`plan_figures(dataset, None, ...)`（不看 `self.groups`），`artists` 仍为列表（6.5 统一）。
@@ -465,6 +473,7 @@ CurveSpec(sample_idx, x, y, label, color_position, group_name,
 #### 6.3 Plotly 按同一份计划画（原步骤 5 的目标）
 
 **开始前必读（2026-11-19 记录，6.2 提交后的现状）：**
+
 - **计划**：`plot_common.plan_figures(dataset, groups, channel_x, channel_y, *, merge_groups, plotrange, neglog_x, neglog_y) -> list[FigureSpec]`。
   `FigureSpec(key, curves)`；`CurveSpec(sample_idx, x, y, label, x_unit, y_unit, group_name, color_position, style)`。
   颜色是色带位置（合并模式已是组首位置），`style` 是标准写法、只含写了的字段；数据已按 neglog 取过绝对值。规则全在计划里（`tests/test_plot_plan.py`）。
@@ -480,9 +489,9 @@ CurveSpec(sample_idx, x, y, label, color_position, group_name,
 
 **定。**
 
-| # | 要定的事                   | 建议                                                                                                                 |
+| # | 要定的事 | 建议 |
 | - | -------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| 1 | 先做哪种模式               | 合并模式。它对应一个 Figure，和现有的 `self.asset` 吻合                                                            |
+| 1 | 先做哪种模式 | 合并模式。它对应一个 Figure，和现有的 `self.asset` 吻合 |
 | 2 | 分离模式在 Plotly 里是什么 | 两个选项：返回 `{分组名: Figure}`；或一张图加「按分组切换」的滑块。后者是 `BACKEND_PLAN.md` 里写的方向，建议采用 |
 
 样式用 `style.translate_*(value, 'plotly')` 翻译（自定义虚线要传线宽）；`DataPlotter._native_style` 是 matplotlib 一侧的对照（`_group_style` 已在 6.2 删除）。
@@ -491,6 +500,7 @@ CurveSpec(sample_idx, x, y, label, color_position, group_name,
 写成一组对照测试，**同一个 `Group` 对象**分别交给两个绘图器（两者用同一个数据集），再比较。重叠样品只出现一次、组首色、线型各一条测试。
 
 **执行记录（2026-11-19，已完成，385 passed，`b0d65dd`）：** 旧测试一条未改，全部通过；新增 `tests/test_plotly_groups.py`（11 条；随后的测试整理中拆进 `test_interactive.py` 和 `test_backend_parity.py`）。
+
 - 「定」全按建议：先做合并模式；分离模式 = 一张图按组翻页（原 6.4，现 6.8）；入口名 `plot_plotly_group`；只画折线。
   另定：新增类常量 `_LINE_WIDTH = 3`，模板线宽和自定义虚线的像素换算共用（否则改模板线宽后虚线间距悄悄对不上）。
 - `_draw_figure(spec, plot_kind='line', figure_formatter=None)`：建图（模板）→ 逐条画线 → 折线应用分组样式 → 轴标题 → formatter，
@@ -520,6 +530,7 @@ CurveSpec(sample_idx, x, y, label, color_position, group_name,
 | `test_backend_parity.py`（新） | 两个绘图器的分组参数约定（对两个类参数化）；同一个 `Group` 画出的曲线一致 |
 
 处理（394 → 385，其中 17 条是原 6.4（现 6.8）先写、待实现的测试）：
+
 - 删除：`test_plot_objects_line_data`（与 `test_plot_kind[line]` 重复）、`test_column_index_out_of_range_raises`（与 `test_get_column_data_missing_raises` 重复）、
   `test_group_merge_mode`（去重、先到先得、组首色已在计划里测）。
 - 合并：matplotlib 的分组线型、marker、颜色测试 × 两种模式（7 条）→ 一条参数化的 `test_group_style_translated`（5 种情况，只用分离模式）；
@@ -594,6 +605,7 @@ backends/matplotlib_backend.py      backends/plotly_backend.py
 **测。** 计划测试新增 Y-Y、双 Y 轴两种计划；`test_plotter.py` 里 Y-Y、双 Y 轴的旧测试保持通过（安全网）。
 
 **执行记录（2026-11-19，已完成，386 passed + 10 xfailed）：**
+
 - 开始前：原 6.4 的测试标 `xfail(strict=True)`（`PENDING_6_8`）。用户已给 `plot_plotly_group` 加了 `merge_groups`，其中 7 条已通过，只剩 10 条标记。
 - 用户的决定（与上表不同处）：
   - **Y-Y 改名为 xy**：它就是最基本的「每个样品一张 x-y 单线图」，不是特殊模式。公开方法 `subplotter_yy` → `subplotter_xy`（3 个脚本、README、测试随之改），
@@ -629,6 +641,7 @@ backends/matplotlib_backend.py      backends/plotly_backend.py
 - 读取 `axesset` 的测试和脚本随之修改。
 
 **执行记录（2026-11-19，已完成，393 passed + 10 xfailed）：** 「定」全按建议。
+
 - 新增 `plot_common.DrawnFigure(spec, fig, axes, artists)` 与 `artist(样品号, axis='left')`（找不到报 `KeyError`）；
   `artists` 是与 `spec.curves` 对齐的列表，解决了双 Y 轴同一样品两条线的键冲突。
 - `DataPlotter.axesset` → **`figures = {计划的 key: DrawnFigure}`**，四种方法同一形状，不留别名；`_draw_figure` 返回 `DrawnFigure`。
@@ -650,6 +663,7 @@ backends/matplotlib_backend.py      backends/plotly_backend.py
   参照 `scripts/eis_*.py`、`scripts/piezo.py` 里常用的 formatter 设置做一份前端模板。双 Y 轴两条线的红、蓝从计划的 `style` 改为从预设读。
 
 **6.6a 执行记录（2026-11-19，已完成，396 passed + 10 xfailed）：** 用户要求「一步步指导迁移」（这一步思想上最重要），按 6 小步走：
+
 1. **分类练习**（用户做）：判断标准「换成 Plotly 要不要重写」→ 要重写就搬进后端。用户对了大半；`_draw_figure`、`_curve_color` 判成「留」
    （证据：Plotly 也各有一份），`subplotter_xy/xyy` 只搬了格式那几行（建图、画线也要搬），标准收紧为「碰不碰绘图库」。
    用户提出「计划交给后端渲染、入口与后端解耦」——落实为入口新增 `_render(specs, ...)`，后端只有一个公开方法 `draw(spec, ...)`。
@@ -666,10 +680,12 @@ backends/matplotlib_backend.py      backends/plotly_backend.py
    写错 → `ValueError` 列出可选值）；`DataPlotter` 加 `backend='matplotlib'`，外观参数打包成 `Appearance` 交给后端，删掉 `rc_params`、`cmap` 属性；
    新增 `_render`；四个绘图方法都成了「计划 → 打包回调 → `_render`」；`subplotter_xyy` 把旧的 `custom_formatter(ax1, ax2, fig)` 包成新签名，脚本不用改。
    `plotter.py` 637 → 396 行，不再导入 matplotlib。
+
 - 公开签名未变，脚本不用改；新增测试 3 条（后端只读计划、`backend` 参数、外观翻译）。
 - 记到 6.6b / 6.7：刻度标签字号（用户在写 rc_params 时想加，未加，会改变现有图）；`Appearance` 是否补字段等 Plotly 需要时定。
 
 **6.6b 执行记录（2026-11-20，已完成，407 passed + 10 xfailed）：** 「定」全按建议；用户定节奏「你定、我写、我讲」，执行者写、用户看 diff。
+
 - 先写排版安全网测试 11 条（图例位置与可拖动、刻度格式、边距、双 Y 轴轴色与线色），在旧代码上全部通过，再重构。
 - 新增 `layouts.py`：`LayoutPreset(legend, legend_draggable, tick_formats, axis_colors, margins)`（frozen，标准写法）与 `LAYOUTS = {'multiline', 'xy', 'dual_y'}`。
 - 后端三个 `_draw_*` 合成一个 `_draw`：有挂右轴的线才 `twinx`；每条线画在 `axes[curve.axis]` 上；`_apply_layout` 按预设设图例（只放左轴）、
@@ -697,6 +713,7 @@ backends/matplotlib_backend.py      backends/plotly_backend.py
   统一 formatter 时改成两个后端都能用（转发全部参数，如 matplotlib 的 `(ax, fig)`）。
 
 **6.7 执行记录（2026-11-20，已完成，426 passed）：** 用户定节奏「你定、我写」；分 6.7a（建 Plotly 后端，新旧并存）、6.7b（切换入口、删除 `InteractivePlotter`）。
+
 - 用户改定（与执行者建议不同处）：
   - **dpi 显式化**：`Appearance` 加 `dpi=100`，`DataPlotter` 加同名参数；磅（字号、线宽、刻度宽）和英寸（figsize）由翻译函数按 dpi 换成后端单位，
     不在后端里写死「× 100」。matplotlib 设成 `figure.dpi`（默认值本来就是 100，行为不变）。
@@ -722,6 +739,7 @@ backends/matplotlib_backend.py      backends/plotly_backend.py
 脚本、README 无旧接口；`import plotlib` 不加载 Plotly / pyplot；`plotter.py` 无绘图库导入；两个后端前 7 个方法逐一对应。
 
 **确认的五件事（全按建议）：**
+
 1. `plot_common.py` 拆成 **`plot_spec.py`**（约定类型）+ **`plan.py`**（规则）：两个后端从它导入的全是约定类型，拆开后「后端只依赖约定、不依赖规则」体现在导入上。
    测试 `test_plot_common.py` 改名 `test_plan_helpers.py`。
 2. **公开接口统一命名**（用户：上下文够就今天一起改）：构造参数 `input_dataset` → `dataset`、`plotdataRowNum_x/_y` → `channel_x/_y`、
@@ -733,6 +751,7 @@ backends/matplotlib_backend.py      backends/plotly_backend.py
 3. `formatters.py` 不按后端拆（工厂用 `backend` 参数区分，是前端接口）；记下遗留：matplotlib axes formatter 写死刻度宽 3。
 4. 删除 `DataPlotter.data / sample_idx / column`（无人读取）。
 5. Plotly `_apply_neglog` 改名 `_apply_neglog_formatter`（与 matplotlib 对齐）；两个后端补「版式 / 画法写错报错」的测试。
+
 - 结果：428 passed；类型检查 0 错误；BACKEND_PLAN 第 2 节改为「当前架构（定稿）」与模块职责表。
 
 #### 6.7 之后：第三方审查修复（2026-11-20，插在 6.8 之前）
@@ -741,7 +760,7 @@ backends/matplotlib_backend.py      backends/plotly_backend.py
 **教训：** C、D 两个问题一直没被发现，是因为测试只断言对象属性（直接调用格式器、只看图例句柄样式），没有渲染。**以后刻度文字、图例位置这类结果，要 `canvas.draw()` 之后再断言**（写进 `tests/README.md` 约定）。
 
 | # | 问题（复现） | 来源 | 分组 |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | A | `Dataloader`：`int(98 * (1/49))` 得 1，静默丢样品；未知后缀不报错，沿用 `self.dataset` 里上一次的表 | 重构前就有 | 第一组（最小修复） |
 | B | `DataSet.expandata`：零行结果 `(0, 2)` 的 `size == 0` 被当成空容器而替换矩阵；元数据先改后校验，报错时原对象已改坏 | 重构前就有（脚本触发，错在库里） | 第一组 |
 | C | matplotlib `neglog`：渲染后刻度文字全是 `'-'`。包装的 `ScalarFormatter` 收不到本轮刻度位置；双 Y 轴两个 X 标志会重复加负号 | 重构前就有 | 第一组 |
@@ -752,6 +771,7 @@ backends/matplotlib_backend.py      backends/plotly_backend.py
 | — | 取列随样品数平方增长；选择缺失样品号、单改某样品单位的语义 | — | 暂缓到步骤 7 |
 
 **第一组的修法（用户定：按建议，执行者写、用户看 diff）：**
+
 1. C：负号刻度不再包原格式器，改为包装后把刻度位置一并交给原格式器；共享的 X 轴只加一次负号。测试渲染后断言刻度文字。
 2. D：不重建图例，把线的新样式同步到现有图例句柄（`handle.update_from(line)`），位置、拖动、字号原样保留，也不再读私有 `_loc`。测试渲染后断言图例位置不变。
 3. B：「空容器」改看有没有列；先校验待拼接的数据与元信息，再修改对象。测试首样品无峰、全部无峰、失败后原对象可继续正确追加。
@@ -760,6 +780,7 @@ backends/matplotlib_backend.py      backends/plotly_backend.py
 **顺序：** 第一组 → 讨论定 E 的设计，E 与 G 一起改 → F 顺手 → 6.8。
 
 **第一组执行记录（2026-11-20 完成，438 passed）：** 先写 10 条回归测试（全部按预期失败），再修：
+
 - D 的修法与上面写的不同：实验发现 `update_from` 会把线的坐标变换也复制到图例句柄上，句柄画错位置，不能用。
   改为把「按预设建图例」抽成 `MatplotlibBackend._make_legend(ax, preset)`，排版时建一次，`lines_formatter` 之后按同一预设重建；
   删除 `_refresh_legend`（不再读私有 `_loc`）；`_apply_optional_formatters` 改收 `preset`，图例回调拿到的是重建后的图例。
@@ -770,6 +791,7 @@ backends/matplotlib_backend.py      backends/plotly_backend.py
 - 遗留（外观，未改）：负号刻度下落在 0 处的刻度显示为 `-0`，与多线图预设格式下的 `-0.00` 相同，原来就有。
 
 **第二组 E + G 执行记录（2026-11-20 完成，451 passed）：**
+
 - 讨论：三种做法——①后端传轴名、工厂自己筛 trace；②后端交出这根轴的东西（轴名 + 这根轴的 trace + 图例列表）；③创建工厂时指定目标轴。
   **用户选做法 2**：「找哪根轴的东西」只在后端做一次（与 matplotlib 后端挑线同一行），工厂只管「怎么改」。
   `figure_formatter(fig, axes)` 拿整个轴字典，按轴回调拿字典里的一项，两层分工不变。
@@ -783,6 +805,7 @@ backends/matplotlib_backend.py      backends/plotly_backend.py
 
 **双 Y 轴版式与图例标题（用户 2026-11-20 提出，参照 Origin 图；完成，472 passed）。** 用户记得「双 Y 轴图例有红蓝两条」，
 实测重构前后（及去年的旧脚本）都只有左线一条，那是 Origin 画的图；用户要求按 Origin 的样子改默认版式。定下的事：
+
 1. 图例放图外上方、右对齐（翻译层新增 `'outside top right'`；matplotlib 要 `borderaxespad=0` 才右对齐）；左右两条线都进图例；上边距 0.85。
 2. 图例标签：**图例标题写样品名，每条线写自己的单位**（用户选第三种：只写单位会丢样品名，样品名 + 单位太长）。
 3. 约定 `FigureSpec.legend_title`；**四种绘图方法都有 `legend_title` 参数**（用户要求）：多线 / 分组 / xy 默认 None，双 Y 轴默认 `'{name}'`。
@@ -794,6 +817,7 @@ backends/matplotlib_backend.py      backends/plotly_backend.py
 **F（2026-11-20 完成）**：`pyproject.toml` 的 `interactive` 改为 `plotly>=6.3`（模板的 `minorloglabels` 从 6.3 起才有；本机 7.1，旧版本未实测）。第三方审查修复全部完成，接 6.8。
 
 （上面双 Y 轴版式的实现细节：）
+
 - 实现：计划层新增 `_make_figure(key, curves, name, *, legend_title, **图信息)`，与 `_make_curve` 一样用 `partial` 绑定；`_make_curve` 加 `label_from='name' | 'unit'`；
   新增 `plan.sample_name`。两个后端的图例收所有轴上的线（matplotlib 手动收 `twinx` 的句柄；Plotly 去掉右线 `showlegend=False`）并加标题；
   matplotlib rc 加 `legend.title_fontsize`（不设时标题用正文字号 22）。
@@ -818,6 +842,7 @@ backends/matplotlib_backend.py      backends/plotly_backend.py
 跨后端对照按「页」比较（matplotlib 一页一张 Figure，Plotly 多页同一个 Figure），不要假设两边原生 Figure 数量相同（第三方审查的提醒）。
 
 **执行记录（2026-11-20 完成，484 passed）：**
+
 - 定（全按建议，用户另加一条）：
   1. **凡是一次画出多张计划的都翻页**（分组分离模式、xy、双 Y 轴）：后端只认计划、不认绘图方法；只让分组翻页就得让后端知道「这是分组图」。
   2. Plotly 后端新增 `draw_pages(specs, ...)`，每页一个 `DrawnFigure`（共用 `fig`、`axes`，`artists` 只有这页的）；
@@ -838,6 +863,7 @@ backends/matplotlib_backend.py      backends/plotly_backend.py
 **起因**：用户要精调主 / 次刻度的长短和显示，现状没有接口：刻度宽只有 `tick_width`（主次一样），刻度长 Plotly 模板写死 6 / 3 px、matplotlib 用默认 3.5 / 2 磅，
 次刻度 Plotly 一律显示、matplotlib 线性轴不显示，两边都对不上。用户又问「以后参数越来越多怎么办」。
 **定（全按建议，用户另加）：**
+
 1. **按主题打包成对象**：一个主题一个冻结 dataclass（标准写法、磅）+ 翻译层一个 `translate_*`；字段 None 表示不改，按层叠加
    （默认 `DEFAULT_TICKS` < `DataPlotter(ticks=...)` < `make_axes_formatter(ticks=...)`）。刻度是第一个；工厂其余参数照此抽象是下一步（用户提出，方案待定）。
 2. 字段（用户要求做完整，后面写文档一气呵成）：`direction`（只有 out / in，Plotly 没有 inout）、`length` / `width`、`minor`（**默认显示，有开关**，用户定）、
@@ -845,6 +871,7 @@ backends/matplotlib_backend.py      backends/plotly_backend.py
 3. `tick_width` 并入 `ticks.width`，不留别名。全局和单轴两层一起做。
 4. Plotly 做不到的：单独设次刻度文字的字体 / 字号 / 间距 → 报错（Plotly 次刻度没有文字属性）；线性轴上的次刻度文字不报错、只在对数轴生效。
    用户提议直接改 JS 控制次刻度字号：只对导出的 HTML 有效、重画会被冲掉，记入 BACKEND_PLAN 待办。
+
 - 实现：`plot_spec.TickStyle`（`updated` 叠加）/ `DEFAULT_TICKS`，`Appearance.ticks`；`style.check_ticks` / `translate_ticks`；
   matplotlib 新增 `backends/matplotlib_ticks.py`（样式对象化时改名 `matplotlib_styles.py`；后端与工厂共用，不导入 pyplot）：线和文字用 `tick_params`（改刻度类型后保留）建轴时应用；
   次刻度的定位器 / 格式器会被 `set_xscale` 重置，所以在用户回调之后只补还是默认值的（`isDefault_minloc / minfmt`），不覆盖单轴设置；
@@ -857,6 +884,7 @@ backends/matplotlib_backend.py      backends/plotly_backend.py
 #### 6.8 之后：样式对象化（2026-11-20，用户提出「工厂里的其它参数也一起抽象出来管理，保持结构一致」，520 passed）
 
 **定（全按建议，用户另加）：**
+
 1. 照 `TickStyle` 的做法，格式参数按主题打包成冻结 dataclass：`LineStyle`（线，合并 `line_width` / `linestyle`、线条工厂参数、分组样式）、
    `AxisStyle`（一个方向的轴：`scale` / `limits` / `format` / `scaler` / `color`，按方向拆开，`make_axes_formatter(x=, y=)`）、
    `FrameStyle`（边框：`width` / `top` / `right`，合并 `axis_width`、`hide_spines`）、`LegendStyle`（`position` / `font_size` / `frame` / `draggable`）。
@@ -864,6 +892,7 @@ backends/matplotlib_backend.py      backends/plotly_backend.py
 2. **默认无框**（用户定）；**双 Y 轴预设画完整的框**（左右各有一根轴，不封口太难看）。
 3. **版式预设也用样式对象写**（用户：「后面用统一的 plot_spec 对象，结构上完美很多」）：`LayoutPreset(legend=LegendStyle, frame=FrameStyle, axes={轴名: AxisStyle}, margins)`。
 4. 旧参数不留（`line_width`、`linestyle`、`axis_width`、`legend_font_size`，工厂的 `xlim_*`、`*scale_type`、`*_format`、`*scaler`、`hide_spines`、`line*`、`legend_*`、`custom_formation(s)` → `custom`）。
+
 - **叠加顺序**（执行者补充说明，用户同意按规划改）：库默认 < 版式预设 < **DataPlotter 全局** < 分组样式 < 格式化器。
   用户明确写的全局设置盖过预设，否则 `DataPlotter(frame=FrameStyle(top=True))` 会被多线图的「无框」悄悄盖掉。
   为此 `Appearance` 只存用户写的那一层，库默认和预设由后端在画每张图时叠（`layouts.resolve_legend / resolve_frame`，唯一写顺序的地方）；`ticks` 一并改成这样。
@@ -903,6 +932,7 @@ backends/matplotlib_backend.py      backends/plotly_backend.py
   （后端以前靠 `'right' in axes` 绕开了）；先补回归测试再改成 `getattr`。539 passed。
 
 **未闭环、暂不做（用户定）：**
+
 - **柱状图、散点图的格式化从 `draw` 里独立出去**（用户提出）：它们有自己的格式参数和设置方式，现在跟折线共用一套（线条回调对柱图改色时 matplotlib 报 `AttributeError`，
   Plotly 跳过 Bar，复审「尚未闭环」第 1 条）。用户手头没有这两种数据，不直观，等有需要时把两者对应的格式化流程从 `draw` 中分出去（记在 BACKEND_PLAN 第 7 节）。
 - Bode 脚本全部样品无峰时 `IndexError`：脚本问题，按原计划留到步骤 8。
@@ -941,12 +971,12 @@ backends/matplotlib_backend.py      backends/plotly_backend.py
 
 **定。**
 
-| # | 要定的事   | 建议                                                                                    |
+| # | 要定的事 | 建议 |
 | - | ---------- | --------------------------------------------------------------------------------------- |
-| 1 | 新的写法   | `Dataloader(columns_per_sample=6).load_data(path=None)`；不传路径才弹窗               |
-| 2 | 旧参数     | `DATASET_FRACTION` 删除；`COLUMNS_PER_DATASET` 改名。脚本里约 50 处随之更新（机械） |
-| 3 | 取消选择时 | 抛异常。用哪种异常由用户定，要能和「文件读不了」区分开                                  |
-| 4 | 扩展名     | 不区分大小写；不支持时报错信息列出支持的格式                                            |
+| 1 | 新的写法 | `Dataloader(columns_per_sample=6).load_data(path=None)`；不传路径才弹窗 |
+| 2 | 旧参数 | `DATASET_FRACTION` 删除；`COLUMNS_PER_DATASET` 改名。脚本里约 50 处随之更新（机械） |
+| 3 | 取消选择时 | 抛异常。用哪种异常由用户定，要能和「文件读不了」区分开 |
+| 4 | 扩展名 | 不区分大小写；不支持时报错信息列出支持的格式 |
 
 **测。** 直接传路径能加载；取消选择时抛出约定的异常而不是退出；`.CSV` 能读；不支持的扩展名报错信息含扩展名。
 （第三方审查修复已先做了最小修复：整数除法计数、本次读取用局部表、未知后缀报错，见 6.7 之后的「第三方审查修复」A。）
@@ -959,6 +989,7 @@ backends/matplotlib_backend.py      backends/plotly_backend.py
 三个分组脚本在数据加载后紧接着写 `groups = Group(data, data_groups)`，改加载写法时保持这个顺序。
 
 **7.1 执行记录（2026-11-20，547 passed）。** 用户：「这个好懂，直接改」，全按建议：
+
 1. 写法 `Dataloader(columns_per_sample=6).load_data(path=None)`：传路径直接读，不传才弹窗。`columns_per_sample` 必填（原默认 6 只适合 piezo），
    不小于 2 的整数，写错 `ValueError`。
 2. `DATASET_FRACTION` 删除，`COLUMNS_PER_DATASET` 改名 `columns_per_sample`，不留别名；6 个脚本改成 `COLUMNS_PER_SAMPLE = N` + 一行加载
@@ -967,6 +998,7 @@ backends/matplotlib_backend.py      backends/plotly_backend.py
 4. 扩展名不区分大小写（`Path.suffix.lower()`），报错列出支持的格式（`SUPPORTED_SUFFIXES`，对话框的过滤条件也用它）；`tkinter` 改到 `select_data_file` 里导入。
 5. （执行者补充）加载器只存 `columns_per_sample`：中间结果都是局部变量，`load_data` 拆成 `_read_table`（按扩展名读表）和 `_to_dataset`（按列宽拆开装进 DataSet）；
    `file_path` 属性删除。原来的维度一致性校验随之删掉（列表由同一个 `range` 生成，不会不一致）。列数不整除的报错改成中文并写出总列数和 `columns_per_sample`。
+
 - 测试辅助一起改名：`write_grouped_file` → `write_samples_file`、`groups` → `samples`、`columns_per_group` → `columns_per_sample`。
 - **教学点的答案**：现有测试替换的是 `Dataloader.select_data_file`（类上的属性，调用时才查找），与 tkinter 在哪里导入无关，不用改；
   若替换的是 `plotlib.dataloader.filedialog.askopenfilename`，挪进函数后模块上已没有 `filedialog` 这个名字，替换会失败，要改成替换 `tkinter.filedialog` 模块本身的属性
@@ -988,6 +1020,7 @@ backends/matplotlib_backend.py      backends/plotly_backend.py
 **7.2 执行记录（2026-11-20，550 passed）。** 执行者给了两种写法：A `DataTransformer(…, per_sample=True)`、B `DataSet.map_samples(lambda s: …)`（推荐 B）。
 用户都没选：B 的 lambda 不直观，A 和现在区别不大；**改为仿照 `Group.__iter__`，给 `DataSet` 加 `__iter__`，用 for 直接遍历样品**：
 `for sample in dataset:` 等同于 `iter('samples')`（按样品出现的顺序，子数据集保留原样品号）。逐样品变换仍写成显式的 for + `expandata`，循环在调用处看得见。
+
 - 5 处脚本循环 `for dataslice in X.iter('samples'):` → `for dataslice in X:`；`iter(method)` 保留（按名字、单位、通道遍历还要用）。
 - 没加 `__len__`：加了会让空 DataSet 在 `if dataset:` 里变成假值，改变现有判断的含义。
 - 用户问「for 只能按样品、其他字段仍用 `iter`，与 B 有区别吗」：执行者答 B 只是把「循环 + 拼接」包起来，同样只管样品；
@@ -1013,18 +1046,21 @@ backends/matplotlib_backend.py      backends/plotly_backend.py
 数据层（`DataSet` / `DataProcessLayer` / `DataTransformer`）是最早的代码，接口风格较旧（`Selected_data`、`Norm`、`indicies` 等命名，B.9 已记暂不改）。
 
 **已修（先写测试）：**
+
 - `ColumnList.__len__` 按元素个数算，零行数据集（有列、没有行，如全部样品无峰的峰表）列数为 0，逐样品遍历 `IndexError` → 按列数算。
 - `DataSet.update_attributes` 长度不一致时先 `print` 六行再抛异常 → 各项长度写进异常信息，不打印。
 - 过时注释：`style.py` 三处（旧参数名 `x_format`、`DataPlotter 的 linestyle`、已改名的 `matplotlib_ticks.py`）、matplotlib 后端「见 `_layer`」、`DataSet.status` 的取值说明；
   matplotlib 后端图例回调循环里的局部变量 `legend` 与同名参数（原生参数字典）混用，改名 `made`。未使用的导入 3 处（`dataset.py` 的 `re` / `copy`、`processor.py` 的 `ColumnList`）。
 
 **诊断（pyright：src / tests / tools / scripts 全部 0 错误）：**
+
 - `tests/test_groups_code.py` 7 个：测试把 `None` 当 `self` 传给工具方法。`DataReorderGUI._get_ordinal_name` / `_get_linestyle_for_group` 不读界面状态，改成 `@staticmethod`
   （调用处 `self._xxx(i)` 不变）；读 `self` 的两个生成方法用替身对象，`cast` 标明（`fake_gui`）。
 - `tools/data_reorder_qt.py` 4 个：`self.names` 可能为 None（两个分支都赋值，改读局部变量）；委托的 `parent()` 类型只是 `QObject`（`cast` 成 `CheckableListWidget`）。
 - `tests/test_data_reorder_qt.py` 未使用的导入 1 处。
 
 **测试精简（550 → 546；删 13 条用例、合并新增 8 条，另加 2 条回归）。** 按「别处已覆盖」去掉：
+
 - `test_plotter` 的 `test_result_shape_is_uniform`（及 `make_all_kinds`，每个用例都把四种方法全画一遍）与 `test_plotly_backend` 的 `test_dataplotter_with_plotly_backend`
   → 合并为 parity 的 `test_result_shape_is_uniform`（后端 × 方法）；
 - `test_plot_multiline_one_line_per_sample`（形状测试已覆盖）；两个后端的 `test_sparse_sample_ids_colors`（位置在计划层测，位置 → 颜色在 `test_backend_draws_only_from_plan`）；
@@ -1032,6 +1068,7 @@ backends/matplotlib_backend.py      backends/plotly_backend.py
 - 其余 500 多条多是参数化的词表与回归测试，各测一件事，保留。
 
 **留给用户定（未改）：**
+
 1. ~~`naming_func` 返回 `sample_idx` 列表时 `TypeError`~~：执行者评估全部计算路径都是「一次计算一个样品」（逐样品沿用原号、跨样品合成一个新样品、`Group.apply` 每组一个），用户定收窄：`TransformMetadata.sample_idx` 只收 `int`，写成列表 / 小数 / 布尔值时给中文 `TypeError`（3 条测试）。
 2. ~~`DataProcessLayer.__init__` 的 `input_data` / `input_dataname` / `input_dataunits` / `data_Process_Index` 与 `Processed_data` / `called_process` 全项目无人使用~~：用户定「预估以后用不上就删」——计算已由 `DataTransformer`（逐样品）和 `Group.apply`（逐分组）承担，这一层只管选列，已删；类说明改为「数据选择层」。
 3. 柱状图、散点图的格式化从 `draw` 中独立出去（已记 BACKEND_PLAN 第 7 节，有数据时再做；用户确认）。
@@ -1040,6 +1077,7 @@ backends/matplotlib_backend.py      backends/plotly_backend.py
 #### 1.0 发布前复审修复（2026-11-20，`docs/ThirdPary_review.md`「1.0 发布前复审和建议 diff」，564 passed）
 
 执行者逐条复现全部属实，第三方给的改法也对；用户：「直接修」。先写测试（新增 15 条，含 1 条渲染），全部先失败再改：
+
 1. 双 Y 轴共用 X 轴的约定（不改代码）：左右 X 通道可以不同，但必须同一物理量、同一单位；写进 `plot_dual_y` 的 `left, right` 说明。
 2. `select('samples', [0, 77])` 静默只选出 0 → 报「找不到样品号：[77]」并列出已有样品号；
    `DataTransformer` 先显式写到样品 3（`input_sample_idx` / `naming_func`）再 `new_sample=True` 曾也分到 3、两次结果并成一个样品 → 新样品号同时避开已累计的结果。
@@ -1050,6 +1088,7 @@ backends/matplotlib_backend.py      backends/plotly_backend.py
    `(5, None)` 再 `(None, 30)` 下界曾残留；只改刻度类型时才换算已有边界。
 5. 低优先级两项：`expandata` 回滚时连 `status` 一起恢复（`'loaded'` 曾变 `'written'`）；matplotlib 对数轴的单轴 `TickStyle(minor=True)` 盖不过全局 `minor=False`
    （只「保留默认定位器」仍算默认值，被后端补全局时关掉）→ 显式装对数次刻度定位器。
+
 - 未处理（等发布时再说）：PyPI 上 `plotlib` 已被占用（发行名需另起，导入名可不变）；源码包缺 `tests/conftest.py`、`tools/`，包内测试跑不起来。
 
 ### 1.0 之后（2026-11-23）
@@ -1057,6 +1096,7 @@ backends/matplotlib_backend.py      backends/plotly_backend.py
 #### 1.0 之后：文档字符串与 API 文档（2026-11-23，564 passed）
 
 用户：「把 src 中所有函数的注释按 matplotlib 这种开源库的标准更新，解释性强一点、具体一点」。用户定：
+
 1. **numpydoc 格式**：英文节标题（Parameters / Returns / Raises / See Also / Notes / Examples）+ 中文正文；
 2. **开发历史移出文档字符串**：日期、审查编号、步骤号、「以前 / 曾经」不再写进文档字符串，设计理由写进 Notes；
    函数体里 `#` 开头的实现注释不动（历史线索仍在那里，完整记录在本文件）；
@@ -1129,8 +1169,8 @@ backends/matplotlib_backend.py      backends/plotly_backend.py
 
 #### 第一步：样式对象和 spec 按画法拆开（2026-11-23，573 passed）
 
-- 约定（`plot_spec.py`）：新增 `ScatterStyle(color, marker, size)`；`CurveSpec` 拆成 `CurveBase`（图例、分组、配色、轴，只能按关键字给出）
-  + `LineSpec` / `ScatterSpec`（样品号、x、y、各自的样式），去掉 `kind`；`FigureSpec.curves` 的类型是 `Curve = LineSpec | ScatterSpec`
+- 约定（`plot_spec.py`）：新增 `ScatterStyle(color, marker, size)`；`CurveSpec` 拆成 `CurveBase`（图例、分组、配色、轴，只能按关键字给出） +
+  `LineSpec` / `ScatterSpec`（样品号、x、y、各自的样式），去掉 `kind`；`FigureSpec.curves` 的类型是 `Curve = LineSpec | ScatterSpec`
   （加新画法就加进这个并集）；`AxesFormatter` 多一格 `scatter`。`BarStyle` / `BarSpec` 留到第二步。
 - 翻译层（`style.py`）：新增 `check_scatter_style` / `translate_scatter_style`（matplotlib 的大小换成面积 `s`）；
   删掉 `STYLE_FIELDS_BY_KIND` 和 `only_fields`，每个样式对象只有自己的字段，后端用 `replace(style, color=None)` 去掉颜色（颜色仍由 `_curve_color` 一次给出）。
@@ -1621,7 +1661,7 @@ backends/matplotlib_backend.py      backends/plotly_backend.py
   - 第一次起服务用 8765 端口被 Windows 拒绝绑定（保留端口段），换 49821 后正常；用完已关闭标签页和服务。
 - **定**：用户选甲（建议）：改用 `meta` 传，不做 HTML 转义，保持和颜色条、坐标轴标题一样按格式解释。乙（再加 HTML 转义）会让悬停和颜色条标题对同一单位显示不同；丙（只写文档）没选。颜色条等标题里的模板标记记进内核计划 6.2。
 - **测**：`tests/kernel/test_scatter_map.py::test_scatter_map_backends` 里悬停标签的断言改成新写法：模板含 `%{meta[0]}: %{customdata`、`meta == ['T(K)']`；单位为 `T %{y} K` 时模板里不出现它、`meta` 原样保存；没有标签时不写 `meta`、不留冒号。改之前失败（模板里还是直接拼的 `T(K)`）。
-- **改**：有标签时模板写 `%{meta[0]}: `，图线加 `meta=[label]`；文档字符串补上这一点。
+- **改**：有标签时模板写 `%{meta[0]}: `，图线加 `meta=[label]`；文档字符串补上这一点。 <!-- markdownlint-disable-line MD038 模板末尾的空格是内容 -->
 - **验**：全量 669 passed（改的是已有测试里的断言，条数不变），pyright 0 错误，Sphinx 零警告。
 
 #### 11.11 K11 杂项四件（2026-12-01，670 passed，pyright 0 错误，Sphinx 零警告）
@@ -1680,6 +1720,7 @@ backends/matplotlib_backend.py      backends/plotly_backend.py
 | 11.12 ✅ 12-01 | M1 两处小修 | `_plotlib_errors` 收成常量；`_check_formatters` 发现库工厂造的回调和所选后端不一致时，提前报错，任意原生回调照旧 | 工厂造 matplotlib 回调、却选了 Plotly 后端，报错信息要指明后端不一致 |
 
 **不做**（理由见两份回复和审阅方裁决）：
+
 - 公共层不拆，不为声明式样式在库里开第二个入口（M1）；
 - 数据层不改名（M2）；
 - 不改用纯面向对象的 Figure 建图（M3；导出一致性在桌面程序的导出那一步验收）；
@@ -1709,28 +1750,28 @@ backends/matplotlib_backend.py      backends/plotly_backend.py
 
 > 第 1 ~ 5 条已解决（见 C 部分）。第 6、7 条要改函数行为，在 B 部分步骤 7.1。
 
-| # | 问题                                                                    | 证据                                                                                                                                                                                                | 后果                                                                 |
+| # | 问题 | 证据 | 后果 |
 | - | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
-| 1 | 可导入的包名叫 `src`，发行名叫 `plotlib`，`import plotlib` 不存在 | `pyproject.toml` 的 `include = ["src*"]`；全项目都是 `from src.xxx import`                                                                                                                    | `src` 是通用目录名，不是包名；安装后会在环境里占用顶层名字 `src` |
-| 2 | 包当前**没有安装**，导入靠三种机制各自补救                        | `pip show plotlib` 找不到（根目录的 `plotlib.egg-info` 是残留）；pytest 靠 `pythonpath = ["."]`；5 个脚本靠 `sys.path.insert`；库文件 `src/interactive.py:5-6` 自己也 `sys.path.insert` | 换个目录运行就可能失败；库代码修改 `sys.path` 会影响调用方         |
-| 3 | `scripts/eis_bode.py` 没有 `sys.path.insert`，其余脚本都有          | 在 `scripts/` 目录下 `import src` 实测 `ModuleNotFoundError`                                                                                                                                  | `python scripts/eis_bode.py` 直接运行会在导入处失败                |
-| 4 | `tools/html_export.py` 是库代码，却放在不打包的 `tools/` 里         | 被 `scripts/piezo_interactive` 导入、被 `tests/test_html_export.py` 测试；`tools/` 没有 `__init__.py`，也不在打包范围                                                                       | 安装后用不到；与同目录的独立 GUI 程序性质完全不同                    |
-| 5 | 实际用到的依赖没有声明                                                  | `scipy`（`eis_bode.py` 的 `find_peaks`）；`PySide6`（`tools/*_qt.py`、`gui/`、`tests/test_data_reorder_qt.py`）；`pytest-cov`（`tests/README.md` 推荐的命令）                     | 新环境装完跑不起来，且看不出缺什么                                   |
-| 6 | `import src` 必须有 Tk                                                | `src/dataloader.py:3-4` 在模块顶层导入 `tkinter`，`src/__init__.py` 又导入 `Dataloader`                                                                                                     | 无界面环境下连数据模块都导入不了；与「Plotly 按需导入」的做法不一致  |
-| 7 | 库函数里调用 `exit()`                                                 | `src/dataloader.py:100`，用户取消选文件时直接退出进程                                                                                                                                             | 被 GUI 或其他程序调用时会把整个程序带走                              |
+| 1 | 可导入的包名叫 `src`，发行名叫 `plotlib`，`import plotlib` 不存在 | `pyproject.toml` 的 `include = ["src*"]`；全项目都是 `from src.xxx import` | `src` 是通用目录名，不是包名；安装后会在环境里占用顶层名字 `src` |
+| 2 | 包当前**没有安装**，导入靠三种机制各自补救 | `pip show plotlib` 找不到（根目录的 `plotlib.egg-info` 是残留）；pytest 靠 `pythonpath = ["."]`；5 个脚本靠 `sys.path.insert`；库文件 `src/interactive.py:5-6` 自己也 `sys.path.insert` | 换个目录运行就可能失败；库代码修改 `sys.path` 会影响调用方 |
+| 3 | `scripts/eis_bode.py` 没有 `sys.path.insert`，其余脚本都有 | 在 `scripts/` 目录下 `import src` 实测 `ModuleNotFoundError` | `python scripts/eis_bode.py` 直接运行会在导入处失败 |
+| 4 | `tools/html_export.py` 是库代码，却放在不打包的 `tools/` 里 | 被 `scripts/piezo_interactive` 导入、被 `tests/test_html_export.py` 测试；`tools/` 没有 `__init__.py`，也不在打包范围 | 安装后用不到；与同目录的独立 GUI 程序性质完全不同 |
+| 5 | 实际用到的依赖没有声明 | `scipy`（`eis_bode.py` 的 `find_peaks`）；`PySide6`（`tools/*_qt.py`、`gui/`、`tests/test_data_reorder_qt.py`）；`pytest-cov`（`tests/README.md` 推荐的命令） | 新环境装完跑不起来，且看不出缺什么 |
+| 6 | `import src` 必须有 Tk | `src/dataloader.py:3-4` 在模块顶层导入 `tkinter`，`src/__init__.py` 又导入 `Dataloader` | 无界面环境下连数据模块都导入不了；与「Plotly 按需导入」的做法不一致 |
+| 7 | 库函数里调用 `exit()` | `src/dataloader.py:100`，用户取消选文件时直接退出进程 | 被 GUI 或其他程序调用时会把整个程序带走 |
 
 ### A.3 目录职责混杂
 
 > 本节除 `tools/` 一行（Tk / Qt 两套并存，见 B 部分步骤 9）外均已解决，见 C 部分。
 
-| 目录         | 现状                                                                                     | 问题                                                                                                                                                                                                                                            |
-| ------------ | ---------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `scripts/` | 5 个实验分析脚本 + 1 个调试脚本 `select_test.py` + 1 个空文件 `SMU.py` + `assets/` | `piezo_interactive`、`tensile` **没有 `.py` 扩展名**，编辑器、类型检查、按 `*.py` 的搜索都看不到它们；`select_test.py` 不是测试却叫 test；`SMU.py` 是 0 字节                                                                  |
-| `tools/`   | 4 个独立 GUI 程序（Tk 与 Qt 各一对）+ 库代码 `html_export.py` + 它的模板               | GUI 程序共 3670 行，比整个 `src/`（3170 行）还多；Tk 版与 Qt 版的逻辑层是复制的（`data_collector` 两版逻辑层逐行相似度约 70%）；工具里的类叫 `DataLoader` / `DataPlotter`，与库里的 `Dataloader` / `DataPlotter` 几乎同名但毫无关系 |
-| `gui/`     | PySide6 学习步骤 `step1~4` + `widgets/plot_canvas.py` + 学习路线图                   | 是教程，却占着顶层的 `gui/` 这个产品位置；将来真正的桌面程序没地方放                                                                                                                                                                          |
-| `tests/`   | 测试 + `README.md` + `LEARNING_PLAN.md`                                              | 学习路线图混在测试目录；`README.md` 写的是 161 个测试，实际 206 个，文件对照表缺 4 个测试文件                                                                                                                                                 |
-| 根目录       | `matplotlibrc`、`Aligned_Results/Data/`、`plotlib.egg-info/`、`.coverage`        | `matplotlibrc`（`backend: TkAgg`）只在「当前目录是项目根」时生效，行为取决于从哪里启动；`Aligned_Results/` 是空的遗留目录；`scripts/piezo_interactive` 把 `output.html` 写到当前目录，而 `.gitignore` 没有忽略它                    |
-| `docs/`    | 只有 `BACKEND_PLAN.md`                                                                 | —                                                                                                                                                                                                                                              |
+| 目录 | 现状 | 问题 |
+| --- | --- | --- |
+| `scripts/` | 5 个实验分析脚本 + 1 个调试脚本 `select_test.py` + 1 个空文件 `SMU.py` + `assets/` | `piezo_interactive`、`tensile` **没有 `.py` 扩展名**，编辑器、类型检查、按 `*.py` 的搜索都看不到它们；`select_test.py` 不是测试却叫 test；`SMU.py` 是 0 字节 |
+| `tools/` | 4 个独立 GUI 程序（Tk 与 Qt 各一对）+ 库代码 `html_export.py` + 它的模板 | GUI 程序共 3670 行，比整个 `src/`（3170 行）还多；Tk 版与 Qt 版的逻辑层是复制的（`data_collector` 两版逻辑层逐行相似度约 70%）；工具里的类叫 `DataLoader` / `DataPlotter`，与库里的 `Dataloader` / `DataPlotter` 几乎同名但毫无关系 |
+| `gui/` | PySide6 学习步骤 `step1~4` + `widgets/plot_canvas.py` + 学习路线图 | 是教程，却占着顶层的 `gui/` 这个产品位置；将来真正的桌面程序没地方放 |
+| `tests/` | 测试 + `README.md` + `LEARNING_PLAN.md` | 学习路线图混在测试目录；`README.md` 写的是 161 个测试，实际 206 个，文件对照表缺 4 个测试文件 |
+| 根目录 | `matplotlibrc`、`Aligned_Results/Data/`、`plotlib.egg-info/`、`.coverage` | `matplotlibrc`（`backend: TkAgg`）只在「当前目录是项目根」时生效，行为取决于从哪里启动；`Aligned_Results/` 是空的遗留目录；`scripts/piezo_interactive` 把 `output.html` 写到当前目录，而 `.gitignore` 没有忽略它 |
+| `docs/` | 只有 `BACKEND_PLAN.md` | — |
 
 `README.md` 也已落后：写着 Python >= 3.8（实际 `requires-python = ">=3.14"`）；项目结构里没有
 `group.py`、`interactive.py`、`tests/`、`gui/`、`docs/` 和 5 个工具中的 4 个；快速开始的例子用了 `plt.show()` 却没有导入 `plt`；
@@ -1753,12 +1794,12 @@ backends/matplotlib_backend.py      backends/plotly_backend.py
 「取数 → 画 → 默认格式 → 用户格式 → 负号刻度 → 存入 `axesset`」在 `plot_objects`、`group_plotter`（分离与合并各一遍）、
 `subplotter_yy`、`subplotter_xyy` 中各出现一次。结果容器 `axesset` 每个方法的形状都不同：
 
-| 方法               | 键                | 值里的曲线字段                                           |
-| ------------------ | ----------------- | -------------------------------------------------------- |
-| `plot_objects`   | `'main'`        | `'artists'`：列表                                      |
-| `group_plotter`  | 组名或 `'main'` | `'artists'`：`{组号: artist}`                        |
-| `subplotter_yy`  | 组号              | `'artist'`：单个                                       |
-| `subplotter_xyy` | 组号              | `'artist_Y1'` / `'artist_Y2'`，`'ax1'` / `'ax2'` |
+| 方法 | 键 | 值里的曲线字段 |
+| --- | --- | --- |
+| `plot_objects` | `'main'` | `'artists'`：列表 |
+| `group_plotter` | 组名或 `'main'` | `'artists'`：`{组号: artist}` |
+| `subplotter_yy` | 组号 | `'artist'`：单个 |
+| `subplotter_xyy` | 组号 | `'artist_Y1'` / `'artist_Y2'`，`'ax1'` / `'ax2'` |
 
 没有稳定的结果约定，测试和后处理（滑块、导出）只能按方法分别写。这正是「绘图计划」要解决的问题。
 
@@ -1778,13 +1819,13 @@ matplotlib 坐标轴回调把刻度线宽写死为 3（`formatters.py:134`、`14
 
 **5. 名字与实际含义不符**
 
-| 名字                          | 实际含义                                                                                                                       |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `DataSet.names`             | 样品（组）名，同一组的各列相同                                                                                                 |
-| `DataSet.units`             | 列标题，如 `"Zs'(ohm)"`，是「物理量 + 单位」；`select("Zs'(ohm)")` 和坐标轴标题用的都是它                                  |
-| `plotdataRowNum_x` / `_y` | 组内**列**序号，不是行                                                                                                   |
-| `NegLogScale_x` / `_y`    | 对数据取绝对值，并在刻度文字前加负号；不设置对数刻度                                                                           |
-| `DataSet.status`            | 注释写 `empty, selected, processed`，实际取值是 `empty` / `loaded` / `written`，且 `processor.py:232` 用它做流程判断 |
+| 名字 | 实际含义 |
+| --- | --- |
+| `DataSet.names` | 样品（组）名，同一组的各列相同 |
+| `DataSet.units` | 列标题，如 `"Zs'(ohm)"`，是「物理量 + 单位」；`select("Zs'(ohm)")` 和坐标轴标题用的都是它 |
+| `plotdataRowNum_x` / `_y` | 组内**列**序号，不是行 |
+| `NegLogScale_x` / `_y` | 对数据取绝对值，并在刻度文字前加负号；不设置对数刻度 |
+| `DataSet.status` | 注释写 `empty, selected, processed`，实际取值是 `empty` / `loaded` / `written`，且 `processor.py:232` 用它做流程判断 |
 
 此外大小写和拼写不统一：`Selected_data`、`New_group`、`Norm`、`indicies`、`expandata`。
 这些名字已被脚本大量使用，**不建议现在批量改名**；但新写的公共层（绘图计划）应当用准确的名字，不要沿用。
@@ -1815,7 +1856,6 @@ matplotlib 坐标轴回调把刻度线宽写死为 3（`formatters.py:134`、`14
 
 ### 整理（原 C 部分）
 
-
 已于 2026-11-16 完成并提交（`92bbde6`），测试 206 passed。执行者不需要再做任何事，只需知道现状：
 
 - **包**：`src/plotlib/`，`import plotlib`；以可编辑方式安装在系统 Python 3.14（`pip install -e ".[interactive,test,gui,analysis]"`），改代码不需要重装。
@@ -1831,28 +1871,27 @@ matplotlib 坐标轴回调把刻度线宽写死为 3（`formatters.py:134`、`14
 
 ### 原进度表（原 B.10，记录到步骤 7.3）
 
-| 步骤                       | 状态   | 完成日期 | 用户做出的决定（与建议不同处） |
-| -------------------------- | ------ | -------- | ------------------------------ |
-| 1 词汇表                   | 完成   | 2026-11-16 | 全按建议；仓库外没有脚本使用旧名字，步骤 2 不留别名。产出 `docs/GLOSSARY.md` |
-| 2 第一层改名               | 完成   | 2026-11-16 | `select` 关键字为精确的 `'samples'`；局部变量、`channel_x/_y`、`iter('channels')`、注释用词一并统一（见步骤 2 执行记录）。基线 209 |
-| 3 稀疏样品号配色           | 完成   | 2026-11-17 | 全按建议。`color_positions` 由用户编写；`plotlib/__init__.py` 中导出了它（建议删除，用户暂留）。基线 218 |
-| 4.1 `Group` 规范化与校验 | 完成   | 2026-11-18 | 只收完整写法；`options` 代替 `style`；新增 `add` / `set` / `delete` / `to_config`；传入配置原地格式化（见步骤 4.1 执行记录）。基线 236 |
-| 4.2 绘图器只认 `Group`   | 完成   | 2026-11-18 | 只接受 `Group` 对象（不收字典）；必须同一数据集；`InteractivePlotter` 推迟到步骤 5；`resolve_num` 并入 `_check_group`（见执行记录）。基线 242 |
-| 4.3 样式约定               | 完成   | 2026-11-18 | 新增 `style.py`：一套与后端无关的标准写法（线型 / 标记 / 颜色），后端各自翻译；`Group` 校验并提供 `linestyle / marker / color` 读接口；删除 `apply_group_linestyle`；formatter 与 `plot_style` 同用标准写法；两个重排工具也生成标准写法，并修了 Tk 版序数词后缀（见执行记录）。基线 354 |
-| 4.4 结果带分组名           | 完成   | 2026-11-18 | 不传 `naming` 时结果名为「组名_函数名」；「组间计算」改名为「分组计算」（见执行记录）。基线 355 |
-| 4.5 结果配新 Group         | 取消   | 2026-11-18 | 计算结果很少再分组；需要时手动套 `Group`（见 4.5）。步骤 4 已验收 |
-| 5 交互图接上 Group、共用取数 | 完成   | 2026-11-18 | 路线调整：原步骤 5 的分组绘图移到 6.3。5.1、5.2 全按建议；`_ensure_ready` 删除不搬（见 5.2 执行记录）。基线 364 |
-| 6 绘图计划与后端 | 完成   | 2026-11-20 | 6.1（`2d87f86`）、6.2（`d6f7af6`）、6.3（`b0d65dd`）已提交；之后绘图测试按层整理（用户提出，B.0 改为「测试跟着需求走」）；路线调整：先建后端（6.4 计划补全 → 6.5 统一结果 → 6.6 matplotlib 后端 → 6.7 Plotly 后端，删除 `InteractivePlotter`），原 6.4 按组翻页挪到 6.8（测试已写，标 xfail）。6.4 完成：计划补全（图层面单位 / neglog / 版式，xy 与双 Y 轴计划），`subplotter_yy` 改名 `subplotter_xy`，xy 颜色不变（色带位置可为 None），`figsize` 对所有方法生效。6.5 完成：结果统一为 `figures = {key: DrawnFigure}`（替换 `axesset`），颜色一次赋值（分组颜色对散点 / 柱也生效），删 `color_positions` 属性。6.6a 完成：建 `backends/`，`MatplotlibBackend.draw` 只读计划，`DataPlotter` 只剩「计划 → `_render` → 存结果」，`Appearance` / `AxesFormatter`，整图回调统一 `(fig, axes)`。6.6b 完成：`layouts.py` 排版预设，后端三种版式合成一段 `_draw`，双 Y 轴红蓝只由预设定。6.7 完成：`PlotlyBackend`、翻译层（`style.py`）、显式 dpi、`DataPlotter.add_slider`，删除 `InteractivePlotter`。之后结构确认：拆出 `plot_spec.py` / `plan.py`，公开接口统一命名。之后第三方审查修复（插在 6.8 前；第一组、第二组、双 Y 轴版式与 `legend_title`、F 全部完成，基线 472）。6.8 完成：凡是多张计划，Plotly 都画成一个 Figure 多页（`draw_pages`），
-翻页滑块 `add_page_slider`（原定 `add_group_slider`，范围扩大后改名；用户要求也支持 single / cumulative，两种滑块共用 `_install_slider`），约定新增 `FigureSpec.name`。基线 484。6.1 完成：重复样品保持先到先得、归属单独一步；拆成三个内部函数（用户提出）。6.2 完成：合并模式柱状图改为组首色（选 A）；新增 `figsize`；删除 `plot_artists`。6.3 完成：Plotly 按计划画，新增 `plot_plotly_group`（合并模式）、`_LINE_WIDTH`；删除 `_get_color`；按组翻页改为按 `FigureSpec` 分页（现 6.8）；颜色统一为一次赋值（用户决定，现 6.5）。基线 385 |
-| 7.1 `Dataloader` 接口    | 完成   | 2026-11-20 | 全按建议：`Dataloader(columns_per_sample=N).load_data(path=None)`，删 `DATASET_FRACTION`；取消选择抛 `NoFileSelected`；扩展名不区分大小写；tkinter 函数内导入；加载器不存中间状态（见 7.1 执行记录）。基线 547 |
-| 7.2 逐样品变换             | 完成   | 2026-11-20 | 用户定：不加新方法，仿照 `Group.__iter__` 给 `DataSet` 加 `__iter__`（`for sample in dataset` 同 `iter('samples')`），5 处循环改成直接 for（见 7.2 执行记录）。基线 550 |
-| 7.3 公开的列排序           | 完成   | 2026-11-20 | `_rearrange_columns` → `sort_columns`（用户同意推荐名），不留旧名；删掉三行多余的自我赋值；2 处脚本、测试同步。步骤 7 完成。基线 550 |
-| 8 脚本可复现               | 未开始 |          |                                |
+| 步骤 | 状态 | 完成日期 | 用户做出的决定（与建议不同处） |
+| --- | --- | --- | --- |
+| 1 词汇表 | 完成 | 2026-11-16 | 全按建议；仓库外没有脚本使用旧名字，步骤 2 不留别名。产出 `docs/GLOSSARY.md` |
+| 2 第一层改名 | 完成 | 2026-11-16 | `select` 关键字为精确的 `'samples'`；局部变量、`channel_x/_y`、`iter('channels')`、注释用词一并统一（见步骤 2 执行记录）。基线 209 |
+| 3 稀疏样品号配色 | 完成 | 2026-11-17 | 全按建议。`color_positions` 由用户编写；`plotlib/__init__.py` 中导出了它（建议删除，用户暂留）。基线 218 |
+| 4.1 `Group` 规范化与校验 | 完成 | 2026-11-18 | 只收完整写法；`options` 代替 `style`；新增 `add` / `set` / `delete` / `to_config`；传入配置原地格式化（见步骤 4.1 执行记录）。基线 236 |
+| 4.2 绘图器只认 `Group` | 完成 | 2026-11-18 | 只接受 `Group` 对象（不收字典）；必须同一数据集；`InteractivePlotter` 推迟到步骤 5；`resolve_num` 并入 `_check_group`（见执行记录）。基线 242 |
+| 4.3 样式约定 | 完成 | 2026-11-18 | 新增 `style.py`：一套与后端无关的标准写法（线型 / 标记 / 颜色），后端各自翻译；`Group` 校验并提供 `linestyle / marker / color` 读接口；删除 `apply_group_linestyle`；formatter 与 `plot_style` 同用标准写法；两个重排工具也生成标准写法，并修了 Tk 版序数词后缀（见执行记录）。基线 354 |
+| 4.4 结果带分组名 | 完成 | 2026-11-18 | 不传 `naming` 时结果名为「组名_函数名」；「组间计算」改名为「分组计算」（见执行记录）。基线 355 |
+| 4.5 结果配新 Group | 取消 | 2026-11-18 | 计算结果很少再分组；需要时手动套 `Group`（见 4.5）。步骤 4 已验收 |
+| 5 交互图接上 Group、共用取数 | 完成 | 2026-11-18 | 路线调整：原步骤 5 的分组绘图移到 6.3。5.1、5.2 全按建议；`_ensure_ready` 删除不搬（见 5.2 执行记录）。基线 364 |
+| 6 绘图计划与后端 | 完成 | 2026-11-20 | 6.1（`2d87f86`）、6.2（`d6f7af6`）、6.3（`b0d65dd`）已提交；之后绘图测试按层整理（用户提出，B.0 改为「测试跟着需求走」）；路线调整：先建后端（6.4 计划补全 → 6.5 统一结果 → 6.6 matplotlib 后端 → 6.7 Plotly 后端，删除 `InteractivePlotter`），原 6.4 按组翻页挪到 6.8（测试已写，标 xfail）。6.4 完成：计划补全（图层面单位 / neglog / 版式，xy 与双 Y 轴计划），`subplotter_yy` 改名 `subplotter_xy`，xy 颜色不变（色带位置可为 None），`figsize` 对所有方法生效。6.5 完成：结果统一为 `figures = {key: DrawnFigure}`（替换 `axesset`），颜色一次赋值（分组颜色对散点 / 柱也生效），删 `color_positions` 属性。6.6a 完成：建 `backends/`，`MatplotlibBackend.draw` 只读计划，`DataPlotter` 只剩「计划 → `_render` → 存结果」，`Appearance` / `AxesFormatter`，整图回调统一 `(fig, axes)`。6.6b 完成：`layouts.py` 排版预设，后端三种版式合成一段 `_draw`，双 Y 轴红蓝只由预设定。6.7 完成：`PlotlyBackend`、翻译层（`style.py`）、显式 dpi、`DataPlotter.add_slider`，删除 `InteractivePlotter`。之后结构确认：拆出 `plot_spec.py` / `plan.py`，公开接口统一命名。之后第三方审查修复（插在 6.8 前；第一组、第二组、双 Y 轴版式与 `legend_title`、F 全部完成，基线 472）。6.8 完成：凡是多张计划，Plotly 都画成一个 Figure 多页（`draw_pages`），翻页滑块 `add_page_slider`（原定 `add_group_slider`，范围扩大后改名；用户要求也支持 single / cumulative，两种滑块共用 `_install_slider`），约定新增 `FigureSpec.name`。基线 484。6.1 完成：重复样品保持先到先得、归属单独一步；拆成三个内部函数（用户提出）。6.2 完成：合并模式柱状图改为组首色（选 A）；新增 `figsize`；删除 `plot_artists`。6.3 完成：Plotly 按计划画，新增 `plot_plotly_group`（合并模式）、`_LINE_WIDTH`；删除 `_get_color`；按组翻页改为按 `FigureSpec` 分页（现 6.8）；颜色统一为一次赋值（用户决定，现 6.5）。基线 385 |
+
+| 7.1 `Dataloader` 接口 | 完成 | 2026-11-20 | 全按建议：`Dataloader(columns_per_sample=N).load_data(path=None)`，删 `DATASET_FRACTION`；取消选择抛 `NoFileSelected`；扩展名不区分大小写；tkinter 函数内导入；加载器不存中间状态（见 7.1 执行记录）。基线 547 |
+| 7.2 逐样品变换 | 完成 | 2026-11-20 | 用户定：不加新方法，仿照 `Group.__iter__` 给 `DataSet` 加 `__iter__`（`for sample in dataset` 同 `iter('samples')`），5 处循环改成直接 for（见 7.2 执行记录）。基线 550 |
+| 7.3 公开的列排序 | 完成 | 2026-11-20 | `_rearrange_columns` → `sort_columns`（用户同意推荐名），不留旧名；删掉三行多余的自我赋值；2 处脚本、测试同步。步骤 7 完成。基线 550 |
+| 8 脚本可复现 | 未开始 | | |
 
 ## 附录 C：多后端的推进方式与早期进度（原 `BACKEND_PLAN.md` 第 4、5 节）
 
 ### 推进方式
-
 
 抽象方案一开始难以下手，所以选择“先具体、后合并”：
 
@@ -1871,6 +1910,7 @@ matplotlib 的分组模式就是那份「具体实现」。因此第 3 步不再
 正是建 backend 时要定的接口，先写会被重写。backend 的接口就是计划，所以顺序为：
 计划补全并定型（Y-Y、双 Y 轴、图层面的单位 / neglog / 版式；6.4）→ 统一结果形状与清理（6.5）→ matplotlib backend（6.6）→
 Plotly backend，删除 `InteractivePlotter`（6.7）→ Plotly 按组翻页（6.8）。同时定下：
+
 - 唯一入口 `DataPlotter(..., backend=...)`，`InteractivePlotter` 删除；
 - 外观参数（字号、线宽、图例字号、`figsize`）是公共参数，各 backend 翻译（原则 4）：matplotlib → `rc_params`，Plotly → 模板，`figsize` 英寸 × 100 成像素；
 - formatter 统一为 `axes_formatter / lines_formatter / legend_formatter` 三个名字，各 backend 用原生对象调用（matplotlib 传 `ax, fig` / `lines` / `legends`，Plotly 都传 `fig`），
@@ -1880,7 +1920,7 @@ Plotly backend，删除 `InteractivePlotter`（6.7）→ Plotly 按组翻页（6
 ### 进度
 
 | 步骤 | 内容 | 状态 |
-|---|---|---|
+| --- | --- | --- |
 | 0 | 恢复测试基线；稀疏样品号的稳定配色 | ✅ 配色于 2026-11-17 完成：`plot_common.color_positions`，两个绘图器共用 |
 | 1 | `plot_plotly_object(figure_formatter=...)`、`add_slider(slider_formatter=...)` 两个回调入口 | ✅ |
 | 2 | 格式化器收进 `formatters.py` | ✅ 三个工厂支持 `backend="plotly"`，另有 `combine_formatters`；滑块 formatter 工厂暂未做 |
@@ -1938,7 +1978,7 @@ BarSpec(CurveBase):     key, categories, heights, errors=None, series_index, ser
 **样品**、**分组**、**通道**里挑，DataSet 不加字段：类别名用 `names`，通道的标签用 `unit`（也是图例文字），误差来自另一个通道或多行统计。
 
 | x 轴 | 系列（图例） | 例子 |
-|---|---|---|
+| --- | --- | --- |
 | 样品 | 通道 | 每个样品一组柱，比较它的各项指标 |
 | 通道 | 样品 | 每个单位一组柱，比较各样品 |
 | 通道 | 分组 | 每个单位一组柱，比较各组（组内跨样品汇总） |
@@ -2065,6 +2105,7 @@ Plotly 没有「轴线放在数据值上」的功能（只能在范围写死时�
    双 Y 轴保留 `plot_kinds`（`'line'` / `'scatter'`）；分组配置每种画法只读自己用得上的字段；
    线条回调和散点回调解耦（`make_lines_formatter` / `make_scatter_formatter`）；默认外观等方法跑通后再加；
 1b. ✅ 统一绘图入口 `plot`（4.8，2026-11-24 用户同意，排在柱状图前，`plot_bars` 一开始就按新规则写；记录见第 7 节最后一小节）；
+
 2. ✅ 柱状图：`plot_bars`、一张表的计划、并排 / 堆叠、误差棒、类别刻度；`BarStyle` 和柱状图回调按第 2 节原则 8～14 设计
    （回调先读实际状态、三种写法分清、两个后端对齐、尽早报错），测试期望里列出组合场景；
 3. ✅ 散点图：`ScatterStyle` 的完整样式（第一步已做）、第三通道映射、颜色条（设计见 4.5，记录见第 7 节最后一小节）；
@@ -2114,7 +2155,7 @@ plotter.plot_bars(
 **误差**
 
 | `errors` | 不用分组（样品 × 通道） | 用到分组 |
-|---|---|---|
+| --- | --- | --- |
 | `'std'` / `'sem'` | 同一列多行之间：`Reduce('std')`，要求 `reduce='mean'` | 组内各样品汇总值之间：`Group.reduce('std', within=reduce)` |
 | `{值通道: 误差通道}` | 误差通道与柱高按原行对齐（见下） | 报错：组内合并误差要做误差传递，没有唯一答案 |
 
@@ -2227,7 +2268,7 @@ Layer(x, y, kind='line', side='left', neglog_x=False, neglog_y=False)   # 'line'
 （`plot(Layer(kind='scatter'))`、`plot(Layer(neglog_y=True))` 不必重复通道；计划层 `plan_figures` 仍要求写明）。
 
 | 原来 | 现在 |
-|---|---|
+| --- | --- |
 | `plot_multiline()` | `plot()` |
 | `plot_groups(merge_groups=True)` | `plot(by='group', merge_groups=True)` |
 | `plot_scatter()` | `plot(Layer(X, Y, kind='scatter'))`（有分组时原来自动按组，现在写 `by='group'`） |

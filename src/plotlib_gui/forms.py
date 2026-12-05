@@ -35,6 +35,7 @@ from typing import Any, Literal, TypeAliasType, Union, cast, get_args, get_origi
 from plotlib.plot_spec import (AxisStyle, BarStyle, ColorbarStyle, CurveKind, FrameStyle, Layer, LegendStyle,
                                LineStyle, ScatterMap, TickStyle)
 
+from .errors import DesktopValueError
 from .requests import BarRequest, CurveRequest, PlotAppearanceSettings
 from .view_types import (AppearanceValues, AxisValues, BarFormValues, BarSeriesStyleEntry, BarStyleValues,
                          ColorbarValues, CurveFormValues, LayerValues, ScatterMapValues)
@@ -139,7 +140,7 @@ def bar_request(values: BarFormValues) -> BarRequest:
 def bar_values(request: BarRequest) -> BarFormValues:
     """柱状图设置 → 柱状图表单的值（规范形式）。"""
     if callable(request.reduce):
-        raise ValueError("汇总方式是 Python 函数，表单只能表达库的字符串选项（如 'mean'）")
+        raise DesktopValueError('error.form.reducer_callable')
     styles: list[BarSeriesStyleEntry] = [(key, cast(BarStyleValues, _style_values(style)))
                                          for key, style in request.styles]
     return {
@@ -247,7 +248,7 @@ def _appearance_values(appearance: PlotAppearanceSettings) -> AppearanceValues:
 def _figsize(value: list[float | None] | None) -> tuple[float, float] | None:
     pair = _pair(value)
     if pair is not None and (len(pair) != 2 or None in pair):
-        raise ValueError(f"图尺寸要同时填宽和高：{value}")
+        raise DesktopValueError('error.form.size_incomplete', size=value)
     return cast(tuple[float, float] | None, pair)
 
 
@@ -285,7 +286,8 @@ def _build[T](cls: type[T], kwargs: dict[str, Any]) -> T:
     for name, value in kwargs.items():
         allowed = _options(hints[name])
         if allowed is not None and value is not None and not callable(value) and value not in allowed:
-            raise ValueError(f"{cls.__name__}.{name} 不能是 {value!r}，可选：{', '.join(map(repr, allowed))}")
+            raise DesktopValueError('error.form.option_invalid', field=f'{cls.__name__}.{name}',
+                                    value=value, choices=', '.join(map(repr, allowed)))
     return cls(**kwargs)
 
 
@@ -308,7 +310,7 @@ def _options(tp: Any) -> tuple | None:
 
 def _dataset_id(dataset: int | None) -> int:
     if dataset is None:
-        raise ValueError("还没有选择数据集")
+        raise DesktopValueError('error.form.dataset_required')
     return dataset
 
 

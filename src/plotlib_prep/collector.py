@@ -15,6 +15,8 @@ from pathlib import Path
 
 import pandas as pd
 
+from .i18n import message
+
 TEXT_SUFFIXES = ('.csv', '.txt')
 EXCEL_SUFFIXES = ('.xlsx', '.xls')
 ENCODINGS = ('utf-8-sig', 'gbk', 'latin-1')
@@ -114,7 +116,7 @@ def read_raw(path: str | os.PathLike, skip_lines: int = 0) -> Table:
         return frame.values.tolist()
     if suffix in EXCEL_SUFFIXES:
         return pd.read_excel(path, header=None, skiprows=skip_lines).values.tolist()
-    raise ValueError(f"不支持的文件格式: {suffix}")
+    raise ValueError(message('unsupported_format', suffix=suffix))
 
 
 def collect(files: Sequence[str | os.PathLike], channels: Sequence[Channel], skip_lines: int = 0) -> Table:
@@ -157,14 +159,15 @@ def collect(files: Sequence[str | os.PathLike], channels: Sequence[Channel], ski
     >>> write_table(table, "collected.csv")
     """
     if not files:
-        raise ValueError("没有要收集的文件")
+        raise ValueError(message('files_required'))
     if not channels:
-        raise ValueError("至少要选一个通道")
-    channels = [(label, _checked_count('列号', column, minimum=1)) for label, column in channels]   # 列号从 1 数
+        raise ValueError(message('channel_required'))
+    column_label = message('column_label')
+    channels = [(label, _checked_count(column_label, column, minimum=1)) for label, column in channels]
     collected = [(Path(path).name, read_raw(path, skip_lines)) for path in files]
     empty = [name for name, rows in collected if not rows]
     if empty:
-        raise ValueError(f"跳过开头 {skip_lines} 行后，这些文件没有数据：{', '.join(empty)}")
+        raise ValueError(message('no_data', skip_lines=skip_lines, files=', '.join(empty)))
 
     width = len(channels) + 1  # 每个样品块由标识列和各通道列组成。
     height = max(len(rows) for _, rows in collected)
@@ -275,23 +278,23 @@ class CollectConfig:
         with open(path, encoding='utf-8') as handle:
             data = json.load(handle)
         if not isinstance(data, dict):
-            raise TypeError(f"配置文件的顶层应为对象，收到 {type(data).__name__}：{path}")
+            raise TypeError(message('config_root_type', type_name=type(data).__name__, path=path))
         file_type = data.get('file_type', '*.csv')
         if not isinstance(file_type, str):
-            raise TypeError(f"file_type 应为字符串，收到 {file_type!r}")
+            raise TypeError(message('config_file_type', value=file_type))
         skip_lines = _checked_count('skip_lines', data.get('skip_lines', 0), minimum=0)
         columns = data.get('columns', [])
         if not isinstance(columns, list):
-            raise TypeError(f"columns 应为列表，收到 {type(columns).__name__}")
+            raise TypeError(message('config_columns_type', type_name=type(columns).__name__))
         channels: list[Channel] = []
         for column in columns:
             if not isinstance(column, dict):
-                raise TypeError(f"columns 的每一项应为对象，收到 {column!r}")
+                raise TypeError(message('config_column_type', value=column))
             name = column.get('name', '')
             if not isinstance(name, str):
-                raise TypeError(f"通道标签 name 应为字符串，收到 {name!r}")
+                raise TypeError(message('config_channel_name_type', value=name))
             if 'col' not in column:
-                raise ValueError(f"通道 '{name}' 缺少列号 col")
+                raise ValueError(message('config_column_missing', name=name))
             channels.append((name, _checked_count('col', column['col'], minimum=1)))
         return cls(file_type=file_type, channels=channels, skip_lines=skip_lines)
 
@@ -319,9 +322,9 @@ class CollectConfig:
 def _checked_count(name: str, value: object, minimum: int) -> int:
     """检查列号、跳过行数这类计数：整数（含 NumPy 整数，``bool`` 不算）且不小于 *minimum*。"""
     if not isinstance(value, Integral) or isinstance(value, bool):
-        raise TypeError(f"{name} 应为整数，收到 {value!r}")
+        raise TypeError(message('count_type', name=name, value=value))
     if value < minimum:
-        raise ValueError(f"{name} 至少为 {minimum}，收到 {value}")
+        raise ValueError(message('count_minimum', name=name, minimum=minimum, value=value))
     return int(value)
 
 
@@ -333,7 +336,7 @@ def _read_lines(path: str | os.PathLike) -> list[str]:
             return content.decode(encoding).splitlines()
         except UnicodeError:
             continue
-    raise ValueError(f"无法读取文件: {path}")
+    raise ValueError(message('unreadable_text', path=path))
 
 
 def _same_path_key(path: str | os.PathLike) -> str:

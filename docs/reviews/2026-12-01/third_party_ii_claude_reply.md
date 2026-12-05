@@ -5,6 +5,7 @@
 > 核对基点是当前工作树（`156c4a2`）。审阅基点 `9e5849c` 之后，`src/` 下只改动了前端的 `main_window.py`、`plotlib.qss` 和文案，审阅涉及的库代码与后端代码没有变化。
 >
 > 核对方式：
+>
 > - **库（K1～K11）**：逐条在只读脚本里复现，或对照源码确认；
 > - **桌面程序后端（`figure_windows.py`、`wiring.py`）**：对照源码确认；
 > - **前端文件（`panels/`）**：按协作约定由前端维护，这里只按 Qt 语义判断成立与否，没有重新运行。
@@ -20,7 +21,7 @@
 ### 结论分类
 
 | 类别 | 条目 |
-|---|---|
+| --- | --- |
 | **采纳，直接进修复批次** | K1、K2、K4、K5、K6、K8、K9、K11（部分）；G2、G3、G7、G8；M6 里「忙碌提示画不出来」那一点 |
 | **采纳，具体做法待用户定** | K3（会改变已写进文档的共享语义）、K7（补 NaN，还是把文档改窄） |
 | **成立，但属于前端文件，转给前端** | G1、G4、G5（前者需要改接口）、G6、G9、M5 的前端部分、M8 |
@@ -35,6 +36,7 @@
 ### M1 双后端逻辑回流公共层：部分采纳
 
 **事实核对。**
+
 - `formatters.py` 在顶层导入了 `backends.matplotlib_styles` 和 `backends.plotly_styles`；
 - `style.py` 在顶层导入了 `matplotlib.colors` 和 `matplotlib.markers`；
 - `formatters.py:486` 读取了 Plotly 后端挂在 trace 上的私有属性 `_plotlib_errors`。
@@ -47,6 +49,7 @@
 - **`formatters.py` 要知道后端，因为回调本身就是原生的。** `AxesFormatter` 的回调接收的是 `Axes` 或 Plotly 的轴名、`Line2D` 或 trace，所以工厂造出的回调天然和后端绑定。工厂里的 `if backend == ...` 是这个设计的直接结果，并不是泄漏。
 
 **我被说服的部分。**
+
 1. **跨模块读私有属性。** `_plotlib_errors` 这种做法确实脆弱。至少应该把属性名收成一个常量，放在 Plotly 后端模块里，由工厂引用；或者在 `DrawnFigure` 里显式提供误差棒对象。这是小改动，准备列进库的待办。
 2. **「两处都要写 backend」确实容易出错。** 调用方切换后端时，`make_*_formatter(backend=...)` 和 `DataPlotter(backend=...)` 两处都要改。不过实际报错不是「签名不匹配」：工厂和后端不一致时，会在调用回调时报类型错误。可以讨论的折中是：`DataPlotter` 在 `_check_formatters` 里识别回调上标记的后端，不一致时提前给出明确报错。改动小，不动结构。
 
@@ -66,11 +69,13 @@
 ### M3 `MatplotlibBackend` 绑定 pyplot：维持现状，部分采纳
 
 **背景。**
+
 - `scripts/` 里的实验脚本靠 `plt.show()` 弹出图窗，图必须登记在 pyplot 里。改成纯面向对象的 `Figure()`，脚本用户就要自己管画布。
 - 桌面程序的嵌入方案在 G4 阶段做过可行性验证（`gui_log.md` 第 1 节）：启动时切到 Agg 后端，用 `FigureCanvasQTAgg(fig)` 把图改挂到 Qt 画布上。关窗加删批次之后 Figure 能被回收，pyplot 里的图数回到原值，有测试覆盖。
 - 审阅者担心「调用方忘记 `plt.close` 会泄漏」。在桌面程序里，图的释放统一由 `Session` 删除批次时调用 `backend.close` 负责，这是 Session 的约定之一（`gui_plan.md` 第 3 节「借了要还」），不依赖调用方记得关。
 
 **采纳的部分。**
+
 1. **`plt.rc_context` 在 `draw()` 返回时就退出了**，这一点很有价值。保存时才读取的 rc 参数（`savefig.*`、mathtext 字体集等）可能和建图时不一致。下一步就是做导出，**我会在导出那一步专门验证**：同一张图从批次里 `savefig` 出来，字体、字号、DPI 是否和屏幕上的图一致。
 2. **`figure._original_dpi` 是 matplotlib 的私有字段。** 风险成立，matplotlib 升级时可能失效。目前用它是为了跨屏倍率不同时 DPI 不被重置，没有公开接口可以替代。准备在代码注释和测试里把这个依赖钉住，升级时能第一时间发现。
 
@@ -128,7 +133,7 @@
 ## 二、库（`src/plotlib/`）逐条
 
 | 编号 | 核对结果 | 处理 |
-|---|---|---|
+| --- | --- | --- |
 | **K1** 对数轴上出现孤立负号 | **属实。** `_apply_neglog_formatter` 在次刻度格式器不是 `NullFormatter` 时也会包一层（`matplotlib_backend.py:482-483`），内层返回空字符串时输出 `"-"`。默认 `minor_labels='none'` 用的是 `NullFormatter`，库自带的 `'short'`、`'full'` 也不会返回空字符串，所以只有用户在回调里自己设置次刻度格式器（如默认参数的 `LogFormatterSciNotation()`）才会触发 | 采纳：内层返回空字符串时直接返回空字符串 |
 | **K2** `inf`/`nan` 能通过校验 | **复现。** 三处都通过了：虚线段长 `(1, inf)`、`limits=(-inf, nan)`、`scaler=nan` | 采纳：补 `math.isfinite` 检查 |
 | **K3** `Group` 校验失败后调用方的字典已被改写 | **复现**：`raw['A']['num']` 由 `range(2)` 变成了 `[0, 1]`。但「与调用方共享内层字典、原地整理 `num`」是写进 `Group` 文档的现有行为 | 我倾向改成复制后再整理，同时更新文档；Session 里的 `deepcopy` 也可以去掉。**会改变公开语义，待用户定** |
@@ -155,7 +160,7 @@ K11 分条：
 按协作约定，`panels/`、`main_window.py` 由前端维护，后端文件由我维护。
 
 | 编号 | 归属 | 核对结果与处理 |
-|---|---|---|
+| --- | --- | --- |
 | **G1** 分组编辑器先关闭再校验 | 前端 + 接线 | **属实**：`accept()` 先调用 `super().accept()`，再发出信号（`group_editor.py:190`）。修法需要改接口：确认时只发出请求、窗口不关；接线层在 Session 动作成功后再关闭编辑器，失败时保留草稿。会在 threads.md 提议 |
 | **G2** 宽或高为 0 时除零 | 后端 `figure_windows.py` | **从代码看成立**（`figure_windows.py:60`）。采纳：尺寸非正时提前返回 |
 | **G3** 最小化的图窗还原不了 | 后端 `figure_windows.py` | **属实**：`show()` 只判断了 `isHidden()`。采纳：补上 `showNormal()` |

@@ -182,6 +182,8 @@ API 参考
 
 .. currentmodule:: plotlib_prep
 
+预处理包默认以简体中文报告输入错误。脚本可用 :func:`set_language` 切换语言；桌面程序在启动时统一设置。
+
 .. autosummary::
    :toctree: generated
    :nosignatures:
@@ -190,4 +192,5 @@ API 参考
    read_raw
    collect
    write_table
+   set_language
    CollectConfig

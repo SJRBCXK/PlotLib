@@ -14,6 +14,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+import plotlib_prep
 from plotlib.dataloader import Dataloader
 from plotlib_prep import CollectConfig, collect, list_files, read_raw, write_table
 
@@ -205,3 +206,21 @@ def test_prep_imports_neither_qt_nor_plotlib():
     result = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, check=True,
                             env=dict(os.environ, PYTHONPATH=str(src)))
     assert result.stdout.strip() == '[]'
+
+
+def test_prep_localized_errors(tmp_path):
+    """语言切换覆盖输入校验与配置读取，异常类型和动态参数仍可用。"""
+    malformed = tmp_path / 'invalid.json'
+    malformed.write_text('{"columns":[{"name":"电压"}]}', encoding='utf-8')
+    try:
+        for language, required, missing in (
+            ('en', 'At least one channel', "Channel '电压' is missing"),
+            ('zh-CN', '至少要选一个通道', "通道 '电压' 缺少"),
+        ):
+            plotlib_prep.set_language(language)
+            with pytest.raises(ValueError, match=required):
+                collect([malformed], [])
+            with pytest.raises(ValueError, match=missing):
+                CollectConfig.load(malformed)
+    finally:
+        plotlib_prep.set_language('zh-CN')

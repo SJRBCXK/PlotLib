@@ -26,19 +26,23 @@
 ## 各步骤内容
 
 ### Step 1 — 第一个测试
+
 测试就是一个**以 `test_` 开头的函数**：调用你的代码，用 `assert` 断言结果。
 pytest 会自动找到 `tests/` 下所有 `test_*.py` 文件里的 `test_*` 函数并逐个运行。
 练习对象：`src/plotlib/group.py` 的 `resolve_num`（纯函数，输入配置、输出列表，最适合入门）。
 
 ### Step 2 — 测试报错
+
 「配置写错时应该报错」也是一种需要被测试的行为。
 `with pytest.raises(ValueError):` 表示「这段代码**必须**抛出 ValueError，不抛才算失败」。
 
 ### Step 3 — parametrize
+
 同一个测试逻辑、不同的输入，不用复制粘贴 N 个函数，
 用 `@pytest.mark.parametrize` 一次列出所有输入。
 
 ### Step 4 — fixture 与 conftest.py
+
 很多测试都需要一份数据集。fixture 是「测试的准备工作」，写一次、到处用；
 放在 `conftest.py` 里的 fixture 对所有测试文件可见。
 测试数据不用真实实验数据（太大、会变、看不出正确答案），而是由 `make_dataset`
@@ -47,15 +51,18 @@ pytest 会自动找到 `tests/` 下所有 `test_*.py` 文件里的 `test_*` 函�
 一个脚本一种数据 → 换 `units` 和列数即可，不需要为每种数据存一个文件。
 
 ### Step 5 — 测试绘图
+
 不弹窗口（Agg 后端），也不比对图片像素，而是检查对象的属性：
 `axesset` 里有几个组、线型是什么、图例在哪、`groups_config` 有没有被改。
 
 ### Step 6 — 先写测试再修 bug
+
 已知 bug：pandas 3 不再支持 `delim_whitespace`，`.txt` 文件读不了。
 先写一个会失败的测试复现它，再修代码让测试通过——以后这个 bug 永远不会悄悄回来。
 （复现测试在 Step 4 已经写好：`test_dataloader.py` 里 `[txt]` 两项标了 `xfail(strict=True)`。
 修好后它们会「意外通过」而报错，提醒你删掉 `TXT_BUG` 标记。）
 
 ### Step 7 — 日常使用
+
 VS Code 侧边栏的测试面板（点一下就跑）、`pytest -k 关键字` 只跑部分测试、
 `pytest -x` 遇错即停、读懂失败时的输出。

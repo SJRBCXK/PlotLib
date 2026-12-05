@@ -25,6 +25,7 @@ from plotlib.dataloader import Dataloader
 from plotlib.dataset import DataSet
 from plotlib.group import Group
 
+from .errors import DesktopKeyError, DesktopTypeError, DesktopValueError
 from .records import Batch, BatchRecipe, DatasetEntry, DerivedSource, FileSource
 from .requests import BarRequest, CurveRequest, PlotRequest
 from .translate import build_plotter
@@ -73,7 +74,7 @@ class Session:
         try:
             return self.datasets[dataset_id]
         except KeyError:
-            raise KeyError(f"数据集 {dataset_id} 不存在（可能已被删除）") from None
+            raise DesktopKeyError('error.session.dataset_missing', dataset_id=dataset_id) from None
 
     # ------------------------------------------------------------------
     # 动作
@@ -97,7 +98,8 @@ class Session:
         return dataset_id
 
     def derive_dataset(self, parent_id: int, samples: Sequence[int],
-                       groups: Mapping[str, Mapping] | None = None) -> int:
+                       groups: Mapping[str, Mapping] | None = None, *,
+                       name: str | None = None, description: str = '重排') -> int:
         """
         按给定的样品顺序登记派生数据集，并可一并建立分组。
 
@@ -113,6 +115,10 @@ class Session:
             新分组配置。每组的 ``num`` 填本次选中的父样品号，可用单个整数、整数列表、元组、
             ``range`` 或 NumPy 整数数组。会话在配置副本中换算成员编号，保留组序、成员次序和样式。
             省略此参数或传入空映射时，新数据集的分组为空。
+        name : str or None, optional
+            派生数据集的显示名称。省略时沿用父数据集名称加「（重排）」。
+        description : str, default '重排'
+            来源说明。桌面接线层传入当前语言的文案。
 
         Returns
         -------
@@ -145,18 +151,18 @@ class Session:
         dataset = parent.dataset.ensure_updated()
         samples = list(samples)
         if not samples:
-            raise ValueError("重排至少要选一个样品")
+            raise DesktopValueError('error.session.reorder_empty')
         wrong_type = [sample for sample in samples if not _is_sample_id(sample)]
         if wrong_type:
-            raise TypeError(f"样品号应为整数，收到 {wrong_type}")
+            raise DesktopTypeError('error.session.sample_id_type', samples=wrong_type)
         samples = [int(sample) for sample in samples]
         available = set(dataset.sample_idx)
         missing = [sample for sample in samples if sample not in available]
         if missing:
-            raise ValueError(f"数据集 {parent_id} 里没有样品 {missing}")
+            raise DesktopValueError('error.session.samples_missing', dataset_id=parent_id, samples=missing)
         repeated = sorted({sample for sample in samples if samples.count(sample) > 1})
         if repeated:
-            raise ValueError(f"样品 {repeated} 重复出现")
+            raise DesktopValueError('error.session.samples_repeated', samples=repeated)
         positions = dataset.column_positions
         channels = sorted(set(dataset.channel_idx))
         picked = [(new, positions[(sample, channel)])
@@ -167,10 +173,10 @@ class Session:
         derived_groups = Group(derived, _renumbered_groups(groups or {}, samples))     # 库在这里校验分组
         dataset_id = self._next_dataset_id
         entry = DatasetEntry(id=dataset_id,
-                             name=f'{parent.name}（重排）',
+                             name=f'{parent.name}（重排）' if name is None else name,
                              dataset=derived,
                              groups=derived_groups,
-                             source=DerivedSource(parent_id=parent_id, description='重排'))
+                             source=DerivedSource(parent_id=parent_id, description=description))
         # ② 再提交
         self.datasets[dataset_id] = entry
         self._next_dataset_id += 1
@@ -226,7 +232,7 @@ class Session:
         self.entry(dataset_id)
         users = [batch.id for batch in self.batches.values() if batch.recipe.dataset_id == dataset_id]
         if users:
-            raise ValueError(f"还有 {len(users)} 批图用着数据集 {dataset_id}（批次 {users}），请先删除这些批次")
+            raise DesktopValueError('error.session.dataset_in_use', dataset_id=dataset_id, batches=users)
         # ② 再提交（编号不会再分配出去）
         del self.datasets[dataset_id]
         # ③ 再通知
@@ -254,7 +260,7 @@ class Session:
         entry = self.entry(dataset_id)
         # ① 先算好：底稿按有序列表比较（字典相等不看键序），再用副本整份建一个新 Group，库在这里校验
         if list(entry.groups.to_config().items()) != list(base.items()):
-            raise ValueError("分组在打开编组工作台之后已在别处修改，请重新载入后再保存")
+            raise DesktopValueError('error.session.groups_changed')
         groups = Group(entry.dataset, copy.deepcopy({name: dict(options) for name, options in config.items()}))
         # ② 再提交：换成新条目（和改名一样），旧批次存的是配置快照，不受影响
         self.datasets[dataset_id] = replace(entry, groups=groups)
@@ -270,7 +276,7 @@ class Session:
         try:
             return self.batches[batch_id]
         except KeyError:
-            raise KeyError(f"批次 {batch_id} 不存在（可能已被删除）") from None
+            raise DesktopKeyError('error.session.batch_missing', batch_id=batch_id) from None
 
 
 def _renumbered_groups(groups: Mapping[str, Mapping], samples: list[int]) -> dict:
@@ -287,7 +293,7 @@ def _renumbered_groups(groups: Mapping[str, Mapping], samples: list[int]) -> dic
         if parents is not None:
             outside = [s for s in parents if s not in position]
             if outside:
-                raise ValueError(f"分组 '{name}' 的样品 {outside} 不在这次重排的样品里")
+                raise DesktopValueError('error.session.samples_outside_reorder', name=name, samples=outside)
             options['num'] = [position[s] for s in parents]
         config[name] = options
     return config

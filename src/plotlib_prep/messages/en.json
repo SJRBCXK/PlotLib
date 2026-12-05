@@ -1,0 +1,17 @@
+{
+  "channel_required": "At least one channel must be selected.",
+  "column_label": "Source column number",
+  "config_channel_name_type": "The channel label (name) must be a string, got {value!r}.",
+  "config_column_missing": "Channel '{name}' is missing its source column number (col).",
+  "config_column_type": "Each entry in columns must be an object, got {value!r}.",
+  "config_columns_type": "columns must be a list, got {type_name}.",
+  "config_file_type": "file_type must be a string, got {value!r}.",
+  "config_root_type": "The configuration must contain a JSON object, got {type_name}: {path}",
+  "count_minimum": "{name} must be at least {minimum}, got {value}.",
+  "count_type": "{name} must be an integer, got {value!r}.",
+  "files_required": "No input files were selected.",
+  "no_data": "No data remains after skipping the first {skip_lines} rows in these files: {files}",
+  "unsupported_format": "Unsupported file format: {suffix}",
+  "unsupported_language": "Unsupported preprocessing language: {language!r}. Use 'zh-CN' or 'en'.",
+  "unreadable_text": "Could not decode the file: {path}"
+}

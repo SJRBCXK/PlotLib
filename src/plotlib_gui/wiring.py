@@ -18,6 +18,7 @@ import shiboken6
 from PySide6.QtCore import QEventLoop, QObject, Qt, Signal
 from PySide6.QtWidgets import QApplication, QDialog
 
+from plotlib_gui.errors import DesktopError
 from plotlib_gui.figure_windows import WINDOW_LIMIT, FigureWindows
 from plotlib.dataset import DataSet
 from plotlib.errors import PlotlibError
@@ -378,7 +379,12 @@ class Wiring(QObject):
     def _reorder(self, dialog: ReorderDialog, parent_id: int, samples: list[int], groups: GroupConfigValues) -> None:
         """登记派生数据集（连同分组，一个动作），成功后关掉对话框、新数据集设为当前。"""
         try:
-            dataset_id = self._session.derive_dataset(parent_id, samples, groups)
+            parent = self._session.entry(parent_id)
+            dataset_id = self._session.derive_dataset(
+                parent_id, samples, groups,
+                name=ui_text('derive.dataset_name', name=parent.name),
+                description=ui_text('derive.source_description'),
+            )
         except Exception as exc:
             self._report_failure('error.reorder_failed', exc)
             return
@@ -604,9 +610,8 @@ def _report_error(window: MainWindow, message: str, trace: str) -> None:
 
 
 def _describe(exc: Exception) -> str:
-    """异常的一句话说明。``KeyError`` 的 ``str`` 会带引号，取原文；库的 `PlotlibError`（含 `PlotlibKeyError`）
-    ``args`` 里是消息键，要用它自己的 ``str`` 按当前语言格式化。"""
-    if isinstance(exc, KeyError) and not isinstance(exc, PlotlibError) and exc.args:
+    """普通 KeyError 取原文，带文案键的异常按当前语言格式化。"""
+    if isinstance(exc, KeyError) and not isinstance(exc, (DesktopError, PlotlibError)) and exc.args:
         return str(exc.args[0])
     return str(exc) or type(exc).__name__
 

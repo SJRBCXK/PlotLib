@@ -49,6 +49,7 @@ where = ["src"]
 # 字体（theme/fonts/）是本机自备的，不随包安装。
 [tool.setuptools.package-data]
 plotlib = ["templates/*.html", "messages/*.json"]
+plotlib_prep = ["messages/*.json"]
 plotlib_gui = ["theme/*.qss", "theme/*.png"]
 "plotlib_gui.i18n" = ["messages/*.json"]
 

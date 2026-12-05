@@ -23,12 +23,14 @@
 ## 各步骤内容
 
 ### Step 1 — 最小窗口
+
 `QApplication` + `QMainWindow` + 事件循环。理解一个 Qt 程序从创建到显示、
 到进入事件循环的完整生命周期。
 
 文件：`step1_hello.py`
 
 ### Step 2 — 布局与基础控件
+
 `QVBoxLayout` / `QHBoxLayout` / `QGridLayout`，配合 `QPushButton`、
 `QLabel`、`QLineEdit`、`QComboBox`。
 
@@ -36,24 +38,30 @@
 窗口缩放时控件会自动重新排布。
 
 ### Step 3 — 信号与槽（事件响应）
+
 `clicked.connect(...)` 等机制，让按钮点击、输入框内容变化真正触发代码
 逻辑。这是 Qt 版的"回调函数"，和 MATLAB App Designer 的 callback 概念
 一一对应。
 
 ### Step 4 — 把 matplotlib 画布嵌入 Qt
+
 `FigureCanvasQTAgg`，让图表变成窗口里的一个控件，能随窗口缩放、能通过
 按钮刷新。这是 PlotLib 项目真正要用到的核心技能。
 
 ### Step 5 — 文件对话框与数据加载
+
 `QFileDialog` 打开数据文件，结合已有的 `scripts/eis_bode.py` 或
 `tools/data_reorder_qt.py` 里的数据处理逻辑，做「选文件 → 处理 → 画图」
 的完整链路。
 
 ### Step 6 — 菜单栏、工具栏、状态栏
+
 用 `QMainWindow` 自带的骨架做一个更「正式」的应用外观。
 
 ### Step 7 — 多窗口/对话框与应用状态管理
+
 弹窗、设置面板，以及如何在控件之间共享数据而不写一堆全局变量。
 
 ### Step 8（可选）— 打包与分发
+
 用 `PyInstaller` 把脚本打包成 exe，方便分发给不装 Python 环境的人。

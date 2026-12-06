@@ -19,8 +19,9 @@ import shiboken6
 from PySide6.QtCore import QEventLoop, QObject, Qt, Signal
 from PySide6.QtWidgets import QApplication, QDialog
 
-from plotlib_gui.errors import DesktopError
+from plotlib_gui.errors import DesktopError, DesktopKeyError
 from plotlib_gui.figure_windows import WINDOW_LIMIT, FigureWindows
+from plotlib.backends.plotly_backend import PlotlyPages
 from plotlib.dataset import DataSet
 from plotlib.errors import PlotlibError
 from plotlib.figure_editor import BarOrigin, CurveOrigin
@@ -48,13 +49,16 @@ from plotlib_gui.view_types import (BarFormValues, BatchEditConflictValues, Batc
                                     GroupConfigValues, PageMismatchValues, PreviewColumnItem)
 from plotlib_gui.views import (
     batch_edit_view, channel_items, dataset_items, dataset_options, edit_issue_values, figure_edit_view, figure_titles,
-    group_items, group_planner, preview_column_items, result_items, sample_items,
+    group_items, group_planner, preview_column_items, result_items, sample_items, WindowKey,
 )
 
 type PlotForm = CurvePlotForm | BarPlotForm
 
 _DATASET_ACTIONS = ('data_preview', 'new_group')            # 要先选中一个数据集
 _PLOT_ACTIONS = ('plot_line', 'plot_scatter', 'plot_bar')   # 有数据集就能打开（表单里再选）
+# 图窗右键「定位编辑」可直达的大类（单图编辑窗口的页签），按图的种类给；翻页结果要先选页，不给
+_CURVE_SECTIONS = ('page', 'axes', 'appearance', 'members', 'curves')
+_BAR_SECTIONS = ('page', 'axes', 'appearance', 'bars')
 
 
 class SessionBridge(QObject):
@@ -129,22 +133,30 @@ class Wiring(QObject):
         window.dataset_list.preview_requested.connect(self._open_preview)
         window.dataset_list.new_group_requested.connect(self._open_workbench)
         window.dataset_list.delete_requested.connect(self._delete_dataset)
+        window.dataset_list.delete_many_requested.connect(self._delete_datasets)
         window.dataset_list.reorder_requested.connect(self._open_reorder)
         window.collect_requested.connect(self._open_collect)
         window.data_preview_requested.connect(lambda: self._open_preview(window.dataset_list.current_id()))
         window.new_group_requested.connect(self._new_group_for_current)
         window.group_list.edit_requested.connect(self._open_workbench)
         window.group_list.values_requested.connect(self._open_group_values)
+        window.group_list.values_many_requested.connect(self._open_group_values)
         window.group_list.delete_requested.connect(self._delete_group)
+        window.group_list.delete_many_requested.connect(self._delete_groups)
         window.plot_form_requested.connect(self._open_plot_form)
         window.result_tree.open_requested.connect(self._open_figure)
+        window.result_tree.open_many_requested.connect(self._open_figures)
         window.result_tree.hide_requested.connect(lambda batch_id, key: self._figures.hide((batch_id, key)))
+        window.result_tree.hide_many_requested.connect(self._figures.hide_many)
+        window.result_tree.close_many_requested.connect(self._figures.close_many)
         window.result_tree.delete_batch_requested.connect(self._delete_batch)
+        window.result_tree.delete_batches_requested.connect(self._delete_batches)
         # 编辑入口共用同一目标解析。「全部页」先定位独立图键。
         window.result_tree.edit_batch_requested.connect(self._open_batch_editor)
         window.result_tree.edit_figure_requested.connect(self._open_figure_editor)
         window.result_tree.set_editing_enabled(True)
         self._figures.edit_requested.connect(lambda key: self._open_figure_editor(*key))
+        self._figures.edit_section_requested.connect(self._edit_section)
         self._figures.open_page_requested.connect(lambda key: self._open_page(key[0]))
 
         # Session 可能已经有内容（以后打开工程），先整体刷新一次
@@ -183,8 +195,9 @@ class Wiring(QObject):
             form.set_datasets(options)
 
     def _refresh_preview(self, dataset_id: int | None) -> None:
-        if self._preview is not None and dataset_id == self._preview_id:
-            self._fill_preview(self._preview, dataset_id)
+        # 通知不带编号（一次改了几个数据集）时也重填：显示的数据集被删了就清空
+        if self._preview is not None and (dataset_id is None or dataset_id == self._preview_id):
+            self._fill_preview(self._preview, self._preview_id)
 
     def _refresh_group_list(self, dataset_id: int | None) -> None:
         # 工作台没有改动时跟着别处的修改重读；有改动时不动草稿，保存时由底稿拦下
@@ -260,6 +273,15 @@ class Wiring(QObject):
             self._report_failure('error.delete_failed', exc)
             return
         self._report_success(ui_text('status.dataset_deleted', name=name))
+
+    def _delete_datasets(self, dataset_ids: list[int]) -> None:
+        """一次删除目录里多选的数据集（前端已确认过）。有一个还被批次引用，Session 就整次拒绝，报错列出冲突。"""
+        try:
+            self._session.delete_datasets(dataset_ids)
+        except Exception as exc:
+            self._report_failure('error.delete_failed', exc)
+            return
+        self._report_success(ui_count('status.datasets_deleted', len(set(dataset_ids))))
 
     def _open_preview(self, dataset_id: int | None) -> None:
         """打开数值预览，显示 *dataset_id*。预览只有一个窗口：已经开着就换内容并提到前面。"""
@@ -350,9 +372,11 @@ class Wiring(QObject):
             self._load_workbench_groups()
         self._report_success(ui_text('status.groups_saved', dataset=self._dataset_label(dataset_id)))
 
-    def _open_group_values(self, dataset_id: int, name: str) -> None:
-        """按这一组的样品打开数据预览，通道全选。"""
-        samples = self._session.entry(dataset_id).groups.sample_ids(name)
+    def _open_group_values(self, dataset_id: int, names: str | list[str]) -> None:
+        """按一组或多选的几组的样品打开数据预览，通道全选；几组时按组序、组内顺序合并，重复的样品只算一次。"""
+        groups = self._session.entry(dataset_id).groups
+        samples = list(dict.fromkeys(sample for name in ([names] if isinstance(names, str) else names)
+                                     for sample in groups.sample_ids(name)))
         self._open_preview(dataset_id)
         if self._preview is not None:
             self._preview.set_selected_samples(samples)
@@ -368,6 +392,15 @@ class Wiring(QObject):
             self._report_failure('error.group_failed', exc)
             return
         self._report_success(ui_text('status.group_deleted', name=name))
+
+    def _delete_groups(self, dataset_id: int, names: list[str]) -> None:
+        """一次删除组目录里多选的分组（前端已确认过），只通知一次。"""
+        try:
+            self._session.delete_groups(dataset_id, names)
+        except Exception as exc:
+            self._report_failure('error.group_failed', exc)
+            return
+        self._report_success(ui_count('status.groups_deleted', len(set(names))))
 
     # ------------------------------------------------------------------
     # 改方向：预处理（重排、收集）
@@ -554,21 +587,63 @@ class Wiring(QObject):
             self._plotting = False
         self._report_success(ui_text('status.plotted', id=batch_id))
         # 画完打开这批的窗口；一批超过上限时只开前面的，其余从目录打开
-        for key in list(figure_titles(self._session.batches[batch_id]))[:WINDOW_LIMIT]:
-            self._open_figure(batch_id, key)
+        self._show_figures([(batch_id, key) for key in figure_titles(self._session.batches[batch_id])])
 
     def _open_figure(self, batch_id: int, key: FigureKey) -> None:
         """显示一批里的一个条目（Plotly 的「全部页」键为 None：多张图显示翻页结果，只有一张图时显示它）。"""
-        batch = self._session.batches.get(batch_id)
-        if batch is None:
+        self._show_figures([(batch_id, key)])
+
+    def _open_figures(self, keys: list[WindowKey]) -> None:
+        """目录多选打开：超过同时可见的上限时只开目录顺序的前若干张，状态栏说明开了几张、共选几张。"""
+        shown, total = self._show_figures(keys)
+        if shown < total:
+            self._window.status_strip.show_message(ui_text('status.windows_limited', shown=shown, total=total))
+
+    def _show_figures(self, keys: list[WindowKey]) -> tuple[int, int]:
+        """
+        按顺序显示几个条目，做完只刷新一次目录、激活第一个；返回 ``(开了几个, 共有几个)``。
+
+        批次已不在的条目跳过；超过 `WINDOW_LIMIT` 时只开前面的。Plotly「全部页」显示翻页结果，并带上累积合成的过时提示
+        （关掉再开也要有）；只有一张图时显示那张图。
+        """
+        items: list[tuple[WindowKey, str, Any]] = []
+        for batch_id, key in keys:
+            batch = self._session.batches.get(batch_id)
+            if batch is None:
+                continue
+            if key is None and batch.pages is not None:
+                shown = batch.pages
+            else:
+                shown = (batch.figures[key] if key is not None else next(iter(batch.figures.values()))).fig
+            items.append(((batch_id, key), _window_title(batch, key), shown))
+        opened = items[:WINDOW_LIMIT]
+        self._figures.show_many(opened)
+        for (batch_id, key), _title, shown in opened:
+            batch = self._session.batches[batch_id]
+            self._figures.set_edit_sections((batch_id, key), _edit_sections(batch, shown))
+            if isinstance(shown, PlotlyPages):
+                self._figures.set_page_mismatch((batch_id, key), _page_mismatch(batch))
+        return len(opened), len(items)
+
+    def _delete_batches(self, batch_ids: list[int]) -> None:
+        """
+        一次删除多选的批次（前端已确认过）：先关掉这些批的全部窗口（只刷新一次目录），再让 Session 一次释放图。
+
+        关窗前先查编号都在：有不存在的批次就整次不删，也不关任何窗口（报错同 Session）。
+        """
+        missing = [batch_id for batch_id in batch_ids if batch_id not in self._session.batches]
+        if missing:
+            self._report_failure('error.delete_failed',
+                                 DesktopKeyError('error.session.batch_missing', batch_id=missing[0]))
             return
-        title = _window_title(batch, key)
-        if key is None and batch.pages is not None:
-            self._figures.show((batch_id, key), title, batch.pages)
-            self._figures.set_page_mismatch((batch_id, key), _page_mismatch(batch))     # 关掉再开也要有过时提示
+        self._figures.close_many([key for batch_id in dict.fromkeys(batch_ids)
+                                  for key in self._figures.batch_keys(batch_id)])
+        try:
+            self._session.delete_batches(batch_ids)
+        except Exception as exc:
+            self._report_failure('error.delete_failed', exc)
             return
-        drawn = batch.figures[key] if key is not None else next(iter(batch.figures.values()))
-        self._figures.show((batch_id, key), title, drawn.fig)
+        self._report_success(ui_count('status.batches_deleted', len(set(batch_ids))))
 
     def _delete_batch(self, batch_id: int) -> None:
         # 先关掉这批的窗口（画布不再引用图），再让 Session 释放图
@@ -594,6 +669,13 @@ class Wiring(QObject):
         """
         batch = self._session.batches.get(batch_id) if batch_id is not None else None
         if batch_id is None:
+            # 一次删了几批（通知不带编号）：关掉已不在的批次的编辑窗口，图窗由删除前的整批关窗处理
+            for (owner, _ref), dialog in list(self._figure_editors.items()):
+                if owner not in self._session.batches:
+                    dialog.reject()
+            for owner, form in list(self._batch_editors.items()):
+                if owner not in self._session.batches:
+                    form.reject()
             return
         if batch is not None:
             for key in self._figures.batch_keys(batch_id):
@@ -601,6 +683,7 @@ class Wiring(QObject):
                     shown = batch.pages if batch.pages is not None else next(iter(batch.figures.values())).fig
                     self._figures.update(key, _window_title(batch, None), shown, initial_page=self._edited_page)
                     self._figures.set_page_mismatch(key, _page_mismatch(batch))
+                    self._figures.set_edit_sections(key, _edit_sections(batch, shown))  # 翻页和单张可能互换
                 elif key[1] in batch.figures:
                     self._figures.update(key, _window_title(batch, key[1]), batch.figures[key[1]].fig)
                 else:
@@ -691,18 +774,18 @@ class Wiring(QObject):
                 return
         self._report_success(ui_text('status.batch_edited', id=batch_id))
 
-    def _open_figure_editor(self, batch_id: int, key: FigureKey) -> None:
+    def _open_figure_editor(self, batch_id: int, key: FigureKey) -> FigureEditDialog | None:
         """
-        打开一张图的单图编辑窗口，同一张图已经开着就提到前面。
-        ``key`` 为 None（Plotly 的「全部页」）时先选页；只有一张图时就是它。
+        打开一张图的单图编辑窗口，同一张图已经开着就提到前面，返回这个窗口。
+        ``key`` 为 None（Plotly 的「全部页」）时先选页；只有一张图时就是它。批次不在或取消选页时返回 None。
         """
         batch = self._session.batches.get(batch_id)
         if batch is None:
-            return
+            return None
         if key is None:
             key = self._choose_page(batch, for_edit=True)
             if key is None:
-                return
+                return None
         ref = cast(CurveOrigin | BarOrigin, batch.figures.origin).ref(key)
         dialog = self._figure_editors.get((batch_id, ref))
         if dialog is None:
@@ -714,6 +797,13 @@ class Wiring(QObject):
             dialog.finished.connect(lambda _result: self._figure_editors.pop((batch_id, ref), None))
             self._figure_editors[(batch_id, ref)] = dialog
         _bring_up(dialog)
+        return dialog
+
+    def _edit_section(self, key: WindowKey, section: str) -> None:
+        """图窗右键「定位编辑」：打开或提起这张图的单图编辑窗口，再切到那一类（已开着的窗口草稿保留）。"""
+        dialog = self._open_figure_editor(*key)
+        if dialog is not None:
+            dialog.select_section(section)
 
     def _apply_figure(self, dialog: FigureEditDialog, values: FigureEditSubmitValues) -> None:
         batch = self._session.batches.get(values['batch_id'])
@@ -759,7 +849,7 @@ class Wiring(QObject):
             return
         key = self._choose_page(batch, for_edit=False)
         if key is not None:
-            self._figures.show((batch_id, key), _window_title(batch, key), batch.figures[key].fig)
+            self._show_figures([(batch_id, key)])
 
     def _choose_page(self, batch: Batch, *, for_edit: bool) -> int | str | None:
         """按实际页序选一页，返回真实图键；只有一张图时直接是它，取消时返回 None。"""
@@ -872,10 +962,18 @@ def _page_mismatch(batch: Batch) -> PageMismatchValues | None:
 
 
 def _window_title(batch: Batch, key: FigureKey) -> str:
-    """图窗标题：目录里列出的条目用目录的名字，Plotly 打开的独立页用页名。"""
+    """
+    图窗标题（只放图名，批号徽标由图窗管理按批次另给）：目录里列出的条目用目录的名字，Plotly 打开的独立页用页名。
+    """
     titles = figure_titles(batch)
-    title = titles[key] if key in titles else _page_titles(batch)[cast(int | str, key)]
-    return ui_text('figure.window_title', id=batch.id, title=title)
+    return titles[key] if key in titles else _page_titles(batch)[cast(int | str, key)]
+
+
+def _edit_sections(batch: Batch, shown: object) -> tuple[str, ...]:
+    """图窗右键「定位编辑」可直达的大类：曲线图和柱状图各一套；翻页结果要先选页，没有。"""
+    if isinstance(shown, PlotlyPages):
+        return ()
+    return _BAR_SECTIONS if isinstance(batch.figures.origin, BarOrigin) else _CURVE_SECTIONS
 
 
 def _edit_issue(ref: FigureRef, error: PlotlibError) -> EditIssueValues | None:

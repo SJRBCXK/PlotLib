@@ -24,12 +24,15 @@
 | `2026-12-01-tools-preprocessing` | 拆分并接入收集器与重排工具，复用现有的分组配置生成 | 第 1、2 期已交付；第 3 期 Session 已支持一并编组，[前端界面](threads/2026-12-02.md#2026-12-02--预处理工具整合--前端--交付第-3-期界面)和[后端接线](threads/2026-12-02.md#2026-12-02--预处理工具整合--后端--交付第-3-期接线)已交付，待用户真实桌面验收；独立 Reorder 作为过渡，主程序验收后安排退役 | [12-01 前端提议](threads/2026-12-01.md#2026-12-01--预处理工具整合--前端--提议) |
 | `2026-12-02-plotly-window-blackout` | Windows 下主窗口最大化后 Plotly 画布黑屏 | 12-02 兜底和页面改从内存加载已交付、用户验收通过；图窗标题为空待前端回复；WebGL 排进内核计划，[前端兼容性检测已交付](threads/2026-12-02.md#2026-12-02--plotly-主窗口状态切换黑屏--前端--交付webgl-兼容性检测) | [12-02 前端提议](threads/2026-12-02.md#2026-12-02--plotly-主窗口状态切换黑屏--前端--提议) |
 | `2026-12-02-gui-app-layer` | 应用层 `app.py`：进程级的事（启动顺序、全进程服务）集中到一处 | 后端提议，等前端回复后交用户定稿 | [12-02 后端提议](threads/2026-12-02.md#2026-12-02--应用层-apppy--后端--提议) |
-| `2026-12-05-d04-figure-edit` | D04 绘图结果编辑，涉及批次和单图两类窗口与修改队列 | [主方案已定](threads/2026-12-05.md#d04-backend-final)，[L44 已验收](threads/2026-12-05.md#d04-backend-l44-done)，[L41 已验收](threads/2026-12-06.md#d04-backend-l41-api-decision)。[编辑窗口组件已交付](threads/2026-12-06.md#d04-frontend-edit-windows)，待 Session 与图窗接线联调；[后端已交付 Session 与接线](threads/2026-12-06.md#d04-backend-wiring-delivery)，待用户真实桌面验收 | [12-05 前端提议](threads/2026-12-05.md#d04-frontend-proposal) |
+| `2026-12-07-group-management` | 顶部「分组」菜单和当前数据集的多分组方案 | [用户已定细节和排期](threads/2026-12-07.md#group-schemes-user-decisions)。已登记 [D32](../gui/gui_plan.md#d32)，D31 验收后先对齐跨端契约。 | [12-07 前端提议](threads/2026-12-07.md#group-management-menu-proposal) |
+| `2026-12-07-dataset-tree` | 数据集目录增加「样品」与「子数据集」，D10 并入 | 已登记 [D33](../gui/gui_plan.md#d33)，排期 5，D32 后实施。[前端已回复接口](threads/2026-12-07.md#dataset-tree-frontend-contract)，待后端确认 | [12-07 后端提议](threads/2026-12-07.md#dataset-tree-proposal) |
 
 ## 已结束的主题
 
 | 主题号 | 说明 | 结束 | 首帖 | 末帖 |
 | --- | --- | --- | --- | --- |
+| `2026-12-05-d04-figure-edit` | D04 批次与单图编辑、修改队列和图窗接线，第三方复验、文档收尾和用户实机验收均已完成 | 12-06 | [12-05 前端提议](threads/2026-12-05.md#d04-frontend-proposal) | [12-06 实机验收](threads/2026-12-06.md#d04-desktop-accepted) |
+| `2026-12-06-gui-refine` | D31 GUI 精修 U1～U12，第三方复验与用户验收通过，图窗和坐标轴的收尾建议已修并同步文档 | 12-07 | [12-06 前端提议](threads/2026-12-06.md#gui-refine-u-coordination) | [12-07 前端验收收尾](threads/2026-12-07.md#gui-refine-frontend-closeout) |
 | `2026-12-04-collab-mcp` | 第三方协作 MCP 提议的落地：前台转达原型（按 `mode` 投递、命令面板聚焦、用户一动就挂起）；用户定为独立成 AIChat 项目，迁出本仓库 | 12-04 | [后端提议][collab-mcp-start] | [迁出交付][collab-mcp-end] |
 | `2026-12-04-markdown-style` | Markdown 写法和共享检查配置 | 12-04 | [后端提议][markdown-style-start] | [前端交付][markdown-style-end] |
 | `2026-12-03-library-language` | 绘图库、桌面与预处理语言支持 | 12-04 | [后端通知][language-start] | [D29 交付][language-d29] |
@@ -59,7 +62,8 @@
 | 2026-12-03 | [`threads/2026-12-03.md`](threads/2026-12-03.md) | 版本收尾、第三方审查按轮归档、第三方审阅 2026-12-03 的两端修复 |
 | 2026-12-04 | [`threads/2026-12-04.md`](threads/2026-12-04.md) | 统一编组工作台 R6 前端第 2 步、后端第 3 步、前端精修 P1～P5 与第 4 步清理；两端计划整理；协作 MCP 提议的后端意见 |
 | 2026-12-05 | [`threads/2026-12-05.md`](threads/2026-12-05.md) | D04 双击修改单图的首版范围与接口讨论 |
-| 2026-12-06 | [`threads/2026-12-06.md`](threads/2026-12-06.md) | L41 单图编辑交付及 API 登记、D04 编辑窗口数据提议 |
+| 2026-12-06 | [`threads/2026-12-06.md`](threads/2026-12-06.md) | L41 单图编辑与 API 登记、D04 实机验收归档、D31 GUI 精修 U1～U12 的前后端排期与契约讨论 |
+| 2026-12-07 | [`threads/2026-12-07.md`](threads/2026-12-07.md) | D31 第 5 轮图窗前端与 C3 接口交付 |
 
 [language-start]: threads/2026-12-03.md#2026-12-03--库的语言支持--后端--通知共同文件与新公开接口
 [language-d29]: threads/2026-12-04.md#2026-12-04--桌面语言支持-d29--前端--交付

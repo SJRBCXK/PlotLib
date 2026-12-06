@@ -78,6 +78,66 @@
    axes = make_axes_formatter(y=AxisStyle(limits=(0, None)))
    DataPlotter(data).plot(formatters=AxesFormatter(axes=axes))
 
+折线标记
+~~~~~~~~
+
+用 :class:`~plotlib.LineStyle` 的 ``marker`` 选择标记形状，``marker_size`` 以磅为单位。
+``marker=None`` 沿用下层设置，``marker="none"`` 显式关闭折线标记。
+``marker_color`` 仅设置标记的颜色，绘图器仍按样品配色和分组样式设置线色。
+合并后的样式没有独立标记颜色时，标记跟随线色。
+
+下面的示例使用同一份设置绘制两个后端，得到红色叉号。再用 Plotly 的折线回调关闭标记。
+
+.. testcode:: plots
+
+   from matplotlib.colors import to_hex
+   from plotlib import AxesFormatter, LineStyle, make_lines_formatter
+   from plotlib.style import NO_MARKER
+
+   lines = LineStyle(marker="x", marker_size=5, marker_color="#cc3300")
+   layers = [Layer(0, 1)]
+   mpl = DataPlotter(data, lines=lines).plot(layers, by="sample")
+   artist = mpl[0].artist(0)
+   print(artist.get_marker(), to_hex(artist.get_markeredgecolor()))
+
+   plotter = DataPlotter(data, lines=lines, backend="plotly")
+   plotly = plotter.plot(layers, by="sample")
+   trace = plotly[0].artist(0)
+   print(trace.mode, trace.marker.symbol, trace.marker.color)
+   hide_markers = make_lines_formatter(LineStyle(marker=NO_MARKER), backend="plotly")
+   hide_markers([trace])
+   print(trace.mode)
+
+.. testoutput:: plots
+
+   x #cc3300
+   lines+markers x #cc3300
+   lines
+
+:class:`~plotlib.Group` 的组配置也接受 ``marker="none"``。用该组画折线时隐藏标记，
+用同一组画散点时使用默认标记。显式的 :class:`~plotlib.ScatterStyle` 只接受可见标记形状。
+
+自定义虚线
+~~~~~~~~~~
+
+``linestyle`` 可以是虚线长度与间隙交替排列的序列。至少填写一对，每项为正的有限数，单位是线宽的倍数。
+例如 ``(4, 2, 1, 2)`` 表示先画 4 倍线宽、留 2 倍间隙，再画 1 倍线宽、留 2 倍间隙，然后重复。
+这个写法也可用于 :class:`~plotlib.Group` 的组配置。Matplotlib 按线宽缩放线型，Plotly 在转换时得到像素长度。
+
+.. testcode:: plots
+
+   from plotlib import LineStyle
+   from plotlib.style import translate_line_style
+
+   dashed = LineStyle(width=2, linestyle=(4, 2, 1, 2))
+   print(translate_line_style(dashed, "matplotlib")["linestyle"])
+   print(translate_line_style(dashed, "plotly", dpi=72)["line_dash"])
+
+.. testoutput:: plots
+
+   (0, (4, 2, 1, 2))
+   8px,4px,2px,4px
+
 单图编辑
 --------
 

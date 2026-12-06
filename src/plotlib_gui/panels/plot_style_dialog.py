@@ -24,9 +24,11 @@ from PySide6.QtWidgets import (
 
 from plotlib import available_fonts
 from plotlib.fonts import LATIN_DEFAULT
-from plotlib.style import COLORMAPS, LEGEND_POSITIONS, LINESTYLES, MARKERS
+from plotlib.style import COLORMAPS, LEGEND_POSITIONS, LINESTYLES, MARKERS, NO_MARKER
 from plotlib_gui.i18n import ui_choices, ui_text
-from plotlib_gui.panels.form_fields import STYLE_LABELS, ChoiceField, ColorField, IntegerField, NumberField, blocked_signals
+from plotlib_gui.panels.form_fields import (
+    STYLE_LABELS, ChoiceField, ColorField, IntegerField, LineMarkerFields, NumberField, blocked_signals,
+)
 from plotlib_gui.theme.qt_theme import FormGrid, make_dialog_footer, make_input_row, make_label, plain_tooltip
 from plotlib_gui.view_types import AppearanceValues, AxisValues, CurvePlotStyleValues, PlotStyleValues
 
@@ -44,7 +46,7 @@ _LEGEND_LABELS = {
 }
 MATPLOTLIB_TICK_FIELDS = ("minor_label_font", "minor_label_size", "minor_label_pad")
 
-type _Field = QLineEdit | ChoiceField
+type _Field = QLineEdit | ChoiceField | ColorField
 type _Column = tuple[str, list[tuple[str, str, _Field]]]
 
 
@@ -86,6 +88,7 @@ class AppearanceForm(QWidget):
 
     def __init__(self, *, include_lines: bool = True, batch_fields: bool = True):
         super().__init__()
+        self._compact = not batch_fields
         self._fields: dict[str, dict[str, _Field]] = {}
         self._choices: dict[ChoiceField, list[tuple[str, object]]] = {}
         self._sections = QListWidget()
@@ -121,12 +124,16 @@ class AppearanceForm(QWidget):
                 ("plotrange", ui_text("appearance.point_limit"), IntegerField(ui_text("appearance.all_points"))),
             ]))
         self._add_page(ui_text("appearance.general"), "overall", *columns)
+        self._line_markers: LineMarkerFields | None = None
         if include_lines:
+            marker = self._style_choice((NO_MARKER, *MARKERS), STYLE_LABELS["marker"])
+            self._line_markers = line_markers = LineMarkerFields(marker, size_placeholder=ui_text("common.default"))
             self._add_page(ui_text("appearance.line_section"), "lines", ("", [
                 ("width", ui_text("common.line_width"), NumberField(ui_text("common.default"))),
                 ("linestyle", ui_text("common.line_style"), self._style_choice(LINESTYLES, STYLE_LABELS["linestyle"])),
-                ("marker", ui_text("common.marker"), self._style_choice(MARKERS, STYLE_LABELS["marker"])),
-                ("marker_size", ui_text("appearance.marker_size"), NumberField(ui_text("common.default"))),
+                ("marker", ui_text("common.marker"), line_markers.marker),
+                ("marker_size", ui_text("appearance.marker_size"), line_markers.size),
+                ("marker_color", ui_text("appearance.marker_color"), line_markers.color),
             ]))
         self._add_page(ui_text("appearance.frame"), "frame", ("", [
             ("width", ui_text("common.line_width"), NumberField(ui_text("common.default"))),
@@ -137,27 +144,32 @@ class AppearanceForm(QWidget):
             ("position", ui_text("appearance.legend_position"), self._style_choice(LEGEND_POSITIONS, _LEGEND_LABELS)),
             ("font_size", ui_text("appearance.font_size"), NumberField(ui_text("common.default"))),
             ("frame", ui_text("appearance.frame"), self._choice(switches)),
-            ("draggable", ui_text("appearance.legend_draggable"), self._choice(switches)),
+            ("draggable", ui_text("appearance.legend_draggable"), self._choice(ui_choices((
+                ("common.on", True), ("common.off", False),
+            )))),
         ]))
-        self._add_page(ui_text("appearance.tick_title"), "ticks",
-            (ui_text("appearance.tick_settings"), [
-                ("direction", ui_text("appearance.direction"), self._choice(directions)),
-                ("length", ui_text("appearance.tick_length"), NumberField(ui_text("common.default"))),
-                ("width", ui_text("appearance.width"), NumberField(ui_text("common.default"))),
-                ("label_font", ui_text("appearance.tick_label_font"), _text()),
-                ("label_size", ui_text("appearance.tick_label_size"), NumberField(ui_text("common.default"))),
-                ("label_pad", ui_text("appearance.tick_label_pad"), NumberField(ui_text("common.default"))),
-            ]),
-            (ui_text("appearance.minor_tick_settings"), [
-                ("minor", ui_text("appearance.show_minor"), self._choice(switches)),
-                ("minor_length", ui_text("appearance.tick_length"), NumberField(ui_text("common.default"))),
-                ("minor_width", ui_text("appearance.width"), NumberField(ui_text("common.default"))),
-                ("minor_labels", ui_text("appearance.tick_label"), self._choice(minor_labels)),
-                ("minor_label_font", ui_text("appearance.tick_label_font"), _text()),
-                ("minor_label_size", ui_text("appearance.tick_label_size"), NumberField(ui_text("common.default"))),
-                ("minor_label_pad", ui_text("appearance.tick_label_pad"), NumberField(ui_text("common.default"))),
-            ]),
-        )
+        major: _Column = (ui_text("appearance.tick_settings"), [
+            ("direction", ui_text("appearance.direction"), self._choice(directions)),
+            ("length", ui_text("appearance.tick_length"), NumberField(ui_text("common.default"))),
+            ("width", ui_text("appearance.width"), NumberField(ui_text("common.default"))),
+            ("label_font", ui_text("appearance.tick_label_font"), _text()),
+            ("label_size", ui_text("appearance.tick_label_size"), NumberField(ui_text("common.default"))),
+            ("label_pad", ui_text("appearance.tick_label_pad"), NumberField(ui_text("common.default"))),
+        ])
+        minor: _Column = (ui_text("appearance.minor_tick_settings"), [
+            ("minor", ui_text("appearance.show_minor"), self._choice(switches)),
+            ("minor_length", ui_text("appearance.tick_length"), NumberField(ui_text("common.default"))),
+            ("minor_width", ui_text("appearance.width"), NumberField(ui_text("common.default"))),
+            ("minor_labels", ui_text("appearance.tick_label"), self._choice(minor_labels)),
+            ("minor_label_font", ui_text("appearance.tick_label_font"), _text()),
+            ("minor_label_size", ui_text("appearance.tick_label_size"), NumberField(ui_text("common.default"))),
+            ("minor_label_pad", ui_text("appearance.tick_label_pad"), NumberField(ui_text("common.default"))),
+        ])
+        if batch_fields:
+            self._add_page(ui_text("appearance.tick_title"), "ticks", major, minor)
+        else:
+            for title, rows in (major, minor):
+                self._add_page(title, "ticks", ("", rows))
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -206,6 +218,8 @@ class AppearanceForm(QWidget):
             for key, field in fields.items():
                 with QSignalBlocker(field):
                     self._set_field_value(field, sections[section].get(key))
+        if self._line_markers is not None:
+            self._line_markers.refresh()
 
     def input_complete(self) -> bool:
         """检查已填写的外观数值是否都已编辑完整。"""
@@ -228,7 +242,7 @@ class AppearanceForm(QWidget):
 
     def _add_page(self, title: str, section: str, *columns: _Column):
         self._sections.addItem(title)
-        controls = self._fields[section] = {}
+        controls = self._fields.setdefault(section, {})
         page = QWidget()
         layout = QHBoxLayout(page)
         layout.setContentsMargins(16, 16, 16, 16)
@@ -239,15 +253,28 @@ class AppearanceForm(QWidget):
                 form.add_span(make_label(heading, "formHeading"))
             for key, label, field in rows:
                 controls[key] = field
-                form.add_row(label, field)
+                if self._compact:
+                    if isinstance(field, (IntegerField, NumberField)):
+                        field.setMaximumWidth(136)
+                    elif isinstance(field, (ChoiceField, ColorField)) and not isinstance(field, _FontChoice):
+                        field.setMaximumWidth(208)
+                form.add_row(label, field, stretch_field=not self._compact or field.maximumWidth() > 208)
                 if isinstance(field, ChoiceField):
                     field.currentIndexChanged.connect(self._emit_changed)
+                elif isinstance(field, ColorField):
+                    field.changed.connect(self._emit_changed)
                 else:
                     field.textChanged.connect(self._emit_changed)
-            column = QVBoxLayout()
+            column_widget = QWidget()
+            if self._compact:
+                column_widget.setMaximumWidth(440)
+            column = QVBoxLayout(column_widget)
+            column.setContentsMargins(0, 0, 0, 0)
             column.addLayout(form)
             column.addStretch()
-            layout.addLayout(column, 1)
+            layout.addWidget(column_widget, 1)
+        if self._compact:
+            layout.addStretch()
         if section == "overall" and len(columns) == 2:
             layout.setStretch(0, 4)
             layout.setStretch(1, 3)
@@ -258,6 +285,8 @@ class AppearanceForm(QWidget):
             field.set_font(value)
         elif isinstance(field, ChoiceField):
             field.set_choices(self._choices[field], deepcopy(value), ui_text("common.custom_keep") if value is not None else None)
+        elif isinstance(field, ColorField):
+            field.set_value(deepcopy(value))
         elif isinstance(field, (NumberField, IntegerField)):
             field.set_number(value)
         else:
@@ -266,6 +295,8 @@ class AppearanceForm(QWidget):
     def _field_value(self, field: _Field):
         if isinstance(field, ChoiceField):
             return deepcopy(field.currentData())
+        if isinstance(field, ColorField):
+            return deepcopy(field.value())
         if isinstance(field, (NumberField, IntegerField)):
             return field.number()
         return field.text() or None
@@ -304,7 +335,7 @@ class AxisForm(QWidget):
         format_hint.setWordWrap(True)
         self._plotly_hint = format_hint
 
-        form = FormGrid(horizontal_spacing=16)
+        self._form = form = FormGrid(horizontal_spacing=16)
         form.add_row(ui_text("axis.scale"), self._scale)
         if show_limits:
             limits = make_input_row((self._lower, 1), (make_label(ui_text("common.to"), "label"), 0), (self._upper, 1))
@@ -317,7 +348,8 @@ class AxisForm(QWidget):
         form.add_row(ui_text("axis.scale_factor"), self._scaler)
         form.add_row(ui_text("axis.color"), self._color)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 16, 16, 16)
+        inset = 16 if show_limits else 0
+        layout.setContentsMargins(inset, inset, inset, inset)
         layout.setSpacing(12)
         layout.addLayout(form)
         layout.addWidget(format_hint)
@@ -328,6 +360,20 @@ class AxisForm(QWidget):
             edit.textChanged.connect(self._on_change)
         self._color.changed.connect(self._on_change)
         self.set_backend("matplotlib")
+
+    def align_labels(self, other: FormGrid):
+        """从已套用主题的标签计算两个表单共用的首列宽度。"""
+        grids = (self._form, other)
+        width = 0
+        for grid in grids:
+            for index in range(grid.count()):
+                _, column, _, span = cast(tuple[int, int, int, int], grid.getItemPosition(index))
+                item = grid.itemAt(index)
+                if column == 0 and span == 1 and item is not None and (label := item.widget()) is not None:
+                    label.ensurePolished()
+                    width = max(width, label.sizeHint().width())
+        for grid in grids:
+            grid.setColumnMinimumWidth(0, width)
 
     def set_backend(self, backend: str):
         """根据绘图后端更新可用的轴设置。"""

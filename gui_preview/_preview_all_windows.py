@@ -12,18 +12,20 @@ from collections.abc import Callable
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from PySide6.QtCore import QCoreApplication, QEvent, QPoint
+from PySide6.QtCore import QCoreApplication, QEvent, QItemSelectionModel, QPoint, Qt
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
     QListWidget,
+    QMenu,
     QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from gui_preview.gallery import build_preview, build_reorder_preview
+from plotlib.style import NO_MARKER
 from plotlib_gui.i18n import DEFAULT_LANGUAGE, LANGUAGES, set_language, ui_count, ui_text
 from plotlib_gui.main_window import MainWindow
 from plotlib_gui.panels.bar_plot_form import BarPlotForm
@@ -33,6 +35,8 @@ from plotlib_gui.panels.data_views import DataPreview, SampleTable
 from plotlib_gui.panels.edit_dialogs import BatchEditConflictDialog, FigurePageDialog
 from plotlib_gui.panels.feedback import ErrorDialog
 from plotlib_gui.panels.figure_edit import FigureEditDialog
+from plotlib_gui.panels.dash_pattern import DashPatternField
+from plotlib_gui.panels.figure_window import FigureWindow
 from plotlib_gui.panels.file_dialogs import ExportDialog, ImportDialog
 from plotlib_gui.panels.plot_style_dialog import PlotStyleDialog
 from plotlib_gui.panels.reorder import GroupWorkbenchDialog, ReorderDialog
@@ -98,6 +102,30 @@ def _sample_table(window: MainWindow) -> QDialog:
     return dialog
 
 
+def _capture_sample_menu(dialog: ReorderDialog, name: str, capture: Callable[[str, QWidget], None]):
+    samples = dialog._sample_list
+    samples.setCurrentRow(0, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+    samples.item(0).setCheckState(Qt.CheckState.Checked)
+    samples.item(1).setSelected(True)
+    samples.item(1).setCheckState(Qt.CheckState.Unchecked)
+    samples.scrollToItem(samples.item(0))
+    position = samples.visualItemRect(samples.item(0)).center()
+    if (menu := dialog._sample_menu(position)) is not None:
+        menu.popup(samples.viewport().mapToGlobal(position))
+        capture(name, menu)
+        menu.close()
+        menu.deleteLater()
+
+
+def _capture_menu(menu: QMenu, name: str, capture: Callable[[str, QWidget], None]):
+    parent = menu.parentWidget()
+    if parent is not None:
+        menu.popup(parent.mapToGlobal(QPoint(12, 12)))
+    capture(name, menu)
+    menu.close()
+    menu.deleteLater()
+
+
 def _capture_variants(window: MainWindow, state: str, capture: Callable[[str, QWidget], None]):
     if state == "dataset":
         dataset_id = window.dataset_list.current_id()
@@ -112,6 +140,12 @@ def _capture_variants(window: MainWindow, state: str, capture: Callable[[str, QW
             capture("dataset-delete-confirmation", confirmation)
             confirmation.reject()
         capture("sample-table", _sample_table(window))
+        panel = window.dataset_list
+        available = list(panel._items.values())[:2]
+        panel._tree.clearSelection()
+        for row in available:
+            row.setSelected(True)
+        _capture_menu(panel._datasets_menu(panel._selected_ids()), "dataset-multiselect-menu", capture)
     elif state == "groups":
         group = window.group_list._selected_name()
         if group is not None:
@@ -120,13 +154,39 @@ def _capture_variants(window: MainWindow, state: str, capture: Callable[[str, QW
             capture("group-delete-confirmation", confirmation)
             confirmation.reject()
             confirmation.deleteLater()
+        panel = window.group_list
+        panel._list.setCurrentRow(0, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+        panel._list.item(1).setSelected(True)
+        capture("groups-multiselect-summary", window)
+        assert panel._dataset_id is not None
+        _capture_menu(panel._groups_menu(panel._dataset_id, panel._selected_names()), "groups-multiselect-menu", capture)
     elif state == "group-workbench":
         dialog = _child(window, GroupWorkbenchDialog)
+        dialog.select_group("Dash example")
+        capture("group-workbench-custom-dash", dialog)
         dialog.select_group(None)
         capture("group-workbench-new", dialog)
+        _capture_sample_menu(dialog, "group-workbench-sample-menu", capture)
     elif state == "results":
+        first_window, second_window = window.mdi_area.subWindowList()[:2]
+        if isinstance(first_window, FigureWindow) and isinstance(second_window, FigureWindow):
+            _capture_menu(first_window._context_menu(), "figure-context-menu", capture)
+            _capture_menu(second_window._context_menu(), "plotly-context-menu", capture)
+            second_window.set_page_mismatch({"pages": [7], "fields": ["figsize"]})
+            capture("plotly-stale-toolbar", window)
+            second_window.set_page_mismatch(None)
         window.mdi_area.subWindowList()[0].showMinimized()
         capture("figure-minimized", window)
+        panel = window.result_tree
+        first, second = panel._tree.topLevelItem(0), panel._tree.topLevelItem(1)
+        assert first is not None and second is not None
+        panel._tree.setCurrentItem(first, 0, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+        second.setSelected(True)
+        capture("results-batch-selection", window)
+        _capture_menu(panel._result_menu(panel._selected_keys()), "results-batch-menu", capture)
+        second.setSelected(False)
+        second.child(0).setSelected(True)
+        _capture_menu(panel._result_menu(panel._selected_keys()), "results-mixed-selection-menu", capture)
     elif state == "bar":
         dialog = _child(window, BarPlotForm)
         _child(dialog, QTabWidget, "barSettingsTabs").setCurrentIndex(1)
@@ -135,11 +195,37 @@ def _capture_variants(window: MainWindow, state: str, capture: Callable[[str, QW
         dialog = _child(window, FigureEditDialog)
         dialog._details.setCurrentIndex(1)
         capture(f"{state}-axis", dialog)
+        tabs = dialog._details
+        for index in range(tabs.count()):
+            if tabs.tabText(index) == ui_text("plot_style.appearance"):
+                tabs.setCurrentIndex(index)
+                break
+        sections = _child(dialog, QListWidget, "appearanceSections")
+        for offset, name in ((2, "major-ticks"), (1, "minor-ticks")):
+            sections.setCurrentRow(sections.count() - offset)
+            capture(f"{state}-{name}", dialog)
         dialog._tabs.setCurrentIndex(1)
+        if state == "edit-figure":
+            members = dialog._member_editors
+            member = members.get(members.keys()[0])
+            member.mode.set_value("interval")
         capture(f"{state}-members" if state == "edit-figure" else f"{state}-series", dialog)
         if state == "edit-figure":
             dialog._tabs.setCurrentIndex(2)
             capture("edit-figure-curves", dialog)
+            line_key = (7, "layer-8")
+            dialog._curve_editors.select(line_key)
+            editor = dialog._curve_editors.get(line_key)
+            page = dialog._curve_editors._pages[line_key]
+            dash = editor._style_fields["linestyle"]
+            if isinstance(dash, DashPatternField):
+                page.ensureWidgetVisible(dash._add, 0, 12)
+                capture("edit-figure-custom-dash", dialog)
+            markers = editor._line_markers
+            page.ensureWidgetVisible(markers.color, 0, 8)
+            capture("edit-figure-line-markers", dialog)
+            markers.marker.set_value(NO_MARKER)
+            capture("edit-figure-no-markers", dialog)
     elif state == "appearance":
         dialog = _child(window, PlotStyleDialog)
         settings = dialog.appearance.values()
@@ -150,6 +236,12 @@ def _capture_variants(window: MainWindow, state: str, capture: Callable[[str, QW
         for row, name in enumerate(("lines", "frame", "legend", "ticks"), start=1):
             sections.setCurrentRow(row)
             capture(f"appearance-{name}", dialog)
+        sections.setCurrentRow(1)
+        dialog.appearance.set_values({
+            **settings, "lines": {**settings.get("lines", {}), "marker": NO_MARKER, "marker_size": 5, "marker_color": "#1e40af"},
+        })
+        capture("appearance-no-markers", dialog)
+        dialog.appearance.set_values(settings)
         tabs = _child(dialog, QTabWidget, "plotStyleTabs")
         for index, name in enumerate(("x", "y-left", "y-right"), start=1):
             tabs.setCurrentIndex(index)
@@ -173,6 +265,7 @@ def _capture_variants(window: MainWindow, state: str, capture: Callable[[str, QW
         if first is not None and second is not None:
             second.setText(first.text())
         capture("derive-group-conflict", dialog)
+        _capture_sample_menu(dialog, "derive-sample-menu", capture)
     elif state == "collect":
         dialog = _child(window, CollectWizard)
         dialog.set_config_values("*.txt", 3, [("Time (s)", 1), ("Voltage (V)", 1)])

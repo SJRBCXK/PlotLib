@@ -11,6 +11,7 @@
     正数、偶数个，单位是线宽的倍数。
 标记
     ``'circle'``、``'square'``、``'triangle-up'``、``'triangle-down'``、``'diamond'``、``'cross'``、``'x'``。
+    折线和分组可用 ``'none'`` 隐藏折线标记。组样式用于散点时，``'none'`` 回退到默认散点标记。
 颜色
     CSS 颜色名（W3C 标准的 148 个，不区分大小写）；六位色号 ``'#rrggbb'``；三个 0~255 的整数 ``(r, g, b)``。
 纹理（柱状图）
@@ -58,6 +59,9 @@ MARKERS: dict[str, dict[str, str]] = {
     'cross':         {'matplotlib': '+', 'plotly': 'cross'},
     'x':             {'matplotlib': 'x', 'plotly': 'x'},
 }
+
+#: 显式关闭折线标记的取值。分组使用此值时，散点使用默认标记。
+NO_MARKER = 'none'
 
 # 柱状图的纹理：两个后端都能渲染的 7 种（matplotlib 3.10、Plotly 7 实测），'none' 表示清除纹理。
 # 纹理颜色跟随描边色（edge_color）；疏密用各后端的原生默认，两边不完全一样。
@@ -145,21 +149,35 @@ def check_linestyle(value) -> None:
     raise PlotlibTypeError('style.linestyle_type', value=value, choices=_words(LINESTYLES))
 
 
-def check_marker(value) -> None:
+def check_marker(value, *, allow_none: bool = False) -> None:
     """
-    校验标记：必须是标准词之一（见模块说明）。
+    校验标记名称是否属于支持的取值。
+
+    Parameters
+    ----------
+    value : str
+        标记名称，取值见模块说明。
+    allow_none : bool, default: False
+        为真时接受 `NO_MARKER`。折线与分组允许此值，散点样式使用默认的校验范围。
 
     Raises
     ------
     TypeError
-        不是字符串。
+        *value* 不是字符串。
     ValueError
-        不认识的标记词。
+        *value* 不在当前校验范围内。
+
+    Examples
+    --------
+    >>> from plotlib.style import NO_MARKER, check_marker
+    >>> check_marker("circle")
+    >>> check_marker(NO_MARKER, allow_none=True)
     """
+    words = (*MARKERS, NO_MARKER) if allow_none else tuple(MARKERS)
     if not isinstance(value, str):
-        raise PlotlibTypeError('style.marker_type', value=value, choices=_words(MARKERS))
-    if value not in MARKERS:
-        raise PlotlibValueError('style.marker_unknown', value=value, choices=_words(MARKERS))
+        raise PlotlibTypeError('style.marker_type', value=value, choices=_words(words))
+    if value not in words:
+        raise PlotlibValueError('style.marker_unknown', value=value, choices=_words(words))
 
 
 def check_color(value) -> None:
@@ -315,10 +333,21 @@ def check_line_style(style: LineStyle) -> None:
     """
     校验 `LineStyle` 的正数尺寸和通用样式取值。
 
+    Parameters
+    ----------
+    style : LineStyle
+        要校验的折线样式。对线色与标记颜色使用相同的颜色校验规则。
+
     Raises
     ------
     TypeError, ValueError
-        样式字段取值无效。异常消息包含字段名和原始值。
+        已指定的样式字段类型或取值无效。
+
+    Examples
+    --------
+    >>> from plotlib import LineStyle
+    >>> from plotlib.style import check_line_style
+    >>> check_line_style(LineStyle(marker="x", marker_color="red", marker_size=5))
     """
     _check_positive('width', style.width)
     _check_positive('marker_size', style.marker_size)
@@ -327,7 +356,9 @@ def check_line_style(style: LineStyle) -> None:
     if style.linestyle is not None:
         check_linestyle(style.linestyle)
     if style.marker is not None:
-        check_marker(style.marker)
+        check_marker(style.marker, allow_none=True)
+    if style.marker_color is not None:
+        check_color(style.marker_color)
 
 
 def translate_line_style(style: LineStyle, backend: Backend, dpi: float | None = None,
@@ -350,24 +381,40 @@ def translate_line_style(style: LineStyle, backend: Backend, dpi: float | None =
     Returns
     -------
     dict
-        matplotlib：``Line2D`` 的属性 ``linewidth``、``color``、``linestyle``、``marker``、``markersize``。
-        Plotly：trace 的扁平写法 ``line_width``、``line_color``、``line_dash``、``marker_symbol``、
-        ``marker_size``、``marker_color`` （点与线同色），可直接交给 ``go.Scatter(...)`` 或 ``trace.update(...)``。
+        Matplotlib 返回 ``Line2D`` 的属性。指定 ``marker_color`` 会设置等色的 ``markerfacecolor``
+        和 ``markeredgecolor``，分别覆盖实心形状的填色与线形标记的描边。``marker='none'`` 会覆盖
+        ``rcParams`` 中的默认标记。
+        Plotly 返回可传给 ``go.Scatter(...)`` 或 ``trace.update(...)`` 的扁平参数。标记颜色优先使用
+        指定的 ``marker_color``，省略时取已指定的线色。``marker='none'`` 时省略 ``marker_symbol``，
+        折线的 ``mode`` 由调用方设置。
 
     Raises
     ------
     ValueError
         Plotly 后端缺少 *dpi*，或样式字段取值无效。
+    TypeError
+        样式字段类型无效。
+
+    Examples
+    --------
+    >>> from plotlib import LineStyle
+    >>> from plotlib.style import translate_line_style
+    >>> translate_line_style(LineStyle(marker="none"), "matplotlib")
+    {'marker': 'none'}
     """
     check_backend(backend)
     check_line_style(style)
+    marker_color = None if style.marker_color is None else translate_color(style.marker_color, backend)
     if backend == 'matplotlib':
         native = {
             'linewidth': style.width,
             'color': None if style.color is None else translate_color(style.color, backend),
             'linestyle': None if style.linestyle is None else translate_linestyle(style.linestyle, backend),
-            'marker': None if style.marker is None else translate_marker(style.marker, backend),
+            'marker': None if style.marker is None else
+                      'none' if style.marker == NO_MARKER else translate_marker(style.marker, backend),
             'markersize': style.marker_size,
+            'markerfacecolor': marker_color,
+            'markeredgecolor': marker_color,
         }
         return {key: value for key, value in native.items() if value is not None}
 
@@ -380,9 +427,9 @@ def translate_line_style(style: LineStyle, backend: Backend, dpi: float | None =
         'line_color': color,
         'line_dash': None if style.linestyle is None else
                      translate_linestyle(style.linestyle, backend, linewidth=width if width is not None else dash_width),
-        'marker_symbol': None if style.marker is None else translate_marker(style.marker, backend),
+        'marker_symbol': None if style.marker in (None, NO_MARKER) else translate_marker(style.marker, backend),
         'marker_size': None if style.marker_size is None else translate_points(style.marker_size, dpi, backend),
-        'marker_color': color,
+        'marker_color': color if marker_color is None else marker_color,
     }
     return {key: value for key, value in native.items() if value is not None}
 

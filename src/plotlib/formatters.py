@@ -62,7 +62,7 @@ from .backends.plotly_styles import apply_ticks as apply_plotly_ticks
 from .backends.plotly_styles import _ERRORS_TRACE_ATTR, figure_dpi
 from .plot_spec import (_FORMATTER_BACKEND_ATTR, AxisStyle, BarStyle, FrameStyle, LegendStyle, LineStyle,
                         ScatterStyle, TickStyle)
-from .style import (HOLLOW_FILL, Backend, check_axis_style, check_backend, check_bar_style, check_frame,
+from .style import (HOLLOW_FILL, NO_MARKER, Backend, check_axis_style, check_backend, check_bar_style, check_frame,
                     check_legend_style, check_line_style, check_mapped_style, check_scatter_style, check_ticks,
                     remember_fill,
                     remembered_fill, translate_axis_style, translate_bar_style, translate_color, translate_frame,
@@ -247,14 +247,20 @@ def make_lines_formatter(style: LineStyle | None = None, custom: Iterable[Callab
 
     Notes
     -----
-    - ``color`` 统一设置该轴上折线的颜色，包括线条和标记。
-    - 对 Plotly 折线设置 ``marker`` 会启用带标记的折线模式。
-    - 散点用 `make_scatter_formatter`；同一根轴上有折线和散点时，两个回调各改各的。
+    - ``color`` 设置线色。随线色的标记会一同变色，指定 ``marker_color`` 可为标记独立配色。
+      Matplotlib 已明确设置的标记填色和描边由 ``marker_color`` 覆盖。
+    - 设置具体形状可为 Plotly 折线启用标记。``marker='none'`` 在两个后端都可关闭标记。
+    - 散点由 `make_scatter_formatter` 处理。
 
     Examples
     --------
-    >>> fmt = make_lines_formatter(LineStyle(width=1.5, linestyle='dash', marker='circle'))
-    >>> DataPlotter(data).plot(by='sample', formatters=AxesFormatter(lines=fmt))
+    >>> from matplotlib.lines import Line2D
+    >>> from plotlib import LineStyle, make_lines_formatter
+    >>> line = Line2D([0, 1], [0, 2], color="navy")
+    >>> color_markers = make_lines_formatter(LineStyle(marker="x", marker_color="red"))
+    >>> color_markers([line])
+    >>> line.get_marker(), line.get_markeredgecolor(), line.get_color()
+    ('x', 'red', 'navy')
     """
     check_backend(backend)
     style = style or LineStyle()
@@ -278,9 +284,11 @@ def make_lines_formatter(style: LineStyle | None = None, custom: Iterable[Callab
             # trace.figure 是它所在的图：按这张图的 dpi 把磅换成像素
             native = translate_line_style(style, 'plotly', figure_dpi(trace.figure))
             trace.update(**native)      # update 合并嵌套属性，没写的保持不变
-            # 写了标记时，让纯线条也显示标记
+            # 写了标记时，让纯线条也显示标记；写 'none' 时从 mode 里去掉 markers
             mode = str(trace.mode or "lines")
-            if style.marker is not None and "markers" not in mode:
+            if style.marker == NO_MARKER:
+                trace.mode = "+".join(part for part in mode.split("+") if part != "markers") or "lines"
+            elif style.marker is not None and "markers" not in mode:
                 trace.mode = mode + "+markers"
             for func in custom:
                 func(trace)

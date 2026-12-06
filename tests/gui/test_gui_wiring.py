@@ -651,7 +651,7 @@ def test_error_hook_survives_its_own_failures(workbench, monkeypatch):
 
 def test_plot_opens_windows_and_catalog_follows(workbench, tmp_path, monkeypatch):
     """
-    画完开这批的窗口、目录标出可见与当前；关掉窗口目录变「已关闭」，双击重开；隐藏后目录变「已隐藏」，双击恢复；删批次先关窗口再释放图。
+    画完开这批的窗口（整批打开，激活第一张）、目录标出可见与当前；关掉窗口目录变「已关闭」，双击重开；隐藏后目录变「已隐藏」，双击恢复；删批次先关窗口再释放图。
     窗口开关和隐藏仅更新对应目录行的状态，数据集改名触发整树刷新。
     """
     import matplotlib.pyplot as plt
@@ -677,9 +677,9 @@ def test_plot_opens_windows_and_catalog_follows(workbench, tmp_path, monkeypatch
         return [root.child(i).data(0, Qt.ItemDataRole.AccessibleTextRole).rsplit(" · ", 1)[1]
                 for i in range(root.childCount())]
 
-    titles = [ui_text('figure.window_title', id=batch_id, title=f"S{i}") for i in range(3)]
+    titles = [f"[{ui_text('figure.batch_tag', id=batch_id)}] S{i}" for i in range(3)]      # 批号徽标 + 纯图名
     assert set(windows()) == set(titles)
-    assert row_states() == [ui_text('result.open'), ui_text('result.open'), ui_text('result.active')]
+    assert row_states() == [ui_text('result.active'), ui_text('result.open'), ui_text('result.open')]  # 激活第一张
     assert windows()[titles[2]].findChild(FigureCanvasQTAgg).figure is figures[2].fig
 
     rebuilds = []
@@ -711,6 +711,112 @@ def test_plot_opens_windows_and_catalog_follows(workbench, tmp_path, monkeypatch
     window.result_tree.delete_batch_requested.emit(batch_id)
     assert windows() == {} and session.batches == {}
     assert not open_figures & {id(plt.figure(num)) for num in plt.get_fignums()}     # 图已交还 pyplot 关闭
+
+
+def test_catalog_bulk_deletes_and_group_values(workbench, tmp_path, monkeypatch):
+    """
+    三个目录的多选动作（面板已确认过）：
+    - 多组查看数值：按组合并样品（去重），打开一次预览并预选；
+    - 删除多个分组、多批、多个数据集：各走 Session 的批量入口，成功后状态栏报数量；
+      数据集还被批次引用时整次拒绝、报错，什么都不删；
+    - 删多批前先关掉这些批的窗口，开着的批次编辑、单图编辑窗口跟着关；
+    - 删多个数据集后，显示其中一个的数据预览清空。
+    """
+    from plotlib_gui.panels.figure_edit import FigureEditDialog
+
+    session, window = workbench
+    messages = []
+    show_message = window.status_strip.show_message
+    monkeypatch.setattr(window.status_strip, 'show_message',
+                        lambda text, level='info', details='': (messages.append((level, text)),
+                                                                show_message(text, level, details)))
+    for name in 'abc':
+        window.open_data_requested.emit(data_file(tmp_path, f"{name}.csv"), 4)
+    a, b, c = session.datasets
+    add_groups(session, a, {'A': {'num': [0]}, 'B': {'num': [2, 0]}, 'C': {'num': [1]}})
+
+    window.group_list.values_many_requested.emit(a, ['B', 'A'])
+    [preview] = open_dialogs(window, DataPreview)
+    assert preview._sample.selected() == {0, 2}
+    window.group_list.delete_many_requested.emit(a, ['A', 'C'])
+    assert session.entry(a).groups.names == ['B']
+    assert messages[-1] == ('success', ui_count('status.groups_deleted', 2))
+
+    b1 = session.plot(CurveRequest(dataset_id=b, by='sample'))
+    b2 = session.plot(CurveRequest(dataset_id=c))
+    window.result_tree.open_many_requested.emit([(b1, 0), (b1, 1), (b2, 'main')])
+    window.result_tree.edit_batch_requested.emit(b1)
+    window.result_tree.edit_figure_requested.emit(b2, 'main')
+    assert open_dialogs(window, CurvePlotForm) and open_dialogs(window, FigureEditDialog)
+    window.dataset_list.preview_requested.emit(c)
+
+    def visible_windows():
+        QApplication.processEvents()
+        return [w for w in window.mdi_area.subWindowList() if w.isVisible()]
+
+    window.dataset_list.delete_many_requested.emit([b, c])          # 两个都被批次引用：整次拒绝
+    assert list(session.datasets) == [a, b, c] and messages[-1][0] == 'error'
+    opened = visible_windows()
+    window.result_tree.delete_batches_requested.emit([b1, 99])      # 混进不存在的批次：先查再关窗，正常批次的窗口不动
+    assert list(session.batches) == [b1, b2] and visible_windows() == opened and messages[-1][0] == 'error'
+    for dialog in open_dialogs(window, ErrorDialog):
+        dialog.close()
+
+    window.result_tree.delete_batches_requested.emit([b1, b2])
+    QApplication.processEvents()
+    assert session.batches == {} and [w for w in window.mdi_area.subWindowList() if w.isVisible()] == []
+    assert open_dialogs(window, CurvePlotForm) == [] and open_dialogs(window, FigureEditDialog) == []
+    assert messages[-1] == ('success', ui_count('status.batches_deleted', 2))
+
+    window.dataset_list.delete_many_requested.emit([b, c])
+    assert list(session.datasets) == [a] and preview._dataset_id is None
+    assert messages[-1] == ('success', ui_count('status.datasets_deleted', 2))
+
+
+@pytest.mark.filterwarnings("ignore:More than 20 figures:RuntimeWarning")    # 故意画超过上限的张数
+def test_catalog_window_actions_keep_the_limit(workbench, tmp_path, monkeypatch):
+    """
+    目录整批打开、隐藏、关闭窗口：超过同时可见的上限时只开目录顺序的前若干张，状态栏说明开了几张、共选几张；
+    做完激活第一张；每次整批动作目录的窗口状态只刷新一次。
+    """
+    session, window = workbench
+    messages = []
+    show_message = window.status_strip.show_message
+    monkeypatch.setattr(window.status_strip, 'show_message',
+                        lambda text, level='info', details='': (messages.append((level, text)),
+                                                                show_message(text, level, details)))
+    refreshes = []
+    set_window_states = window.result_tree.set_window_states
+    monkeypatch.setattr(window.result_tree, 'set_window_states',
+                        lambda *args: (refreshes.append(1), set_window_states(*args)))
+    t = np.arange(4.0)
+    total = wiring_module.WINDOW_LIMIT + 2
+    samples = {f"S{i}": np.column_stack([t, (i + 1) * t, np.cos(t + i)]).tolist() for i in range(total)}
+    session.load(str(write_samples_file(tmp_path / "many.csv", ["t(s)", "V(V)", "I(A)"], samples)), 4)
+    batch_id = session.plot(CurveRequest(dataset_id=1, by='sample'))
+    targets = [(batch_id, key) for key in session.batches[batch_id].figures]
+
+    def visible():
+        QApplication.processEvents()
+        return [w.windowTitle() for w in window.mdi_area.subWindowList() if w.isVisible()]
+
+    def title(key):
+        return f"[{ui_text('figure.batch_tag', id=batch_id)}] S{key}"
+
+    steps = [
+        (window.result_tree.open_many_requested, targets, wiring_module.WINDOW_LIMIT),
+        (window.result_tree.hide_many_requested, targets[:5], wiring_module.WINDOW_LIMIT - 5),
+        (window.result_tree.close_many_requested, targets, 0),
+    ]
+    for signal, keys, shown in steps:
+        refreshes.clear()
+        signal.emit(keys)
+        assert len(visible()) == shown and len(refreshes) == 1, signal
+        if signal is window.result_tree.open_many_requested:
+            assert set(visible()) == {title(key) for _, key in targets[:wiring_module.WINDOW_LIMIT]}
+            assert window.mdi_area.currentSubWindow().windowTitle() == title(targets[0][1])
+            assert messages[-1] == ('info', ui_text('status.windows_limited', shown=wiring_module.WINDOW_LIMIT,
+                                                    total=total))
 
 
 def test_reorder_dialog_derives_dataset(workbench, tmp_path, monkeypatch):
@@ -844,9 +950,46 @@ def figure_canvases(window):
     return [canvas.figure for sub in window.mdi_area.subWindowList() for canvas in sub.findChildren(FigureCanvasQTAgg)]
 
 
+def test_window_menu_locates_edit_sections(workbench, tmp_path, monkeypatch):
+    """
+    图窗右键的「定位编辑」：接线按图种给可直达的大类（曲线图、柱状图各一套，Plotly「全部页」先选页，不给）；
+    选一项打开或提起这张图的单图编辑窗口并切到那一类，同一张图只开一个窗口。网页视图换成替身。
+    """
+    from PySide6.QtWidgets import QWidget
+
+    from plotlib_gui.figure_windows import FigureWindows
+    from plotlib_gui.panels.figure_edit import FigureEditDialog
+    from plotlib_gui.panels.figure_window import FigureWindow
+    from plotlib_gui.requests import BarRequest
+
+    monkeypatch.setattr(FigureWindows, '_web_view', lambda self, window_id, title, figure, initial_page=None: QWidget())
+    session, window = workbench
+    session.load(data_file(tmp_path, 'a.csv'), columns_per_sample=4)
+    curves = session.plot(CurveRequest(dataset_id=1, by='sample'))
+    bars = session.plot(BarRequest(dataset_id=1, reduce='mean'))
+    pages = session.plot(CurveRequest(dataset_id=1, by='sample', backend='plotly'))
+    [bar_key] = session.batches[bars].figures
+    window.result_tree.open_many_requested.emit([(curves, 0), (bars, bar_key), (pages, None)])
+    QApplication.processEvents()
+
+    def figure_window(batch_id) -> FigureWindow:
+        tag = f"[{ui_text('figure.batch_tag', id=batch_id)}] "
+        return next(w for w in window.mdi_area.subWindowList()
+                    if isinstance(w, FigureWindow) and w.windowTitle().startswith(tag))
+
+    assert [figure_window(b)._edit_sections for b in (curves, bars, pages)] == [
+        ('page', 'axes', 'appearance', 'members', 'curves'), ('page', 'axes', 'appearance', 'bars'), ()]
+
+    curve_window = figure_window(curves)
+    for section, tab in (('curves', 2), ('axes', 0), ('members', 1)):
+        curve_window.edit_section_requested.emit(curve_window._window_id, section)
+        [dialog] = open_dialogs(window, FigureEditDialog)
+        assert dialog._tabs.currentIndex() == tab, section
+
+
 def test_figure_editor_applies_and_refreshes_window(workbench, tmp_path, monkeypatch):
     """
-    结果目录或图窗的「编辑」打开单图编辑窗口，同一张图只开一个。应用成功后 Session 改好、图窗原位换成新图、
+    结果目录或图窗右键的「编辑单图」打开单图编辑窗口，同一张图只开一个。应用成功后 Session 改好、图窗原位换成新图、
     编辑窗口按新版本回填；修改不合法时交给编辑窗口定位（保留草稿），不弹错误框，什么都不变；撤销回到上一步。
     """
     from plotlib_gui.panels.figure_edit import FigureEditDialog
@@ -858,7 +1001,7 @@ def test_figure_editor_applies_and_refreshes_window(workbench, tmp_path, monkeyp
     window.result_tree.edit_figure_requested.emit(batch_id, 1)
     [dialog] = open_dialogs(window, FigureEditDialog)
     [sub] = window.mdi_area.subWindowList()
-    next(button for button in sub.findChildren(QPushButton) if button.text() == ui_text('edit.figure')).click()
+    next(action for action in sub._context_menu().actions() if action.text() == ui_text('edit.figure')).trigger()  # 图窗右键
     assert open_dialogs(window, FigureEditDialog) == [dialog]
 
     target = {'batch_id': batch_id, 'revision': 0, 'ref': {'kind': 'sample', 'key': 1}}

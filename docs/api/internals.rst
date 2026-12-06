@@ -59,6 +59,13 @@
 绘图结果提交成功后，接线层更新目录、刷新图窗及编辑表单。Plotly 独立翻页按真实图键恢复当前页，
 累积合成不兼容时为旧画面显示过时提示。
 
+批量图窗动作使用有序的 ``(批次编号, 图键)``。Plotly 的「全部页」以 ``None`` 作为图键。
+图窗管理器在一次动作结束后集中通知目录更新。批量删除先校验所有目标，再一次提交会话状态。
+关闭图窗时释放窗口内容，批次结果仍由会话持有。
+
+编组工作台与单图编辑使用同一自定义虚线控件。控件把交替的虚线长度与间隙提交为 ``linestyle`` 元组。
+图窗的「定位编辑」发送稳定的章节键，接线层可在已打开的编辑窗切换页面并保留草稿。
+
 组件画廊与整窗预览在 ``gui_preview/``，实验脚本在 ``scripts/``，Qt 预处理工具在
 ``tools/``。内核、预处理、桌面和独立工具的测试放在 ``tests/kernel/``、``tests/prep/``、
 ``tests/gui/`` 和 ``tests/tools/``。
@@ -99,6 +106,7 @@ style：翻译层
 
 .. automodule:: plotlib.style
    :members:
+   :exclude-members: NO_MARKER, check_marker, check_line_style, translate_line_style
    :no-index-entry:
 
 backends：后端

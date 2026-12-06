@@ -21,7 +21,7 @@ from plotlib_gui.session import Session
 
 FULL_APPEARANCE = PlotAppearanceSettings(
     cmap='viridis', font_family='Times New Roman', font_size=18, font_weight='normal',
-    lines=LineStyle(width=2.0, linestyle=(3.0, 5.0), marker='circle', marker_size=6.0),
+    lines=LineStyle(width=2.0, linestyle=(3.0, 5.0), marker='circle', marker_size=6.0, marker_color=(255, 0, 0)),
     frame=FrameStyle(width=1.5, top=False, right=False),
     legend=LegendStyle(position='upper left', font_size=12.0, frame=False, draggable=True),
     ticks=TickStyle(direction='in', length=6.0, minor=True, minor_labels='short', label_font='Arial', label_size=14.0),
@@ -99,6 +99,7 @@ def test_figure_patch_from_edit_values():
     - 缺键是没改（``_UNSET``），None 是清除单图修改，``''`` 是隐藏；
     - list 转成 tuple；轴和颜色条范围的 ``(None, None)`` 原样保留，表示两端自动，不当成没填；
     - 曲线样式按图层画法选 ``LineStyle`` 或 ``ScatterStyle``（标识不在这批图里时按折线，由编辑器报目标不在）；
+      折线的 ``marker='none'`` 和 ``marker_color`` 原样带上；
     - 图的身份和表单值来回转换。
     """
     from plotlib.figure_editor import (AppearanceChanges, BarChanges, CurveChanges, FigureChanges, FigurePatch,
@@ -114,7 +115,8 @@ def test_figure_patch_from_edit_values():
         'members': [{'sample': 0, 'rows': (2, 8), 'color': [0, 0, 255]}, {'sample': 2, 'rows': None}],
         'curves': [{'sample': 0, 'layer': 'L1', 'style': {'width': 2.0, 'color': 'red'}, 'label': ''},
                    {'sample': 0, 'layer': 'L2', 'style': {'marker': 'square', 'filled': False}},
-                   {'sample': 0, 'layer': 'L9', 'style': None}],
+                   {'sample': 0, 'layer': 'L9', 'style': None},
+                   {'sample': 1, 'layer': 'L1', 'style': {'marker': 'none', 'marker_color': [0, 0, 255]}}],
         'bars': [{'series': 'channel', 'key': 1, 'style': {'hatch': 'dot', 'edge_color': [0, 0, 0]}, 'label': None}],
     }
     assert figure_patch(values, {'L1': 'line', 'L2': 'scatter'}) == FigurePatch(
@@ -127,7 +129,8 @@ def test_figure_patch_from_edit_values():
         members=(MemberChanges(sample=0, rows=(2, 8), color=(0, 0, 255)), MemberChanges(sample=2, rows=None)),
         curves=(CurveChanges(sample=0, layer='L1', style=LineStyle(width=2.0, color='red'), label=''),
                 CurveChanges(sample=0, layer='L2', style=ScatterStyle(marker='square', filled=False)),
-                CurveChanges(sample=0, layer='L9', style=None)),
+                CurveChanges(sample=0, layer='L9', style=None),
+                CurveChanges(sample=1, layer='L1', style=LineStyle(marker='none', marker_color=(0, 0, 255)))),
         bars=(BarChanges(series='channel', key=1, style=BarStyle(hatch='dot', edge_color=(0, 0, 0)), label=None),))
     assert figure_patch({}, {}) == FigurePatch()
 
@@ -162,6 +165,8 @@ def test_converted_requests_plot(tmp_path):
         CurveRequest(dataset_id=dataset_id, by='sample', plot_appearance=FULL_APPEARANCE,
                      layers=(Layer(0, 1), Layer(0, 2, kind='scatter', side='right',
                                                 mapping=ScatterMap(color=1, size_range=(3.0, 9.0))))),
+        CurveRequest(dataset_id=dataset_id, plot_appearance=replace(           # 折线的「无」标记和标记颜色
+            FULL_APPEARANCE, lines=LineStyle(marker='none', marker_color='red'))),
         BarRequest(dataset_id=dataset_id, channels=(1, 2), reduce='mean', errors='std',
                    styles=((1, BarStyle(color=(0, 128, 255))),)),
     ]

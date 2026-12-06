@@ -617,6 +617,49 @@ def test_global_marker(eis_dataset, backend):
 
 
 @BACKENDS
+def test_group_no_marker_on_lines_and_scatter(eis_dataset, backend):
+    """
+    全局标记是菱形，组 A 写 'none'：A 的折线不画标记，B 仍是菱形（'none' 盖过全局）；
+    同一份分组画散点时，A 回到散点默认的圆点（组的 'none' 只管折线，散点不能没有点）。
+    """
+    groups = Group(eis_dataset, {'A': {'num': [0], 'marker': 'none'}, 'B': {'num': [1, 2]}})
+    plotter = DataPlotter(eis_dataset, groups=groups, backend=backend, lines=LineStyle(marker='diamond'))
+    grouped = plotter.plot(by='group', merge_groups=True)['main']
+    scatter = plotter.plot(Layer(kind='scatter'), by='group', merge_groups=True)['main'].artist(0)
+    if backend == 'matplotlib':
+        from matplotlib.markers import MarkerStyle
+        assert [grouped.artist(k).get_marker() for k in (0, 1)] == ['none', 'D']
+        circle = MarkerStyle('o')
+        expected = circle.get_path().transformed(circle.get_transform())
+        np.testing.assert_allclose(np.asarray(scatter.get_paths()[0].vertices), np.asarray(expected.vertices))
+    else:
+        assert [grouped.artist(k).mode for k in (0, 1)] == ['lines', 'lines+markers']
+        assert (scatter.mode, scatter.marker.symbol) == ('markers', 'circle')
+
+
+@BACKENDS
+def test_line_marker_color(eis_dataset, backend):
+    """
+    全局 marker_color：折线的标记都是这个颜色（cross、x 这类线形标记也是），线仍按样品配色；
+    散点图层不受影响（Plotly 的模板不能把它带到散点上）。
+    """
+    from matplotlib.colors import to_hex
+
+    plotter = DataPlotter(eis_dataset, backend=backend, lines=LineStyle(marker='x', marker_color='red'))
+    lines = plotter.plot()['main'].artists
+    scatter = plotter.plot(Layer(kind='scatter'))['main'].artist(0)
+    if backend == 'matplotlib':
+        assert {(to_hex(line.get_markerfacecolor()), to_hex(line.get_markeredgecolor())) for line in lines} == \
+            {('#ff0000', '#ff0000')}
+        assert len({to_hex(line.get_color()) for line in lines}) == 3
+        assert to_hex(scatter.get_facecolor()[0]) != '#ff0000'
+    else:
+        assert [trace.marker.color for trace in lines] == ['red'] * 3
+        assert len({trace.line.color for trace in lines}) == 3
+        assert scatter.marker.color != 'red'
+
+
+@BACKENDS
 def test_backend_rejects_unknown_layout_and_kind(backend):
     """两个后端均拒绝无效的版式和画法。"""
     from plotlib.backends import get_backend

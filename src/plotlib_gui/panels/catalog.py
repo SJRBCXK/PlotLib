@@ -7,7 +7,10 @@ from collections.abc import Mapping, Sequence
 
 from PySide6.QtCore import (
     QEvent,
+    QItemSelectionModel,
+    QMetaMethod,
     QModelIndex,
+    QObject,
     QPersistentModelIndex,
     QPoint,
     QPointF,
@@ -17,9 +20,11 @@ from PySide6.QtCore import (
     QSize,
     Qt,
     Signal,
+    SignalInstance,
 )
-from PySide6.QtGui import QColor, QFont, QIcon, QKeyEvent, QMouseEvent, QPainter, QPalette, QPen, QPolygonF
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QKeyEvent, QMouseEvent, QPainter, QPalette, QPen, QPolygonF
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QFrame,
     QHBoxLayout,
@@ -35,6 +40,7 @@ from PySide6.QtWidgets import (
     QStyledItemDelegate,
     QTreeWidget,
     QTreeWidgetItem,
+    QTreeWidgetItemIterator,
     QVBoxLayout,
     QWidget,
 )
@@ -42,7 +48,24 @@ from PySide6.QtWidgets import (
 from plotlib_gui.i18n import ui_count, ui_text
 from plotlib_gui.panels.form_fields import style_icon
 from plotlib_gui.theme.qt_theme import ElidedLabel, make_label, plain_tooltip, render_hidpi_icon
-from plotlib_gui.view_types import DatasetItem, FigureKey, GroupItem, ResultItem, SampleItem, WindowState
+from plotlib_gui.view_types import (
+    DatasetItem, ExportScope, FigureKey, GroupItem, ResultExportSelection, ResultItem, ResultWindowKey, SampleItem, WindowState,
+)
+
+
+def _connected(owner: QObject, signal: SignalInstance) -> bool:
+    return owner.isSignalConnected(QMetaMethod.fromSignal(signal))
+
+
+def _right_mouse(event: QEvent | None) -> bool:
+    return isinstance(event, QMouseEvent) and event.button() == Qt.MouseButton.RightButton
+
+
+def _select_context_row(view: QAbstractItemView, position: QPoint):
+    index = view.indexAt(position)
+    selection = view.selectionModel()
+    if index.isValid() and not selection.isSelected(index):
+        selection.setCurrentIndex(index, QItemSelectionModel.SelectionFlag.ClearAndSelect)
 
 
 def _removal_dialog(parent: QWidget, title: str, prompt: str, note: str) -> QMessageBox:
@@ -72,8 +95,67 @@ def _confirmed_removal(dialog: QMessageBox) -> bool:
     return confirmed
 
 
+def _many_removal_dialog(parent: QWidget, kind: str, labels: Sequence[str], note: str) -> QMessageBox:
+    """预览删除目标，长清单在同一确认框内展开。"""
+    count = len(labels)
+    preview = "\n".join(labels[:8])
+    if count > 8:
+        preview += "\n" + ui_text("catalog.more_targets", count=count - 8)
+    title = ui_count(f"{kind}.delete_many", count)
+    dialog = _removal_dialog(parent, title, f"{title}\n\n{preview}", note)
+    if count > 8:
+        dialog.setDetailedText("\n".join(labels))
+        details = next(button for button in dialog.buttons() if dialog.buttonRole(button) == QMessageBox.ButtonRole.ActionRole)
+        expanded = False
+
+        def update_details_label():
+            label = ui_text("catalog.details_hide" if expanded else "catalog.details_show")
+            details.setText(label)
+            details.setAccessibleName(label)
+
+        def toggle_details_label():
+            nonlocal expanded
+            expanded = not expanded
+            # Qt 先切换详情区及文字，再覆盖为应用语言的文案。
+            update_details_label()
+
+        update_details_label()
+        details.clicked.connect(toggle_details_label)
+    return dialog
+
+
 class _CatalogTree(QTreeWidget):
     enter_pressed = Signal()
+    delete_pressed = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+
+    def selectionCommand(self, index: QModelIndex | QPersistentModelIndex, event: QEvent | None = None):
+        if _right_mouse(event):
+            return QItemSelectionModel.SelectionFlag.NoUpdate
+        return super().selectionCommand(index, event)
+
+    def selected_in_order(self) -> list[QTreeWidgetItem]:
+        """按树中顺序取所选条目，包括折叠分支中保留的选择。"""
+        iterator = QTreeWidgetItemIterator(self, QTreeWidgetItemIterator.IteratorFlag.Selected)
+        items = []
+        while (item := iterator.value()) is not None:
+            items.append(item)
+            iterator += 1
+        return items
+
+    def restore_selection[K](self, items: Mapping[K, QTreeWidgetItem], selected: Sequence[K], current: K | None):
+        """重建后按稳定键恢复选区和独立的焦点项。"""
+        surviving = [items[key] for key in selected if key in items]
+        focus = items.get(current) if current is not None else None
+        if focus is None and surviving:
+            focus = surviving[0]
+        if focus is not None:
+            self.setCurrentItem(focus, 0, QItemSelectionModel.SelectionFlag.NoUpdate)
+        for item in surviving:
+            item.setSelected(True)
 
     def drawBranches(self, painter: QPainter, rect: QRect, index: QModelIndex | QPersistentModelIndex):
         """延续目录行的底色与分隔线，只在当前层级的缩进格画箭头。"""
@@ -100,9 +182,10 @@ class _CatalogTree(QTreeWidget):
         painter.restore()
 
     def keyPressEvent(self, event: QKeyEvent):
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Delete):
             if not event.isAutoRepeat():
-                self.enter_pressed.emit()
+                signal = self.delete_pressed if event.key() == Qt.Key.Key_Delete else self.enter_pressed
+                signal.emit()
             event.accept()
             return
         super().keyPressEvent(event)
@@ -121,10 +204,12 @@ class DataSetList(QWidget):
     manage_groups_requested = Signal(int)
     new_group_requested = Signal(int)
     delete_requested = Signal(int)
+    delete_many_requested = Signal(list)
 
     def __init__(self):
         super().__init__()
         self._items: dict[int, QTreeWidgetItem] = {}
+        self._last_current: int | None = None
 
         self._tree = _CatalogTree()
         self._tree.setObjectName("datasetTree")
@@ -149,13 +234,17 @@ class DataSetList(QWidget):
         layout.addWidget(self._content)
 
         self._tree.itemSelectionChanged.connect(self._emit_current)
+        self._tree.currentItemChanged.connect(self._emit_current)
         self._tree.itemDoubleClicked.connect(self._preview_item)
         self._tree.enter_pressed.connect(self._preview_selection)
+        self._tree.delete_pressed.connect(self._delete_selection)
         self._tree.customContextMenuRequested.connect(self._context_menu)
 
     def set_datasets(self, datasets: Sequence[DatasetItem]):
-        """重建数据集树，并尽量保留按编号识别的当前项。"""
-        current_id = self.current_id()
+        """重建数据集树，静默恢复所选编号及焦点。"""
+        focus = self._tree.currentItem()
+        focused_id = focus.data(0, Qt.ItemDataRole.UserRole) if focus is not None else None
+        selected = self._selected_ids()
         expanded = {dataset_id: item.isExpanded() for dataset_id, item in self._items.items()}
         with QSignalBlocker(self._tree):
             self._tree.clear()
@@ -180,9 +269,10 @@ class DataSetList(QWidget):
 
             for dataset_id, item in self._items.items():
                 item.setExpanded(expanded.get(dataset_id, True))
+            self._tree.restore_selection(self._items, selected, focused_id)
 
         self._content.setCurrentWidget(self._tree if self._items else self._empty)
-        self.set_current(current_id)
+        self._last_current = self.current_id()
 
     def set_current(self, dataset_id: int | None):
         """静默切换当前数据集，传入 None 时清除选择。"""
@@ -192,16 +282,25 @@ class DataSetList(QWidget):
                 self._tree.setCurrentIndex(self._tree.rootIndex())
                 self._tree.clearSelection()
             else:
-                self._tree.setCurrentItem(item)
+                self._tree.setCurrentItem(item, 0, QItemSelectionModel.SelectionFlag.ClearAndSelect)
                 self._tree.scrollToItem(item)
+        self._last_current = self.current_id()
 
     def current_id(self) -> int | None:
-        """返回当前选择的数据集编号或 None。"""
-        items = self._tree.selectedItems()
-        return items[0].data(0, Qt.ItemDataRole.UserRole) if items else None
+        """返回选中的焦点项，焦点在选区外时取目录首个选中项。"""
+        focus = self._tree.currentItem()
+        if focus is not None and focus.isSelected():
+            return focus.data(0, Qt.ItemDataRole.UserRole)
+        return next(iter(self._selected_ids()), None)
+
+    def _selected_ids(self) -> list[int]:
+        return [item.data(0, Qt.ItemDataRole.UserRole) for item in self._tree.selected_in_order()]
 
     def _emit_current(self):
-        self.current_changed.emit(self.current_id())
+        current = self.current_id()
+        if current != self._last_current:
+            self._last_current = current
+            self.current_changed.emit(current)
 
     def _preview_item(self, item: QTreeWidgetItem):
         self.preview_requested.emit(item.data(0, Qt.ItemDataRole.UserRole))
@@ -215,9 +314,11 @@ class DataSetList(QWidget):
         item = self._tree.itemAt(position)
         if item is None:
             return
-        dataset_id = item.data(0, Qt.ItemDataRole.UserRole)
-        self._tree.setCurrentItem(item)
-        menu = self._dataset_menu(dataset_id)
+        _select_context_row(self._tree, position)
+        selected = self._selected_ids()
+        if not selected:
+            return
+        menu = self._dataset_menu(selected[0]) if len(selected) == 1 else self._datasets_menu(selected)
         menu.exec(self._tree.viewport().mapToGlobal(position))
         menu.deleteLater()
 
@@ -231,13 +332,20 @@ class DataSetList(QWidget):
         menu.addAction(ui_text("catalog.delete_dataset"), lambda: self._confirm_delete(dataset_id))
         return menu
 
+    def _datasets_menu(self, dataset_ids: list[int]) -> QMenu:
+        menu = QMenu(self)
+        delete = menu.addAction(ui_count("catalog.delete_many", len(dataset_ids)),
+                                lambda: self._confirm_delete_many(dataset_ids))
+        delete.setEnabled(_connected(self, self.delete_many_requested))
+        return menu
+
     def _manage_groups(self, dataset_id: int):
         item = self._items.get(dataset_id)
         if item is not None:
             self._tree.setCurrentItem(item)
             self.manage_groups_requested.emit(dataset_id)
 
-    def _delete_confirmation(self, dataset_id: int) -> QMessageBox:
+    def _dataset_label(self, dataset_id: int) -> str:
         item = self._items[dataset_id]
         name = item.text(0)
         source = item.data(0, _DATASET_SOURCE_ROLE)
@@ -246,14 +354,33 @@ class DataSetList(QWidget):
                for other_id, other in self._items.items()):
             label = ui_text("catalog.dataset_with_id", name=label, id=dataset_id)
 
+        return label
+
+    def _delete_confirmation(self, dataset_id: int) -> QMessageBox:
         return _removal_dialog(self, ui_text("catalog.delete_dataset_title"),
-                               ui_text("catalog.delete_dataset_prompt", dataset=label), ui_text("catalog.delete_dataset_note"))
+                               ui_text("catalog.delete_dataset_prompt", dataset=self._dataset_label(dataset_id)),
+                               ui_text("catalog.delete_dataset_note"))
 
     def _confirm_delete(self, dataset_id: int):
         if dataset_id not in self._items:
             return
         if _confirmed_removal(self._delete_confirmation(dataset_id)):
             self.delete_requested.emit(dataset_id)
+
+    def _confirm_delete_many(self, dataset_ids: list[int]):
+        if not _connected(self, self.delete_many_requested) or not self._items.keys() >= set(dataset_ids):
+            return
+        labels = [self._dataset_label(dataset_id) for dataset_id in dataset_ids]
+        dialog = _many_removal_dialog(self, "catalog", labels, ui_text("catalog.delete_dataset_note"))
+        if _confirmed_removal(dialog):
+            self.delete_many_requested.emit(dataset_ids)
+
+    def _delete_selection(self):
+        selected = self._selected_ids()
+        if len(selected) == 1:
+            self._confirm_delete(selected[0])
+        elif selected:
+            self._confirm_delete_many(selected)
 
 
 # Groups
@@ -377,12 +504,19 @@ class _GroupSummaryMember(QStyledItemDelegate):
 class _GroupRows(QListWidget):
     edit_requested = Signal(str)
     delete_requested = Signal(str)
+    delete_pressed = Signal()
 
     def __init__(self):
         super().__init__()
         self._pressed_remove = QPersistentModelIndex()
         self.hovered_removal = QPersistentModelIndex()
         self.setMouseTracking(True)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+
+    def selectionCommand(self, index: QModelIndex | QPersistentModelIndex, event: QEvent | None = None):
+        if _right_mouse(event):
+            return QItemSelectionModel.SelectionFlag.NoUpdate
+        return super().selectionCommand(index, event)
 
     def _item_at_delete(self, point: QPoint) -> QListWidgetItem | None:
         item = self.itemAt(point)
@@ -445,12 +579,15 @@ class _GroupRows(QListWidget):
             super().mouseDoubleClickEvent(event)
 
     def keyPressEvent(self, event: QKeyEvent):
-        item = self.currentItem()
-        if item is not None and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Delete):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Delete):
             event.accept()
             if not event.isAutoRepeat():
-                signal = self.delete_requested if event.key() == Qt.Key.Key_Delete else self.edit_requested
-                signal.emit(item.text())
+                if event.key() == Qt.Key.Key_Delete:
+                    self.delete_pressed.emit()
+                else:
+                    items = self.selectedItems()
+                    if len(items) == 1:
+                        self.edit_requested.emit(items[0].text())
         else:
             super().keyPressEvent(event)
 
@@ -459,7 +596,9 @@ class GroupList(QWidget):
     """按当前数据集显示分组及其样式小样。"""
     edit_requested = Signal(int, str)
     delete_requested = Signal(int, str)
+    delete_many_requested = Signal(int, list)
     values_requested = Signal(int, str)
+    values_many_requested = Signal(int, list)
     new_group_requested = Signal(int)
 
     def __init__(self):
@@ -479,6 +618,7 @@ class GroupList(QWidget):
         self._list.customContextMenuRequested.connect(self._show_group_menu)
         self._list.edit_requested.connect(self._edit_group)
         self._list.delete_requested.connect(self._delete_group)
+        self._list.delete_pressed.connect(self._delete_selection)
         self._empty = make_label("", "empty")
         self._empty.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         self._content = QStackedWidget()
@@ -537,14 +677,19 @@ class GroupList(QWidget):
 
     def set_groups(self, dataset_id: int | None, groups: Sequence[GroupItem]):
         """以指定数据集为上下文更新分组列表。"""
-        current = self._selected_name() if dataset_id == self._dataset_id else None
-        if dataset_id != self._dataset_id:
+        same_dataset = dataset_id == self._dataset_id
+        current_item = self._list.currentItem() if same_dataset else None
+        current = current_item.text() if current_item is not None else None
+        selected = set(self._selected_names()) if same_dataset else set()
+        if not same_dataset:
             self._sample_names.clear()
         self._dataset_id = dataset_id
         self._groups = {group["name"]: group for group in groups}
         with QSignalBlocker(self._list):
             self._list._set_delete_hover(QPersistentModelIndex())
             self._list.clear()
+            restored: list[QListWidgetItem] = []
+            focus = None
             if dataset_id is not None:
                 for group in groups:
                     name = group["name"]
@@ -560,7 +705,15 @@ class GroupList(QWidget):
                     item.setData(Qt.ItemDataRole.AccessibleTextRole, accessible_text)
                     self._list.addItem(item)
                     if name == current:
-                        self._list.setCurrentItem(item)
+                        focus = item
+                    if name in selected:
+                        restored.append(item)
+                if focus is None and restored:
+                    focus = restored[0]
+                if focus is not None:
+                    self._list.setCurrentItem(focus, QItemSelectionModel.SelectionFlag.NoUpdate)
+                for item in restored:
+                    item.setSelected(True)
 
         self._empty.setText(ui_text("common.select_dataset_first") if dataset_id is None else ui_text("groups.empty"))
         self._content.setCurrentWidget(self._list if self._list.count() else self._empty)
@@ -573,20 +726,28 @@ class GroupList(QWidget):
         self._refresh_summary()
 
     def _selected_name(self) -> str | None:
-        items = self._list.selectedItems()
-        return items[0].text() if items else None
+        focus = self._list.currentItem()
+        return focus.text() if focus is not None and focus.isSelected() else next(iter(self._selected_names()), None)
+
+    def _selected_names(self) -> list[str]:
+        items = (self._list.item(row) for row in range(self._list.count()))
+        return [item.text() for item in items if item.isSelected()]
 
     def _refresh_summary(self):
-        name = self._selected_name()
-        group = self._groups.get(name) if name is not None else None
-        self._summary.setVisible(group is not None)
+        names = self._selected_names()
+        self._summary.setVisible(bool(names))
         self._summary_members.clear()
-        if group is None:
+        if not names:
             return
-        self._summary_name.set_full_text(group["name"])
-        self._summary_count.setText(ui_count("group_workbench.sample_count", len(group["num"])))
-        self._summary_members.setFixedHeight(min(96, max(52, len(group["num"]) * 24 + 4)))
-        for sample in group["num"]:
+        group = self._groups[names[0]] if len(names) == 1 else None
+        samples = group["num"] if group is not None else list(
+            dict.fromkeys(sample for name in names for sample in self._groups[name]["num"])
+        )
+        title = group["name"] if group is not None else ui_count("groups.selected", len(names))
+        self._summary_name.set_full_text(title)
+        self._summary_count.setText(ui_count("group_workbench.sample_count", len(samples)))
+        self._summary_members.setFixedHeight(min(96, max(52, len(samples) * 24 + 4)))
+        for sample in samples:
             sample_name = self._sample_names.get(sample)
             label = f"{sample} · {sample_name}" if sample_name is not None else ui_text("common.sample_no", sample=sample)
             item = QListWidgetItem(label, self._summary_members)
@@ -594,7 +755,7 @@ class GroupList(QWidget):
             item.setData(_SAMPLE_NAME_ROLE, sample_name or "")
             item.setToolTip(plain_tooltip(label))
         for field, swatch in zip(_STYLE_LABELS, self._style_swatches, strict=True):
-            value = group.get(field)
+            value = group.get(field) if group is not None else None
             swatch.setVisible(value is not None)
             if value is not None:
                 swatch.setPixmap(style_icon(field, value).pixmap(swatch.size(), max(2.0, swatch.devicePixelRatioF())))
@@ -611,18 +772,31 @@ class GroupList(QWidget):
     def _group_menu(self, dataset_id: int, name: str) -> QMenu:
         menu = QMenu(self)
         values = menu.addAction(ui_text("group_workbench.values"), lambda: self.values_requested.emit(dataset_id, name))
-        meta = self.metaObject()
-        values.setEnabled(self.isSignalConnected(meta.method(meta.indexOfSignal("values_requested(int,QString)"))))
+        values.setEnabled(_connected(self, self.values_requested))
         menu.addAction(ui_text("groups.edit"), lambda: self.edit_requested.emit(dataset_id, name))
         menu.addSeparator()
         menu.addAction(ui_text("common.delete"), lambda: self._delete_group(name, dataset_id))
         return menu
 
+    def _groups_menu(self, dataset_id: int, names: list[str]) -> QMenu:
+        menu = QMenu(self)
+        values = menu.addAction(ui_count("groups.values_many", len(names)),
+                                lambda: self.values_many_requested.emit(dataset_id, names))
+        values.setEnabled(_connected(self, self.values_many_requested))
+        menu.addSeparator()
+        delete = menu.addAction(ui_count("groups.delete_many", len(names)), lambda: self._delete_groups(dataset_id, names))
+        delete.setEnabled(_connected(self, self.delete_many_requested))
+        return menu
+
     def _show_group_menu(self, pos: QPoint):
         item = self._list.itemAt(pos)
         if item is not None and self._dataset_id is not None:
-            self._list.setCurrentItem(item)
-            menu = self._group_menu(self._dataset_id, item.text())
+            _select_context_row(self._list, pos)
+            selected = self._selected_names()
+            if not selected:
+                return
+            menu = (self._group_menu(self._dataset_id, selected[0]) if len(selected) == 1
+                    else self._groups_menu(self._dataset_id, selected))
             menu.aboutToHide.connect(menu.deleteLater)
             menu.popup(self._list.viewport().mapToGlobal(pos))
 
@@ -637,12 +811,85 @@ class GroupList(QWidget):
         if _confirmed_removal(self._delete_confirmation(name)) and target == self._dataset_id:
             self.delete_requested.emit(target, name)
 
+    def _delete_groups(self, dataset_id: int, names: list[str]):
+        if (dataset_id != self._dataset_id or not _connected(self, self.delete_many_requested)
+                or not self._groups.keys() >= set(names)):
+            return
+        dialog = _many_removal_dialog(self, "groups", names, ui_text("groups.delete_note"))
+        if _confirmed_removal(dialog) and dataset_id == self._dataset_id:
+            self.delete_many_requested.emit(dataset_id, names)
+
+    def _delete_selection(self):
+        selected = self._selected_names()
+        if len(selected) == 1:
+            self._delete_group(selected[0])
+        elif selected and self._dataset_id is not None:
+            self._delete_groups(self._dataset_id, selected)
+
 
 # Figure results
 
 _ID_ROLE = Qt.ItemDataRole.UserRole
 _WINDOW_STATE_ROLE = _ID_ROLE + 1
-type _RowKey = tuple[int] | tuple[int, FigureKey]
+_BATCH_DISPLAY_ROLE = _ID_ROLE + 2
+type _RowKey = tuple[int] | ResultWindowKey
+
+
+class _ResultBatchRow(QStyledItemDelegate):
+    """给批次号及副标签保留空间，长数据集名只在正文位置省略。"""
+
+    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex | QPersistentModelIndex):
+        parts = index.data(_BATCH_DISPLAY_ROLE)
+        if parts is None:
+            super().paint(painter, option, index)
+            return
+        badge, name, detail = parts
+        item = QStyleOptionViewItem(option)
+        self.initStyleOption(item, index)
+        item.text = ""
+        style = item.widget.style() if item.widget is not None else QApplication.style()
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, item, painter, item.widget)
+
+        selected = bool(item.state & QStyle.StateFlag.State_Selected)
+        align = Qt.AlignmentFlag.AlignVCenter
+        content = item.rect.adjusted(8, 0, -8, 0)
+        painter.save()
+        try:
+            painter.setClipRect(item.rect, Qt.ClipOperation.IntersectClip)
+            painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+            font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+            font.setPixelSize(11)
+            font.setWeight(QFont.Weight.DemiBold)
+            painter.setFont(font)
+            width = max(24, painter.fontMetrics().horizontalAdvance(badge) + 12)
+            tag = QRect(content.x(), content.y() + (content.height() - 20) // 2, width, 20)
+            painter.fillRect(tag, QColor(255, 255, 255, 42) if selected else QColor("#eff6ff"))
+            painter.setPen(QColor("#ffffff" if selected else "#bfdbfe"))
+            painter.drawRect(tag.adjusted(0, 0, -1, -1))
+            painter.setPen(QColor("#ffffff" if selected else "#1e40af"))
+            painter.drawText(tag, Qt.AlignmentFlag.AlignCenter, badge)
+
+            text_x = tag.x() + tag.width() + 8
+            available = max(0, content.right() + 1 - text_x)
+            detail_font = QFont(item.font)
+            detail_font.setPixelSize(12)
+            detail_font.setWeight(QFont.Weight.Normal)
+            painter.setFont(detail_font)
+            detail_width = min(available, painter.fontMetrics().horizontalAdvance(detail))
+            if detail_width:
+                suffix = QRect(content.right() + 1 - detail_width, content.y(), detail_width, content.height())
+                painter.setPen(QColor("#dbeafe" if selected else "#64748b"))
+                suffix_text = painter.fontMetrics().elidedText(detail, Qt.TextElideMode.ElideRight, detail_width)
+                painter.drawText(suffix, align | Qt.AlignmentFlag.AlignRight, suffix_text)
+
+            painter.setFont(item.font)
+            painter.setPen(QColor("#ffffff" if selected else "#0f172a"))
+            width = max(0, available - detail_width - (8 if detail_width else 0))
+            label = QRect(text_x, content.y(), width, content.height())
+            text = painter.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, width)
+            painter.drawText(label, align | Qt.AlignmentFlag.AlignLeft, text)
+        finally:
+            painter.restore()
 
 
 def _window_indicator(active: bool | None, *, hidden: bool = False) -> QIcon:
@@ -672,9 +919,14 @@ def _window_indicator(active: bool | None, *, hidden: bool = False) -> QIcon:
 class ResultTree(QWidget):
     """显示绘图批次和图形，并提供对应的目录操作。"""
     open_requested = Signal(int, object)
+    open_many_requested = Signal(list)
     hide_requested = Signal(int, object)
+    hide_many_requested = Signal(list)
+    close_many_requested = Signal(list)
     delete_batch_requested = Signal(int)
+    delete_batches_requested = Signal(list)
     export_requested = Signal(int, str, object)  # batch ID, export scope, figure key
+    export_many_requested = Signal(object)  # ResultExportSelection
     edit_batch_requested = Signal(int)
     edit_figure_requested = Signal(int, object)
 
@@ -682,7 +934,7 @@ class ResultTree(QWidget):
         super().__init__()
         self._editing_enabled = False
         self._rows: dict[_RowKey, QTreeWidgetItem] = {}
-        self._window_statuses: dict[tuple[int, FigureKey], tuple[WindowState, bool]] = {}
+        self._window_statuses: dict[ResultWindowKey, tuple[WindowState, bool]] = {}
         self._open_icon = _window_indicator(False)
         self._active_icon = _window_indicator(True)
         self._hidden_icon = _window_indicator(False, hidden=True)
@@ -692,6 +944,7 @@ class ResultTree(QWidget):
         self._tree.setAccessibleName(ui_text("result.catalog"))
         self._tree.setHeaderHidden(True)
         self._tree.setUniformRowHeights(True)
+        self._tree.setItemDelegate(_ResultBatchRow(self._tree))
         self._tree.setIndentation(16)
         self._tree.setAllColumnsShowFocus(True)
         self._tree.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -700,6 +953,7 @@ class ResultTree(QWidget):
         self._tree.customContextMenuRequested.connect(self._context_menu)
         self._tree.itemDoubleClicked.connect(self._request_open)
         self._tree.enter_pressed.connect(self._open_selection)
+        self._tree.delete_pressed.connect(self._delete_selection)
 
         self._empty = make_label(ui_text("result.empty"), "empty")
         self._empty.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
@@ -717,6 +971,7 @@ class ResultTree(QWidget):
     def set_results(self, batches: Sequence[ResultItem]):
         """重建批次及图形行，并恢复仍在目录中的选择与展开状态。"""
         current = self._row_key(self._tree.currentItem())
+        selected = self._selected_keys()
         expanded = {key: item.isExpanded() for key, item in self._rows.items() if len(key) == 1}
         font = self._tree.font()
         font.setWeight(QFont.Weight.DemiBold)
@@ -730,6 +985,9 @@ class ResultTree(QWidget):
                 root = QTreeWidgetItem([title])
                 root.setData(0, _ID_ROLE, batch_id)
                 root.setToolTip(0, plain_tooltip(title))
+                root.setData(0, Qt.ItemDataRole.AccessibleTextRole, title)
+                tag = ui_text("figure.batch_tag", id=batch_id)
+                root.setData(0, _BATCH_DISPLAY_ROLE, [tag, batch.get("dataset_name", title), batch.get("detail_label", "")])
                 root.setFont(0, font)
                 self._tree.addTopLevelItem(root)
                 self._rows[(batch_id,)] = root
@@ -747,8 +1005,7 @@ class ResultTree(QWidget):
                         self._window_statuses[(batch_id, key)] = (state, active)
                 root.setExpanded(expanded.get((batch_id,), True))
 
-            if current in self._rows:
-                self._tree.setCurrentItem(self._rows[current])
+            self._tree.restore_selection(self._rows, selected, current)
         self._content.setCurrentWidget(self._tree if batches else self._empty)
 
     def set_window_states(
@@ -799,32 +1056,120 @@ class ResultTree(QWidget):
             self.open_requested.emit(*key)
 
     def _open_selection(self):
-        items = self._tree.selectedItems()
-        if items:
-            self._request_open(items[0])
+        keys = self._selected_keys()
+        if len(keys) == 1 and len(keys[0]) == 2:
+            self.open_requested.emit(*keys[0])
+        elif targets := self._figure_targets(keys):
+            self.open_many_requested.emit(targets)
+
+    def _selected_keys(self) -> list[_RowKey]:
+        return [key for key, item in self._rows.items() if item.isSelected()]
+
+    def _figure_targets(self, keys: Sequence[_RowKey]) -> list[ResultWindowKey]:
+        selected = set(keys)
+        return [key for key in self._rows if len(key) == 2 and (key in selected or (key[0],) in selected)]
+
+    def _single_figure_menu(self, key: ResultWindowKey) -> QMenu:
+        menu = QMenu(self)
+        batch_id, figure_key = key
+        menu.addAction(ui_text("result.reopen"), lambda: self.open_requested.emit(batch_id, figure_key))
+        if self._editing_enabled:
+            label = "edit.choose_page" if figure_key is None else "edit.figure"
+            menu.addAction(ui_text(label), lambda: self.edit_figure_requested.emit(batch_id, figure_key))
+        state = self._rows[key].data(0, _WINDOW_STATE_ROLE)
+        if state == "visible":
+            menu.addAction(ui_text("result.hide_window"), lambda: self.hide_requested.emit(batch_id, figure_key))
+        if state != "closed":
+            action = menu.addAction(ui_text("result.close_window"), lambda: self.close_many_requested.emit([key]))
+            action.setEnabled(_connected(self, self.close_many_requested))
+        self._add_export_action(menu, "figure", [key])
+        return menu
+
+    def _result_menu(self, keys: list[_RowKey]) -> QMenu:
+        if len(keys) == 1 and len(keys[0]) == 2:
+            return self._single_figure_menu(keys[0])
+        menu = QMenu(self)
+        targets = self._figure_targets(keys)
+        only_batches = all(len(key) == 1 for key in keys)
+        only_figures = all(len(key) == 2 for key in keys)
+        if only_batches and len(keys) == 1:
+            labels = [ui_text(f"result.{action}_batch_windows") for action in ("open", "hide", "close")]
+        else:
+            suffix = "batches" if only_batches else "many"
+            count = len(keys) if only_batches else len(targets)
+            labels = [ui_text(f"result.{action}_{suffix}", count=count) for action in ("open", "hide", "close")]
+        self._add_window_actions(menu, targets, labels)
+        if only_batches:
+            batch_ids = [key[0] for key in keys]
+            menu.addSeparator()
+            if self._editing_enabled and len(batch_ids) == 1:
+                menu.addAction(ui_text("edit.batch"), lambda: self.edit_batch_requested.emit(batch_ids[0]))
+            self._add_export_action(menu, "batch", [(batch_id, None) for batch_id in batch_ids])
+            menu.addSeparator()
+            label = ui_text("result.delete_batch") if len(batch_ids) == 1 else ui_count("result.delete_many", len(batch_ids))
+            remove = menu.addAction(label, lambda: self._confirm_delete_batches(batch_ids))
+            signal = self.delete_batch_requested if len(batch_ids) == 1 else self.delete_batches_requested
+            remove.setEnabled(_connected(self, signal))
+        elif only_figures:
+            menu.addSeparator()
+            self._add_export_action(menu, "figure", targets)
+        return menu
+
+    def _add_window_actions(self, menu: QMenu, targets: list[ResultWindowKey], labels: Sequence[str]):
+        states = [self._rows[key].data(0, _WINDOW_STATE_ROLE) for key in targets]
+        actions = (
+            (self.open_many_requested, any(state != "visible" for state in states)),
+            (self.hide_many_requested, "visible" in states),
+            (self.close_many_requested, any(state != "closed" for state in states)),
+        )
+        for label, (signal, enabled) in zip(labels, actions, strict=True):
+            action = menu.addAction(label, lambda target_signal=signal: target_signal.emit(targets))
+            action.setEnabled(enabled and _connected(self, signal))
+
+    def _add_export_action(self, menu: QMenu, scope: ExportScope, targets: list[ResultWindowKey]):
+        if len(targets) == 1:
+            batch_id, key = targets[0]
+            signal = self.export_requested
+            label = ui_text(f"result.export_{scope}")
+            action = menu.addAction(label, lambda: signal.emit(batch_id, scope, key))
+        else:
+            signal = self.export_many_requested
+            values: ResultExportSelection = {"scope": scope, "targets": targets}
+            label = ui_text(f"result.export_{scope}_many", count=len(targets))
+            action = menu.addAction(label, lambda: signal.emit(values))
+        action.setEnabled(bool(targets) and _connected(self, signal))
+
+    def _delete_selection(self):
+        keys = self._selected_keys()
+        if keys and all(len(key) == 1 for key in keys):
+            self._confirm_delete_batches([key[0] for key in keys])
+
+    def _confirm_delete_batches(self, batch_ids: list[int]):
+        signal = self.delete_batch_requested if len(batch_ids) == 1 else self.delete_batches_requested
+        if not _connected(self, signal):
+            return
+        labels = [self._rows[(batch_id,)].text(0) for batch_id in batch_ids if (batch_id,) in self._rows]
+        if len(labels) != len(batch_ids):
+            return
+        note = ui_text("result.delete_batch_note")
+        if len(batch_ids) == 1:
+            dialog = _removal_dialog(self, ui_text("result.delete_batch"),
+                                     ui_text("result.delete_batch_prompt", batch=labels[0]), note)
+        else:
+            dialog = _many_removal_dialog(self, "result", labels, note)
+        if _confirmed_removal(dialog):
+            if len(batch_ids) == 1:
+                self.delete_batch_requested.emit(batch_ids[0])
+            else:
+                self.delete_batches_requested.emit(batch_ids)
 
     def _context_menu(self, position: QPoint):
-        item = self._tree.itemAt(position)
-        key = self._row_key(item)
-        if item is None or key is None:
+        if self._tree.itemAt(position) is None:
             return
-        self._tree.setCurrentItem(item)
-        menu = QMenu(self)
-        if len(key) == 2:
-            batch_id, figure_key = key
-            menu.addAction(ui_text("result.reopen"), lambda: self.open_requested.emit(batch_id, figure_key))
-            if self._editing_enabled:
-                label = "edit.choose_page" if figure_key is None else "edit.figure"
-                menu.addAction(ui_text(label), lambda: self.edit_figure_requested.emit(batch_id, figure_key))
-            if item.data(0, _WINDOW_STATE_ROLE) == "visible":
-                menu.addAction(ui_text("result.hide_window"), lambda: self.hide_requested.emit(batch_id, figure_key))
-            menu.addAction(ui_text("result.export_figure"), lambda: self.export_requested.emit(batch_id, "figure", figure_key))
-        else:
-            batch_id = key[0]
-            if self._editing_enabled:
-                menu.addAction(ui_text("edit.batch"), lambda: self.edit_batch_requested.emit(batch_id))
-            menu.addAction(ui_text("result.export_batch"), lambda: self.export_requested.emit(batch_id, "batch", None))
-            menu.addSeparator()
-            menu.addAction(ui_text("result.delete_batch"), lambda: self.delete_batch_requested.emit(batch_id))
+        _select_context_row(self._tree, position)
+        keys = self._selected_keys()
+        if not keys:
+            return
+        menu = self._result_menu(keys)
         menu.exec(self._tree.viewport().mapToGlobal(position))
         menu.deleteLater()

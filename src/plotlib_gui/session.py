@@ -12,7 +12,7 @@
 
 import copy
 import os
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from numbers import Integral
@@ -433,14 +433,34 @@ class Session:
 
     def delete_batch(self, batch_id: int) -> None:
         """删除一批结果并释放它的图。接线层应先关掉这批图的窗口。"""
-        # ① 先算好：确认有这批
-        batch = self._batch(batch_id)
+        self.delete_batches([batch_id])
+
+    def delete_batches(self, batch_ids: Iterable[int]) -> None:
+        """
+        一次删除几批结果并释放它们的图，只通知一次。接线层应先关掉这些批次的窗口。
+
+        Parameters
+        ----------
+        batch_ids : iterable of int
+            要删的批次编号；重复的只算一次，为空时什么也不做。
+
+        Raises
+        ------
+        KeyError
+            有编号不存在。这时一批也不删、不通知。
+        """
+        # ① 先算好：去重，确认每批都在
+        ids = list(dict.fromkeys(batch_ids))
+        batches = [self._batch(batch_id) for batch_id in ids]
+        if not batches:
+            return
         # ② 再提交：移出 Session，再释放图（借了要还；每张图交给画它的后端，Plotly 的图不占资源，关闭什么也不做）
-        del self.batches[batch_id]
-        _release(batch.figures)
-        self._drop_candidates(batch_id)
-        # ③ 再通知
-        self._notify('batches', batch_id)
+        for batch in batches:
+            del self.batches[batch.id]
+            _release(batch.figures)
+            self._drop_candidates(batch.id)
+        # ③ 再通知：只删一批时带它的编号，几批时为 None
+        self._notify('batches', _single(ids))
 
     def rename_dataset(self, dataset_id: int, name: str) -> None:
         """给数据集改名：用 ``replace`` 换一个新条目。"""
@@ -450,15 +470,45 @@ class Session:
 
     def delete_dataset(self, dataset_id: int) -> None:
         """删除数据集。还被批次引用时拒绝：配方只记了编号，删了这批图就再也画不出来。"""
-        # ① 先算好：确认存在、没有批次引用
-        self.entry(dataset_id)
-        users = [batch.id for batch in self.batches.values() if batch.recipe.dataset_id == dataset_id]
-        if users:
-            raise DesktopValueError('error.session.dataset_in_use', dataset_id=dataset_id, batches=users)
+        self.delete_datasets([dataset_id])
+
+    def delete_datasets(self, dataset_ids: Iterable[int]) -> None:
+        """
+        一次删除几个数据集，只通知一次。任何一个还被批次引用就整次拒绝，一个也不删。
+
+        Parameters
+        ----------
+        dataset_ids : iterable of int
+            要删的数据集编号；重复的只算一次，为空时什么也不做。
+
+        Raises
+        ------
+        KeyError
+            有编号不存在。
+        ValueError
+            有数据集还被批次引用。只有一个冲突时报 ``error.session.dataset_in_use`` （同单个删除），
+            几个冲突时报 ``error.session.datasets_in_use``，列出冲突的数据集和引用它们的批次。
+        """
+        # ① 先算好：去重，确认都存在、都没有批次引用
+        ids = list(dict.fromkeys(dataset_ids))
+        for dataset_id in ids:
+            self.entry(dataset_id)
+        users = {dataset_id: [batch.id for batch in self.batches.values() if batch.recipe.dataset_id == dataset_id]
+                 for dataset_id in ids}
+        conflicts = {dataset_id: batches for dataset_id, batches in users.items() if batches}
+        if len(conflicts) == 1:
+            [(dataset_id, batches)] = conflicts.items()
+            raise DesktopValueError('error.session.dataset_in_use', dataset_id=dataset_id, batches=batches)
+        if conflicts:
+            raise DesktopValueError('error.session.datasets_in_use', datasets=sorted(conflicts),
+                                    batches=sorted(batch for batches in conflicts.values() for batch in batches))
+        if not ids:
+            return
         # ② 再提交（编号不会再分配出去）
-        del self.datasets[dataset_id]
-        # ③ 再通知
-        self._notify('datasets', dataset_id)
+        for dataset_id in ids:
+            del self.datasets[dataset_id]
+        # ③ 再通知：只删一个时带它的编号，几个时为 None
+        self._notify('datasets', _single(ids))
 
     def replace_groups(self, dataset_id: int, config: Mapping[str, Mapping], *, base: Mapping[str, Mapping]) -> None:
         """
@@ -491,7 +541,36 @@ class Session:
 
     def delete_group(self, dataset_id: int, name: str) -> None:
         """删除一个分组。"""
-        self.entry(dataset_id).groups.delete(name)
+        self.delete_groups(dataset_id, [name])
+
+    def delete_groups(self, dataset_id: int, names: Iterable[str]) -> None:
+        """
+        一次删除一个数据集里的几个分组，只通知一次。剩下的分组保持原来的组序、样式和自定义字段。
+
+        Parameters
+        ----------
+        dataset_id : int
+        names : iterable of str
+            要删的组名；重复的只算一次，为空时什么也不做。
+
+        Raises
+        ------
+        KeyError
+            数据集不存在。
+        ValueError
+            有组名不存在（库报错原样抛出）。这时一个分组也不删、不通知。
+        """
+        # ① 先算好：去重，确认每个组都在（读接口在组不存在时报库的 group.not_found）
+        groups = self.entry(dataset_id).groups
+        names = list(dict.fromkeys(names))
+        for name in names:
+            groups.options(name)
+        if not names:
+            return
+        # ② 再提交：组都在，逐个删不会失败
+        for name in names:
+            groups.delete(name)
+        # ③ 再通知
         self._notify('groups', dataset_id)
 
     def _batch(self, batch_id: int) -> Batch:
@@ -549,6 +628,11 @@ def _release(figures: MatplotlibFigures | PlotlyFigures) -> None:
     """释放一个结果容器里的全部图（Plotly 的图不占资源，关闭什么也不做）。"""
     for drawn in figures.values():
         drawn.renderer.close(drawn)
+
+
+def _single(ids: list[int]) -> int | None:
+    """批量动作的通知编号：只涉及一个时是它的编号，涉及几个时为 None（收到的一方整体刷新）。"""
+    return ids[0] if len(ids) == 1 else None
 
 
 def _with_layer_ids(request: PlotRequest, next_layer: int) -> tuple[PlotRequest, int]:

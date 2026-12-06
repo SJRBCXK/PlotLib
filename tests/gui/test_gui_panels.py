@@ -12,12 +12,12 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt
-from PySide6.QtGui import QAction, QIcon, QImage, QMouseEvent, QPainter, QPalette, QTextDocument
+from PySide6.QtCore import QEvent, QItemSelectionModel, QPoint, QPointF, QRect, QRectF, QSize, Qt
+from PySide6.QtGui import QAction, QContextMenuEvent, QIcon, QImage, QMouseEvent, QPainter, QPalette, QTextDocument, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFrame, QLabel, QListWidget, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
-    QScrollArea, QTableView, QToolButton, QTreeWidget, QTreeWidgetItem, QWidget,
+    QScrollArea, QTableView, QTextEdit, QToolButton, QTreeWidget, QTreeWidgetItem, QWidget,
 )
 
 from plotlib_gui import i18n
@@ -35,7 +35,8 @@ from plotlib_gui.panels.form_fields import ColorField, style_icon
 from plotlib_gui.panels.plot_style_dialog import AppearanceForm, AxisForm
 from plotlib_gui.theme.qt_theme import apply_theme, configure_fonts, plain_tooltip, qt_application_args
 from plotlib_gui.view_types import (
-    BatchEditDataValues, ChannelItem, DatasetItem, EditIssueTarget, ExportScope, FigureEditViewValues, FigureKey, LayerValues,
+    AppearanceValues, BatchEditDataValues, ChannelItem, CurveEditStateValues, DatasetItem, EditIssueTarget, ExportScope, FigureEditViewValues,
+    FigureKey, GroupItem, LayerValues,
     PreviewColumnItem, ResultItem,
 )
 
@@ -131,13 +132,20 @@ def test_single_figure_edits_only_submit_intentional_overrides(app):
                     "samples": [{"id": 7, "name": "样品 7"}], "scatter_mapping": {}},
     }
     dialog = FigureEditDialog(view)
+    assert dialog.minimumSize() == QSize(560, 460)
+    assert dialog.size() == QSize(620, 520)
     assert dialog.patch() == {}
     dialog._size.lock.setChecked(True)
     dialog._size.width_field.set_number(12)
     dialog._axes["y_axis"].mode.set_value("auto")
     dialog._titles["legend_title"].mode.set_value("hide")
     member = dialog._member_editors.get(7)
+    member.mode.set_value("first")
+    assert member.first.placeholderText() == ui_text("edit.first_rows")
+    assert member.last.isHidden()
     member.mode.set_value("interval")
+    assert member.first.placeholderText() == ui_text("edit.row_from")
+    assert member.last.placeholderText() == ui_text("edit.row_to")
     member.first.set_number(3)
     member.last.set_number(8)
     applied = []
@@ -147,12 +155,157 @@ def test_single_figure_edits_only_submit_intentional_overrides(app):
         "figure": {"figsize": (12, 6), "y_axis": {"limits": (None, None)}, "legend_title": ""},
         "members": [{"sample": 7, "rows": (2, 8)}],
     }}]
+    for section, tab, detail in (("appearance", 0, 2), ("curves", 2, 2), ("axes", 0, 1), ("page", 0, 0)):
+        dialog.select_section(section)
+        assert (dialog._tabs.currentIndex(), dialog._details.currentIndex()) == (tab, detail)
+        assert dialog.patch() == applied[0]["patch"]
     cases: list[tuple[EditIssueTarget, str]] = [(("member", 7), "rows"), (("figure",), "members")]
     for target, field in cases:
         dialog._tabs.setCurrentIndex(0)
         dialog.show_issue({"ref": view["ref"], "target": target, "fields": [field], "code": "figure_editor.invalid"})
         assert dialog._tabs.currentIndex() == 1
         assert dialog.patch() == applied[0]["patch"]
+
+    try:
+        for language in i18n.LANGUAGES:
+            i18n.set_language(language)
+            compact = FigureEditDialog({**view, "options": {**view["options"], "layer_count": 2}})
+            apply_theme(compact)
+            compact.resize(compact.minimumSize())
+            compact.show()
+            app.processEvents()
+            assert compact.size() == QSize(560, 460)
+            assert compact.minimumSizeHint().height() <= 460
+            for button in (compact._history.undo, compact._history.restore, compact._apply):
+                # 紧凑主题两侧各留 10 px 内边距和 2 px 边框。
+                assert button.width() >= button.fontMetrics().horizontalAdvance(button.text()) + 24
+            origin = QPoint(0, 0)
+            assert compact._size.width_field.mapTo(compact, origin).x() == (
+                compact._titles["name"].mode.mapTo(compact, origin).x()
+            )
+            compact.select_section("axes")
+            app.processEvents()
+            axis = compact._axes["y_axis"]
+            assert axis.isVisible()
+            controls = (axis.mode, axis.lower_field, axis._style._scale, axis._style._format,
+                        axis._style._scaler, axis._style._color)
+            assert len({field.mapTo(compact, origin).x() for field in controls}) == 1
+            compact.close()
+    finally:
+        i18n.set_language(i18n.DEFAULT_LANGUAGE)
+
+
+def test_single_figure_appearance_splits_ticks_without_changing_payload(app):
+    """独立图分别显示主次刻度，批次保持合页，两边继续提交同一份刻度值。"""
+    settings: AppearanceValues = {"ticks": {"direction": "in", "length": 3.0, "minor": True, "minor_length": 1.5}}
+    roundtrips = []
+    for batch_fields, page_count in ((True, 5), (False, 6)):
+        form = AppearanceForm(batch_fields=batch_fields)
+        expected = [ui_text("appearance.tick_title")] if batch_fields else [
+            ui_text("appearance.tick_settings"), ui_text("appearance.minor_tick_settings"),
+        ]
+        assert form._sections.count() == page_count
+        assert [form._sections.item(row).text() for row in range(4, page_count)] == expected
+        form.set_values(settings)
+        ticks = form.values().get("ticks", {})
+        assert {key: value for key, value in ticks.items() if value is not None} == settings["ticks"]
+        roundtrips.append(ticks)
+        assert form.input_complete()
+    assert roundtrips[0] == roundtrips[1]
+
+
+def test_line_marker_fields_keep_drafts_and_only_accept_no_marker_on_lines(app):
+    """折线标记显式关闭时保留颜色和大小，回填、切换及整组清除各有独立语义。"""
+    from plotlib.style import NO_MARKER
+    from plotlib_gui.panels.figure_edit import _SeriesEditor
+    from plotlib_gui.panels.form_fields import ChoiceField, NumberField
+
+    for batch_fields in (True, False):
+        form = AppearanceForm(batch_fields=batch_fields)
+        updates = []
+        form.changed.connect(updates.append)
+        form.set_values({"lines": {"marker": NO_MARKER, "marker_size": 6.0, "marker_color": [10, 20, 30]}})
+        fields = form._fields["lines"]
+        marker, size, color = fields["marker"], fields["marker_size"], fields["marker_color"]
+        assert isinstance(marker, ChoiceField) and isinstance(size, NumberField) and isinstance(color, ColorField)
+        assert marker.itemData(0) is None and marker.itemData(1) == NO_MARKER
+        assert not size.isEnabled() and not color.isEnabled() and updates == []
+        assert form.values().get("lines", {}).get("marker_color") == [10, 20, 30]
+        marker.set_value(None)
+        assert size.isEnabled() and size.number() == 6 and color.isEnabled() and color.value() == [10, 20, 30]
+        menu = color.menu()
+        assert menu is not None
+        menu.actions()[0].trigger()
+        assert updates[-1]["lines"]["marker_color"] is None
+        size.setText("-")
+        assert not form.input_complete()
+        marker.set_value(NO_MARKER)
+        assert form.input_complete()
+        marker.set_value("x")
+        assert size.text() == "-" and not form.input_complete()
+
+    state: CurveEditStateValues = {
+        "sample": 7, "layer": "layer-7", "kind": "line",
+        "style": {"value": {"marker": "square", "marker_color": "red", "marker_size": 4}, "edited": True},
+        "label": {"value": "Run 7", "edited": False},
+    }
+    editor = _SeriesEditor(state)
+    marker = editor._style_fields["marker"]
+    size, color = editor._style_fields["marker_size"], editor._style_fields["marker_color"]
+    assert isinstance(marker, ChoiceField) and isinstance(size, NumberField) and isinstance(color, ColorField)
+    color.set_value("#008080")
+    size.set_number(7)
+    marker.set_value(NO_MARKER)
+    assert not size.isEnabled() and not color.isEnabled()
+    assert editor.changes() == {"marker": NO_MARKER, "marker_size": 7, "marker_color": "#008080"}
+    editor._reset.setChecked(True)
+    marker.set_value("cross")
+    assert editor.changes() is None and not size.isEnabled() and not color.isEnabled()
+    editor._reset.setChecked(False)
+    assert size.isEnabled() and color.isEnabled() and color.value() == "#008080"
+    marker.set_value(None)
+    assert editor.changes() == {"marker_size": 7, "marker_color": "#008080"}
+
+    scatter = _SeriesEditor({**state, "kind": "scatter", "style": {"value": {"marker": "square"}, "edited": False}})
+    scatter_marker = scatter._style_fields["marker"]
+    assert isinstance(scatter_marker, ChoiceField) and scatter_marker.findData(NO_MARKER) == -1
+    assert "marker_color" not in scatter._style_fields
+
+
+def test_curve_custom_dash_restores_saved_pairs_and_validates_draft(app):
+    """自定义虚线能从普通线型切回，按原顺序提交完整的长度与间隙。"""
+    from plotlib_gui.panels.figure_edit import _SeriesEditor
+    from plotlib_gui.panels.dash_pattern import DashPatternField
+
+    state: CurveEditStateValues = {
+        "sample": 7, "layer": "layer-7", "kind": "line",
+        "style": {"value": {"linestyle": [5, 2, 1, 3]}, "edited": True},
+        "label": {"value": "Run 7", "edited": False},
+    }
+    editor = _SeriesEditor(state)
+    dash = editor._style_fields["linestyle"]
+    assert isinstance(dash, DashPatternField)
+    assert dash.value() == (5, 2, 1, 3) and editor.changes() == {}
+    dash.mode.set_value("dashdot")
+    assert dash.isHidden() and editor.changes() == {"linestyle": "dashdot"}
+    dash.mode.set_value("custom")
+    assert not dash.isHidden() and editor.changes() == {}
+
+    dash._add.click()
+    dash._pairs[0][0].setText("4.5")
+    dash._pairs[1][1].clear()
+    assert not editor.input_complete()
+    dash.mode.set_value("solid")
+    assert editor.input_complete()
+    dash.mode.set_value("custom")
+    assert not editor.input_complete()
+    dash._pairs[1][1].setText("0")
+    assert not editor.input_complete()
+    dash._pairs[1][1].setText("6")
+    assert editor.changes() == {"linestyle": (4.5, 2, 1, 6, 5, 5)}
+    dash._remove.click()
+    assert editor.input_complete()
+    assert editor.changes() == {"linestyle": (4.5, 2, 1, 6)}
 
 
 def test_edit_feedback_localizes_fields_in_conflicts_and_stale_pages(app):
@@ -721,6 +874,236 @@ def test_result_window_states_update_rows_without_resetting_tree(app):
     assert tree.currentItem() is sample
     assert not plotly_batch.isExpanded()
     assert not resets
+
+
+def test_dataset_multiselect_restores_focus_and_submits_one_batch(app, monkeypatch):
+    """活动项随选中焦点变化，刷新保留数据集身份，键盘删除只确认一次。"""
+    panel = DataSetList()
+    datasets: list[DatasetItem] = [
+        {"id": 7, "name": "Parent", "parent": None}, {"id": 3, "name": "Independent", "parent": None},
+        {"id": 9, "name": "Child", "parent": 7},
+    ]
+    panel.set_datasets(datasets)
+    panel.resize(320, 240)
+    panel.show()
+    tree = panel._tree
+
+    def click(dataset_id: int, modifier: Qt.KeyboardModifier):
+        QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, modifier,
+                         tree.visualItemRect(panel._items[dataset_id]).center())
+
+    click(7, Qt.KeyboardModifier.NoModifier)
+    click(3, Qt.KeyboardModifier.ShiftModifier)
+    assert set(panel._selected_ids()) == {7, 9, 3} and panel.current_id() == 3
+    click(9, Qt.KeyboardModifier.ControlModifier)
+    assert panel.current_id() == 7
+    panel.set_datasets(datasets)
+    assert panel._selected_ids() == [7, 3] and panel.current_id() == 7
+    assert tree.currentItem() is panel._items[9]
+
+    class MenuProbe(QMenu):
+        def exec(self, *args, **kwargs) -> QAction:
+            return self.actions()[0]
+
+    monkeypatch.setattr(catalog, "QMenu", MenuProbe)
+    for dataset_id, expected in ((3, [7, 3]), (9, [9])):
+        point = tree.visualItemRect(panel._items[dataset_id]).center()
+        QTest.mouseClick(tree.viewport(), Qt.MouseButton.RightButton, pos=point)
+        panel._context_menu(point)
+        assert panel._selected_ids() == expected
+    click(7, Qt.KeyboardModifier.NoModifier)
+    click(3, Qt.KeyboardModifier.ControlModifier)
+    requests, previews, prompts = [], [], []
+    panel.delete_many_requested.connect(requests.append)
+    panel.preview_requested.connect(previews.append)
+    monkeypatch.setattr(catalog, "_confirmed_removal", lambda dialog: prompts.append(dialog.text()) or True)
+    QTest.keyClick(tree, Qt.Key.Key_Return)
+    QTest.keyClick(tree, Qt.Key.Key_Delete)
+    assert previews == [3] and requests == [[7, 3]]
+    assert len(prompts) == 1 and "Parent" in prompts[0] and "Independent" in prompts[0]
+    QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=QPoint(12, tree.viewport().height() - 2))
+    assert panel.current_id() is None
+
+
+def test_group_multiselect_merges_summary_and_emits_ordered_names(app, monkeypatch):
+    """组摘要按组序合并样品，刷新保选，切换数据集清除旧选区。"""
+    panel = GroupList()
+    groups: list[GroupItem] = [{"name": "Ref", "num": [8, 2], "linestyle": "solid"}, {"name": "Run", "num": [2, 6]}]
+    panel.set_groups(17, groups)
+    view = panel._list
+    view.setCurrentRow(1)
+    view.item(0).setSelected(True)
+    panel.set_groups(17, groups)
+    assert view.currentRow() == 1 and len(view.selectedItems()) == 2
+    assert [panel._summary_members.item(i).data(catalog._SAMPLE_NUMBER_ROLE) for i in range(3)] == [8, 2, 6]
+    assert all(swatch.isHidden() for swatch in panel._style_swatches)
+    previews, deletions, prompts = [], [], []
+    panel.values_many_requested.connect(lambda *args: previews.append(args))
+    panel.delete_many_requested.connect(lambda *args: deletions.append(args))
+    monkeypatch.setattr(catalog, "_confirmed_removal", lambda dialog: prompts.append(dialog.text()) or True)
+    menu = panel._groups_menu(17, ["Ref", "Run"])
+    menu.actions()[0].trigger()
+    QTest.keyClick(view, Qt.Key.Key_Delete)
+    assert previews == deletions == [(17, ["Ref", "Run"])]
+    assert len(prompts) == 1 and "Ref" in prompts[0] and "Run" in prompts[0]
+    panel.set_groups(26, groups)
+    assert not view.selectedItems()
+
+
+def test_batch_removal_details_toggle_uses_application_language(app):
+    """长清单的详情按钮随界面语言切换，展开和收起都保留确认框。"""
+    panel = GroupList()
+    labels = [f"Group {number}" for number in range(1, 10)]
+    try:
+        for language, show, hide in (("zh-CN", "详情", "收起详情"), ("en", "Details", "Collapse")):
+            i18n.set_language(language)
+            dialog = catalog._many_removal_dialog(panel, "groups", labels, ui_text("groups.delete_note"))
+            assert dialog.defaultButton().text() == ui_text("common.cancel")
+            assert dialog.escapeButton() == dialog.defaultButton()
+            button = next(b for b in dialog.buttons() if dialog.buttonRole(b) == QMessageBox.ButtonRole.ActionRole)
+            details = dialog.findChild(QTextEdit)
+            assert isinstance(details, QTextEdit)
+            dialog.show()
+            assert not details.isVisible() and button.text() == show
+            button.click()
+            assert dialog.isVisible() and details.isVisible() and button.text() == hide
+            assert details.toPlainText().splitlines() == labels
+            button.click()
+            assert dialog.isVisible() and not details.isVisible() and button.text() == show
+            dialog.close()
+            dialog.deleteLater()
+    finally:
+        i18n.set_language(i18n.DEFAULT_LANGUAGE)
+
+
+def test_result_multiselect_mixed_targets_and_batch_confirmation(app, monkeypatch):
+    """结果树按目录顺序展开去重，只有纯批次选区能触发删除。"""
+    panel = ResultTree()
+    results: list[ResultItem] = [
+        {"id": 7, "title": "#7 Dataset · 2", "dataset": 1, "dataset_name": "Dataset", "detail_label": "2", "figures": [
+            {"key": 4, "title": "Visible", "window_state": "visible", "active": True},
+            {"key": 5, "title": "Closed", "window_state": "closed", "active": False},
+        ]},
+        {"id": 2, "title": "Plotly", "dataset": 1, "figures": [
+            {"key": None, "title": "All pages", "window_state": "hidden", "active": False},
+        ]},
+    ]
+    panel.set_results(results)
+    tree = panel._tree
+    first, second = tree.topLevelItem(0), tree.topLevelItem(1)
+    assert first is not None and second is not None
+    tree.setCurrentItem(second.child(0), 0, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+    first.child(0).setSelected(True)
+    first.setSelected(True)
+    panel.set_results(results)
+    first, second = tree.topLevelItem(0), tree.topLevelItem(1)
+    assert first is not None and second is not None
+    assert tree.currentItem() is second.child(0) and len(tree.selectedItems()) == 3
+    assert first.text(0) == "#7 Dataset · 2" and first.data(0, catalog._BATCH_DISPLAY_ROLE) == ["B7", "Dataset", "2"]
+    opened, hidden, closed, deleted, prompts = [], [], [], [], []
+    panel.open_many_requested.connect(opened.append)
+    panel.hide_many_requested.connect(hidden.append)
+    panel.close_many_requested.connect(closed.append)
+    panel.delete_batches_requested.connect(deleted.append)
+    monkeypatch.setattr(catalog, "_confirmed_removal", lambda dialog: prompts.append(dialog.text()) or True)
+    menu = panel._result_menu(panel._selected_keys())
+    assert len(menu.actions()) == 3
+    menu.actions()[1].trigger()
+    menu.actions()[2].trigger()
+    QTest.keyClick(tree, Qt.Key.Key_Return)
+    QTest.keyClick(tree, Qt.Key.Key_Delete)
+    assert opened == hidden == closed == [[(7, 4), (7, 5), (2, None)]]
+    assert deleted == prompts == []
+    tree.setCurrentItem(second, 0, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+    first.setSelected(True)
+    menu = panel._result_menu(panel._selected_keys())
+    export_label = ui_text("result.export_batch_many", count=2)
+    assert not next(action for action in menu.actions() if action.text() == export_label).isEnabled()
+    exported = []
+    panel.export_many_requested.connect(exported.append)
+    menu = panel._result_menu(panel._selected_keys())
+    next(action for action in menu.actions() if action.text() == export_label).trigger()
+    assert exported == [{"scope": "batch", "targets": [(7, None), (2, None)]}]
+    QTest.keyClick(tree, Qt.Key.Key_Delete)
+    assert deleted == [[7, 2]] and len(prompts) == 1
+    menu = panel._result_menu([(2, None)])
+    next(action for action in menu.actions() if action.text() == ui_text("result.close_window")).trigger()
+    assert closed[-1] == [(2, None)]
+
+
+def test_figure_window_context_menu_and_zoom_share_active_window(app, monkeypatch):
+    """迟建的画布子控件沿用原生菜单与缩放，编辑入口保留真实窗口编号。"""
+    workbench = MainWindow()
+    workbench.show()
+    figure = FigureWindow("9th")
+    figure.set_window_id(7)
+    figure.set_batch_tag("B1")
+    assert figure.windowTitle() == "[B1] 9th"
+    figure.setWindowTitle("1st")
+    assert figure.windowTitle() == "[B1] 1st"
+    figure.set_editing_enabled(True)
+    figure.set_edit_sections(["page", "axes", "curves"])
+    plain_canvas = QWidget()
+    figure.set_content(plain_canvas)
+    workbench.mdi_area.addSubWindow(figure)
+    figure.setGeometry(100, 110, 400, 280)
+    figure.show()
+    figure.remember_default_size()
+    workbench.mdi_area.setActiveSubWindow(figure)
+    late_child = QWidget(plain_canvas)
+    late_child.show()
+    app.processEvents()
+    assert figure._toolbar_host.isHidden()
+
+    menus: list[QMenu] = []
+    monkeypatch.setattr(QMenu, "popup", lambda menu, pos: menus.append(menu))
+    positions = []
+    edits = []
+    figure.edit_section_requested.connect(lambda window_id, section: positions.append((window_id, section)))
+    figure.edit_requested.connect(edits.append)
+    point = QPoint(4, 4)
+    context = QContextMenuEvent(QContextMenuEvent.Reason.Mouse, point, late_child.mapToGlobal(point))
+    app.sendEvent(late_child, context)
+    assert len(menus) == 1
+    actions = menus[0].actions()
+    actions[0].trigger()
+    sections = actions[1].menu()
+    assert isinstance(sections, QMenu)
+    assert sections.actions()[0].text() == ui_text("appearance.general")
+    sections.actions()[1].trigger()
+    assert edits == [7]
+    assert positions == [(7, "axes")]
+    assert not next(action for action in actions if action.text() == ui_text("result.export_figure")).isEnabled()
+    figure.set_editing_enabled(True, choose_page=True)
+    assert figure._context_menu().actions()[0].text() == ui_text("edit.choose_page")
+    assert not any(action.menu() for action in figure._context_menu().actions())
+
+    toolbar = QWidget()
+    toolbar.mode = "pan/zoom"  # type: ignore[attr-defined]
+    figure.set_toolbar(toolbar)
+    app.sendEvent(late_child, context)
+    assert len(menus) == 1
+    figure.set_toolbar(None)
+
+    original = figure.geometry()
+    wheel = QWheelEvent(
+        QPointF(point), QPointF(late_child.mapToGlobal(point)), QPoint(), QPoint(0, 120),
+        Qt.MouseButton.NoButton, Qt.KeyboardModifier.ControlModifier, Qt.ScrollPhase.NoScrollPhase, False,
+    )
+    app.sendEvent(late_child, wheel)
+    assert figure.size() == QSize(460, 322)
+    assert (figure.x(), figure.y()) == (original.x() - 30, original.y() - 21)
+    assert workbench._actions["figure_zoom_reset"].isEnabled()
+    late_child.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+    late_child.setFocus()
+    QTest.keyClick(late_child, Qt.Key.Key_0, Qt.KeyboardModifier.ControlModifier)
+    assert figure.geometry() == original
+    figure.zoom_by(100)
+    assert figure.size() == QSize(1200, 840)
+    app.processEvents()
+    assert workbench.mdi_area.horizontalScrollBar().maximum() > 0
+    figure.showMinimized()
+    assert not workbench._actions["figure_zoom_reset"].isEnabled()
 
 
 def test_figure_title_drag_reaches_both_edges_of_wide_window(app):

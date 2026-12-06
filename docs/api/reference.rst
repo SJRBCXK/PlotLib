@@ -150,6 +150,9 @@ Plotly 对应 :class:`~plotlib.backends.plotly_backend.PlotlyFigures`。每个 `
 样式对象的空字段沿用下层。覆盖顺序依次为库默认、版式预设、绘图器全局、分组、
 坐标轴格式化器。见 :doc:`plotting`。
 
+折线用 ``marker="none"`` 显式隐藏标记。显示标记时可用 ``marker_color`` 单独设置颜色。
+组配置中的 ``"none"`` 同时适用于折线与散点的分组投影，绘制散点时回到默认标记。
+
 .. autosummary::
    :toctree: generated
    :nosignatures:
@@ -162,6 +165,20 @@ Plotly 对应 :class:`~plotlib.backends.plotly_backend.PlotlyFigures`。每个 `
    FrameStyle
    LegendStyle
    TickStyle
+
+样式校验与翻译
+~~~~~~~~~~~~~~
+
+以下接口从 ``plotlib.style`` 导入。用 ``NO_MARKER`` 可表达与字符串 ``"none"`` 一致的折线样式。
+
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   style.NO_MARKER
+   style.check_marker
+   style.check_line_style
+   style.translate_line_style
 
 图层与按轴回调
 --------------

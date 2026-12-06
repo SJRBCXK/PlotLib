@@ -119,7 +119,7 @@ def test_group_planner_continues_after_given_names(tmp_path):
 
 
 def test_result_items_titles_and_window_states(tmp_path):
-    """结果目录：各种批次的标题和图条目；窗口状态默认关闭，只有可见窗口能标为激活。"""
+    """结果目录：各种批次的标题、数据集名和副标签以及图条目；窗口状态默认关闭，只有可见窗口能标为激活。"""
     session = Session()
     dataset_id = load(session, tmp_path, "a.csv", 2)
     add_groups(session, dataset_id, {'A': {'num': [0, 1]}})
@@ -151,6 +151,8 @@ def test_result_items_titles_and_window_states(tmp_path):
     assert single == [('#2 a.csv · 1 张', [('曲线图', 'closed')]),           # 画在一张图上：用图类型作标题
                       ('#3 a.csv · 1 张', [('柱状图', 'closed')]),
                       ('#5 a.csv · 1 张', [('A', 'closed')])]               # 按分组：组名
+    # 批次行分开绘制的正文和副标签（批号由前端从 id 生成）：数据集名，张数或 Plotly
+    assert [(item.get('dataset_name'), item.get('detail_label')) for item in items.values()] ==         [('a.csv', '2 张'), ('a.csv', '1 张'), ('a.csv', '1 张'), ('a.csv', 'Plotly'), ('a.csv', '1 张')]
 
 
 def test_figure_edit_view_fills_effective_values(tmp_path):

@@ -237,10 +237,14 @@ def _result_item(session: Session, batch: Batch, windows: Mapping[WindowKey, Win
         figures.append({'key': key, 'title': title, 'window_state': state,
                         'active': state == 'visible' and active == (batch.id, key)})
     dataset_id = batch.recipe.dataset_id
+    name = session.entry(dataset_id).name
+    # title 是拼好的整行（提示、无障碍和兼容用）；dataset_name、detail_label 给目录分开绘制正文和副标签
     return {'id': batch.id,
-            'title': ui_text('result.batch_title', id=batch.id, dataset=session.entry(dataset_id).name, detail=detail),
+            'title': ui_text('result.batch_title', id=batch.id, dataset=name, detail=detail),
             'dataset': dataset_id,
-            'figures': figures}
+            'figures': figures,
+            'dataset_name': name,
+            'detail_label': detail}
 
 
 # ============================================================================

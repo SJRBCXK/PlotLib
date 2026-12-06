@@ -572,6 +572,42 @@ def test_editor_mapped_scatter_style():
     editor.apply(FigurePatch(curves=(CurveChanges(sample=0, layer='#0', style=ScatterStyle(marker='square')),)))
 
 
+def test_editor_line_marker_none_and_back(eis_dataset):
+    """
+    批次全局带菱形标记时，单图把一条折线改成 'none' 就不画标记；撤销后回到批次的菱形；
+    再改成方块加红色标记也照常生效（线色仍是样品配色）。两个后端一样。
+    """
+    from matplotlib.colors import to_hex
+
+    from plotlib.figure_editor import CurveChanges, FigureEditor, FigurePatch
+    from plotlib.plot_spec import LineStyle
+    from plotlib.style import Backend
+
+    def restyle(style):
+        return FigurePatch(curves=(CurveChanges(sample=0, layer='#0', style=style),))
+
+    cases: tuple[tuple[Backend, str, str, str], ...] = (('matplotlib', 'D', 's', '#ff0000'),
+                                                         ('plotly', 'diamond', 'square', 'red'))
+    for backend, diamond, square, red in cases:
+        figures = DataPlotter(eis_dataset, backend=backend, lines=LineStyle(marker='diamond')).plot()
+        editor = FigureEditor.from_figures(figures, 'main')
+
+        def shown():
+            artist = editor.draw().drawn.artist(0)
+            if backend == 'matplotlib':
+                return artist.get_marker(), to_hex(artist.get_markerfacecolor()), to_hex(artist.get_color())
+            marker = artist.marker.symbol if 'markers' in artist.mode else 'none'
+            return marker, artist.marker.color, artist.line.color
+
+        line_color = shown()[2]
+        editor.apply(restyle(LineStyle(marker='none')))
+        assert shown()[0] == 'none', backend
+        editor.undo()
+        assert shown()[0] == diamond, backend
+        editor.apply(restyle(LineStyle(marker='square', marker_color='red')))
+        assert shown() == (square, red, line_color), backend
+
+
 def test_editor_new_members_take_positions_in_sample_figures(eis_dataset):
     """E9：按样品分图的图（原本不按色带取色）加了第二个成员后，按本图排名补上色带位置，改色带才有效。"""
     import numpy as np

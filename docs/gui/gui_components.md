@@ -130,8 +130,8 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 - `DataSetList` 用树形目录显示数据集名称。导入的数据在顶层，处理结果挂在来源下面。
   定稿接口 `set_datasets(datasets: Sequence[DatasetItem])` 接收 `id`、`name` 和必填的 `parent`。导入条目的 `parent` 为 `None`，派生条目保留来源数据集的编号。父项已删除时，派生条目显示在顶层。
   可选的 `source` 显示在悬停提示第二行。导入条目传文件路径，派生条目传父数据集名称。
-- `set_current(id)` 刷新选中项。用户单击时发出 `current_changed(id)`，接线层据此刷新组页。当前选择属于界面状态。
-- **目录操作（已接通）**：`preview_requested(dataset_id: int)` 由双击、回车或右键发出，打开或复用数值预览。`manage_groups_requested(dataset_id: int)` 由主窗口处理，切到「组」页。`new_group_requested(dataset_id: int)` 打开批量编组。`delete_requested(dataset_id: int)` 在用户确认后发出。右键动作使用菜单所在行的数据集编号。刷新后，选中项仍存在则按编号保留，当前项被删除则清空选择。 [数据集目录交互](gui_plan.md#数据集目录交互已接通)
+- `set_current(id)` 静默设为单选。用户切换活动数据集时发出 `current_changed(id)`，接线层据此刷新组页。活动项取选区内的当前行，必要时回退到目录顺序第一项。刷新按编号保留仍存在的选区和焦点。
+- 双击或回车预览对应数据集。单选菜单沿用 `preview_requested(dataset_id)`、`manage_groups_requested(dataset_id)`、`new_group_requested(dataset_id)` 和 `delete_requested(dataset_id)`。多选菜单确认后发出 `delete_many_requested(dataset_ids)`。右键在选区内保选，点到选区外则单选该行。 [数据集目录交互](gui_plan.md#数据集目录交互已接通)
 
 #### 3.3 样品表 `SampleTable`（独立组件）
 
@@ -151,15 +151,18 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
   `set_groups(dataset_id: int | None, groups: Sequence[GroupItem])`，组件记住这个编号。条目如 `{'name': 'A', 'num': [0, 3], 'color': '#1e40af', 'linestyle': 'dash'}`，默认样式可省略。
   传 `None` 表示目录里没有选中数据集，此时禁用分组按钮。
   刚由分组计算（`Group.apply`）等处理得到的子数据集没有分组，显示为空列表即可。
-- 单击后在目录下方显示固定摘要。标题条显示组名、成员数和样式小样，列表按保存顺序分列显示编号和样品名。长名称可悬停看全文，成员较多时用 8 px 滚动条。双击或回车编辑。右键提供查看数值、编辑和删除，行尾独立的方框 × 与 Delete 键也可删除。
+- 单选时固定摘要显示组名、成员数和样式小样，成员按保存顺序显示编号和样品名。多选时摘要显示组数和去重后的样品数，按目录组序和组内成员序列出样品，样式小样只在单选时显示。长名称可悬停看全文，成员较多时用 8 px 滚动条。
+- 双击或回车编辑当前组，行尾 × 删除对应组。多选菜单提供查看所选组数值和删除所选组，发送活动数据集和按目录排列的组名。右键在选区内保选，点到选区外则单选该行。Delete 键作用于选区。
 - 底部「＋ 新建分组」、数据集右键菜单、顶栏和分组主菜单共用编组入口。没有选中数据集时隐藏目录里的新建按钮。
 - 删除分组先确认，默认和 Esc 均为取消。确认只移除分组配置，样品留在当前数据集中。
+- 批量删除的清单超过 8 项时，「详情」展开全部目标，「收起详情」恢复预览。数据集和批次目录也复用此确认框。
 
 #### 3.5 统一编组工作台 `GroupWorkbenchDialog`
 
 - 工作台载入同一数据集的全部分组，可新增、改名、调整成员及组序、删除和修改四项样式。成员顺序也用于确定合并绘图的组首色。
 - 样品可按名称自然排序、拖动换序、勾选后按组数或每组数量切分，也可手动建组。自动线型只用于新组，按当前草稿的组号续排。
 - 已有样式和自定义配置随草稿保留。样式选「默认」时从提交配置中省略该键。点击「保存分组」才提交，成功后回读并保留所选分组。草稿的绑定和保存接口见 [统一编组工作台 R6](#统一编组工作台-r6)。
+- 组线型的「自定义虚线」与单图编辑共用输入。虚线长度与间隙成对填写，数值为正的线宽倍数。切换分组或临时选择预设时，保留每个组的自定义草稿。未填完的自定义虚线会提示所属组，并暂停保存整份配置。
 
 #### 3.6 曲线图设置 `CurvePlotForm`（从「绘图」菜单打开的设置窗口，表单类）
 
@@ -194,9 +197,11 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 
 #### 3.8 图窗 `FigureWindow`（`QMdiArea` 的子窗口）
 
-- 外框和标题栏由前端画（规范见 3.5.1）。标题：图名，必要时带批次号。
+- 外框和标题栏由前端绘制。标题栏分开显示直角批号徽标和图名。系统窗口标题为 `[B1] 图名`，无批号时显示图名。标题栏双击切换最大化与还原。
 - 窗口内容不由前端画：提供 `set_content(widget: QWidget)`，接线层会放进 matplotlib 画布或网页视图；
   再提供 `set_toolbar(widget: QWidget | None)`，用来放 matplotlib 的缩放、平移工具条。图窗持有插入的控件，替换时释放原控件。
+- 图窗右键提供编辑、定位编辑、图窗缩放及窗口操作。「全部页」显示选页入口。Matplotlib 平移或缩放工具开启时保留工具自己的右键操作。Plotly 平时隐藏工具条，累积图过时时显示简短提示和打开独立页按钮，悬停可看受影响的页和设置。
+- 视图菜单及快捷键作用于活动图窗。Ctrl 加滚轮在画布内等比缩放子窗口，超出绘图区时使用滚动条。缩放以图窗中心为基准，最小化时停用。
 - 信号：`closed(window_id)`、`activated(window_id)`。`window_id` 由接线层在创建时给出（`set_window_id`）。
 - 目录条目和窗口不是一一对应的，对应关系由接线层管（界面状态，不进 Session）：matplotlib 结果一张图一个窗口；
   Plotly 一批结果是一个多页的图，整批共用一个窗口。
@@ -205,13 +210,13 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 
 - 显示两层：批次 → 图。定稿接口 `set_results(batches: Sequence[ResultItem])`，元素如
   `{'id': 2, 'title': '#2 piezo.csv · 按分组 · 9 张', 'dataset': 1, 'figures': [{'key': 'A', 'title': 'A', 'window_state': 'visible', 'active': True}, ...]}`（标题里带上画的是哪个数据集）。
+  批次行从 `id` 通过 `figure.batch_tag` 生成直角批号，例如 `B2`。提供 `dataset_name` 和 `detail_label` 时，窄栏只省略数据集名，张数或 `Plotly` 保留。`title` 继续提供普通文本标题，也兼容旧条目。
   `key` 可能是字符串（分组名、`'main'`）也可能是整数（样品号）。Plotly 批次只有一条 `{'key': None, 'title': '全部页', ...}`。
   有多张 Plotly 图时，「全部页」打开网页翻页或累积图，取决于绘图设置。只有一张时打开原图。独立页目录和编辑入口随 [D04](gui_plan.md#d04) 接入。
   `window_state` 和 `active` 由接线层按实际窗口回填。目录以实线空心图标表示可见、实心图标表示当前图窗、虚线空心图标表示隐藏，关闭的图窗不显示图标。悬停时显示对应状态。
 - 窗口状态变化用 `set_window_states(states, active)` 刷新已有图形行。两项分别接收窗口管理器的 `states()` 和 `active()`，键为 `(batch_id, key)`。快照缺失的窗口视为关闭，未收录的键忽略，只有可见行显示激活状态。刷新保留当前选择、展开状态和滚动位置。批次、题名或成员有变化时用 `set_results(batches)`。
-- 交互：**单击只选中**，双击或回车才打开（已打开的就激活那个窗口），避免浏览目录时连续开窗。
-- 信号为 `open_requested(batch_id, key)`、`delete_batch_requested(batch_id)` 和 `export_requested(batch_id, scope, key)`。右键图形传 `scope="figure"`，其中 Plotly「全部页」的图键为 `None`。右键导出整批传 `scope="batch"` 和 `key=None`。
-  删除批次时，接线层先关掉这批的窗口，再释放图。
+- 单击只选中，双击图形行或选中图形后按回车打开。多选可通过回车或菜单批量打开。右键在选区内保选，点到选区外则单选该行。整批或混选按目录顺序展开、去重，混选菜单仅提供打开、隐藏和关闭图窗。
+- 单批与多批删除均确认一次，只对纯批次选区提供。关闭图窗保留绘图结果，单图关闭也走批量关闭信号。原有单图打开、隐藏以及单批删除信号继续使用。接线路径与导出载荷见 [D31 界面精修](#d31-界面精修)。
 
 #### 3.10 状态栏 `StatusStrip`
 
@@ -291,7 +296,11 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 
 从数据集右键进入。左栏勾选要保留的样品，可拖动、用 Alt＋方向键换序、按名称排序、恢复排序前顺序或重置为初始顺序。当前样品显示父样品号与输出位置。数值按钮复用 `DataPreview`，按当前样品过滤。
 
+主程序重排和编组工作台共用样品列表交互。右键点在选区内保留多选，点在选区外改为单选该行。菜单可勾选、取消勾选、仅勾选或查看所选样品的数值。查看数值按列表顺序预选所选样品，仍可切换到其他样品。多选时按空格，混合状态全部勾选，全部勾选时统一取消。
+
 右栏可按固定组数或固定每组样品数切分全部勾选项，也可选中尚未分组的样品行后追加。预览允许修改组名、移除组和切换自动线型。空名、重名或组里含未勾选样品时保留草稿并停用提交。组序与成员序按预览提交，接线成功后关闭。 [组件代码](../../src/plotlib_gui/panels/reorder.py)
+
+两处的分组预览都用样品号徽标和样品名逐行显示成员。超过三条时前两条与剩余数量同屏，悬停可看完整清单。组名、样品数垂直居中，标准线型用当前界面语言显示。
 
 #### 3.19 原始文件收集 `CollectWizard`
 
@@ -305,7 +314,9 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 
 单图编辑的曲线图分为「图形」「成员」「曲线」，柱状图分为「图形」「系列」。图形页按能力提供宽高和比例锁、轴、外观及颜色条。成员用数据集的实际样品号，支持增删和上下移动。曲线和系列的编辑控件在首次选中目标时创建，切换目标保留草稿。每次应用只提交改动。选择「沿用批次轴设置」时恢复该轴的批次设置，选择「自动」时提交明确的自动范围。
 
-结果目录和图窗已接入编辑。成员行和整图成员列表的校验错误都定位到「成员」页，并保留草稿。批次预检提示和累积过时提示用当前界面语言显示字段名称。用 `--state edit-batch`、`--state edit-figure` 和 `--state edit-bar-figure` 查看画廊中的编辑窗。 [接线接口](#d04-批次与单图编辑)
+结果目录和图窗已接入编辑。成员取点范围和整图成员列表的校验错误都定位到「成员」页，并保留草稿。批次预检提示和累积过时提示用当前界面语言显示字段名称。用 `--state edit-batch`、`--state edit-figure` 和 `--state edit-bar-figure` 查看画廊中的编辑窗。 [接线接口](#d04-批次与单图编辑)
+
+「成员」页以点号选择前 N 点或起止点，点号从 1 开始，含两端。「曲线」页选「自定义虚线」后，按虚线长度、间隙成对编辑。每个值为正的线宽倍数。保存过的多对虚线可完整回填，切换到预设后再选回自定义，保留当前草稿。
 
 ### 以后（现在不画）
 
@@ -333,7 +344,7 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 | `GroupConfigValues` | `dict[str, GroupOptions]` | 重排和批量编组共用。组名键按预览行序排列，每组至少有 `num`，默认样式键省略。提交信号用 Qt 的 `object` 参数保留字典的插入顺序。 |
 | `GroupPlanner` | `planner(samples, *, groups=None, size=None, linestyles=True, names=None) -> GroupConfigValues` | `samples` 和返回的 `num` 使用实际样品号。`groups` 与 `size` 恰填一个。工作台传当前草稿的组名 `names: Sequence[str]` 以续号，旧调用省略此项。输入错误以 `ValueError` 抛出，面板显示异常原文。 |
 | `CollectValues` | `folder: str`、`file_type: str`、`skip_lines: int`、`channels: list[tuple[str, int]]`、`output: str` | 通道由标签和从 1 开始的源列号组成，顺序即输出列顺序。配置 JSON 对应 `file_type`、`skip_lines`、`channels` 三项。 |
-| `ResultItem` | `id: int`、`title: str`、`dataset: int`、`figures: list[ResultFigureItem]` | 对应批次编号、显示标题、`recipe.dataset_id` 与显示条目。 |
+| `ResultItem` | `id: int`、`title: str`、`dataset: int`、`figures: list[ResultFigureItem]`；可省 `dataset_name: str`、`detail_label: str` | 两项可省字段供批次行显示数据集名称和副标签。旧载荷仍可回填，`title` 保留为可读标题及无障碍文本。 |
 | `ResultFigureItem` | `key: int \| str \| None`、`title: str`、`window_state: Literal["visible", "hidden", "closed"]`、`active: bool` | Matplotlib 使用真实图键，Plotly 每批一条「全部页」，GUI 用 `None` 标识。状态和激活标记由接线层提供，只有可见窗口可以激活。 |
 | `PreviewColumnItem` | `sample: int`、`channel: int`、`title: str`；可省 `sample_name: str`、`unit: str` | 对应 `DataSet` 中实际存在的列。表头读 `title`，筛选项缺标签时组件按编号显示。 |
 | `ExportValues` | `scope: Literal["figure", "batch"]`、`format: Literal["png", "svg", "pdf", "html"]`、`dpi: int \| None`、`path: str` | 当前图用文件路径，整批用目录路径。PNG 提供 DPI，其他格式为 `None`。批次和图键由调用方绑定到对话框。 |
@@ -368,7 +379,7 @@ G4.5b 定义窗口状态三态，G4.5f 接入隐藏窗口及其目录显示。�
 | `LayerValues` | `x: int \| None`、`y: int \| None`、`kind: str`、`side: str`、`neglog_x: bool`、`neglog_y: bool`、`mapping: ScatterMapValues \| None`，可省 `id: str \| None` | 通道的 `None` 沿用全局通道。`mapping=None` 表示没有映射。层序原样转为 `CurveRequest.layers`。表单回传既有图层标识，重排时标识随图层移动。缺省或 `None` 表示待 Session 分配，接线随 D04 接入。 |
 | `ColorbarValues` | `cmap: str \| None`、`limits: list[float \| None]`、`scale: str \| None`、`title: str \| None` | 范围恰好两端，端点空表示自动。两端都空可统一转为 `ColorbarStyle.limits=None`。标题的 `None` 自动取列标题，空字符串隐藏标题。无颜色映射时仍保存设置，绘图翻译按现有规则忽略该设置。 |
 | `AxisValues` | 可省 `scale: str \| None`、`limits: list[float \| None] \| None`、`format: str \| None`、`scaler: float \| None`、`color: ColorValue \| None` | 对应 `AxisStyle`。范围恰好两端，某端为 `None` 表示自动，两端都空按无范围覆盖处理。 |
-| `LineValues` | 可省 `width: float \| None`、`linestyle: LineStyleValue \| None`、`marker: str \| None`、`marker_size: float \| None` | 对应曲线外观的 `LineStyle`，当前界面用样品配色和分组色。 |
+| `LineValues` | 可省 `width: float \| None`、`linestyle: LineStyleValue \| None`、`marker: str \| None`、`marker_size: float \| None`、`marker_color: ColorValue \| None` | 对应折线外观的 `LineStyle`，`LineEditValues` 继承。缺省或 `None` 沿用下层设置，生效样式无独立标记颜色时跟随线色。折线以 `"none"` 显式关闭标记。 |
 | `FrameValues` | 可省 `width: float \| None`、`top: bool \| None`、`right: bool \| None` | 对应 `FrameStyle`。 |
 | `LegendValues` | 可省 `position: str \| None`、`font_size: float \| None`、`frame: bool \| None`、`draggable: bool \| None` | 对应 `LegendStyle`。 |
 | `TickValues` | 可省 `direction`、`label_font`、`minor_labels`、`minor_label_font`（`str \| None`），`minor`（`bool \| None`），`length`、`width`、`minor_length`、`minor_width`、`label_size`、`label_pad`、`minor_label_size`、`minor_label_pad`（`float \| None`） | 对应 `TickStyle`。 |
@@ -421,8 +432,26 @@ G4.5b 定义窗口状态三态，G4.5f 接入隐藏窗口及其目录显示。�
 | `ResultTree` | 接好 `edit_batch_requested(batch_id)` 和 `edit_figure_requested(batch_id, key)` 后调用 `set_editing_enabled(True)`。`key=None` 表示打开选页窗口。 |
 | `CurvePlotForm`、`BarPlotForm` | `set_batch_view(view)` 回填进入批次编辑模式。`apply_requested` 传 `BatchEditSubmitValues`，`undo_requested`、`restore_requested` 传 `BatchEditTargetValues`。编辑成功后再调用 `set_batch_view(view)` 更新版本和按钮状态。 |
 | `FigureEditDialog` | `FigureEditDialog(view, parent)` 打开，`set_view(view)` 成功后回填。`apply_requested` 传 `FigureEditSubmitValues`，`undo_requested`、`restore_requested` 传 `FigureEditTargetValues`。`show_issue(issue)` 保留草稿并定位错误。 |
-| `FigureWindow` | `edit_requested(window_id)` 沿用窗口内部编号。接好后调用 `set_editing_enabled(True, choose_page=key is None)`；画布轴区双击由接线层判定后调用 `request_edit()`。`set_page_mismatch(mismatch)` 展示累积画面过时说明并提供 `open_page_requested(window_id)`，成功刷新后传 `None` 清除提示。 |
+| `FigureWindow` | `edit_requested(window_id)` 沿用窗口内部编号。接好后调用 `set_editing_enabled(True, choose_page=…)`；画布和画布留白的双击由接线层判定，再调用 `request_edit()`。`set_page_mismatch(mismatch)` 展示累积画面过时说明并提供 `open_page_requested(window_id)`，成功刷新后传 `None` 清除提示。 |
 | `BatchEditConflictDialog`、`FigurePageDialog` | 前者 `BatchEditConflictDialog(conflict, parent, titles=...)` 展示跳过项，接受或取消后仍由接线使用原 `confirmation`。后者 `FigurePageDialog(pages, parent, initial_key=..., for_edit=...)` 接收真实页键与标题，按顺序显示；接受时通过 `selected_key()` 取键。 |
+
+### D31 界面精修
+
+单图编辑窗默认 `620×520`、最小 `560×460`。单图外观的主刻度与次刻度分别显示，回填和提交共用 `AppearanceValues.ticks`。批次外观仍在同一页显示两栏。
+
+折线外观和单条折线编辑都提供标记颜色与「无」标记。选「无」时保留大小和颜色草稿，暂时禁用这两个控件。单条折线的「保持组设置」继续清除该曲线的整组样式覆盖。散点曲线表单只提供可见标记。编组工作台的「无」附有散点默认标记提示。
+
+C2 目录接线已完成。批量窗口键 `ResultWindowKey` 为 `(batch_id, figure_key)`，`figure_key=None` 表示 Plotly 的「全部页」。目录选中项展开后按目录顺序去重。图窗和编辑页的 C3 已接线，已通过第三方复验与用户验收。 [D31 验收归档](gui_plan.md#d31-detail) · [C3 接线交付](../collab/threads/2026-12-07.md#gui-refine-backend-step5b)
+
+| 组件 | 新增方法或信号 |
+| --- | --- |
+| `DataSetList` | `delete_many_requested(list)` 发送数据集编号。 |
+| `GroupList` | `values_many_requested(int, list)`、`delete_many_requested(int, list)` 分别传活动数据集编号和有序组名列表。 |
+| `ResultTree` | `open_many_requested(list)`、`hide_many_requested(list)`、`close_many_requested(list)` 发送窗口键列表，单图关闭也发送仅含该图键的列表。`delete_batches_requested(list)` 发送批次编号列表。预留 `export_many_requested(object)`，载荷 `ResultExportSelection` 含 `scope`（`"batch"` 或 `"figure"`）和 `targets`（有序窗口键列表），等 D05 接通后启用。 |
+| `FigureWindow` | `set_batch_tag(tag)` 与 `setWindowTitle(title)` 独立回填，`title` 只传纯图名。宿主在初始尺寸确定后调用 `remember_default_size()`，原位刷新继续使用该基准。`zoom_by(factor)` 与 `reset_size()` 供菜单和快捷键共用。多页合成窗口的 `set_edit_sections(sections)` 传空序列。图窗用内部编号发出 `edit_section_requested(window_id, section)`、`hide_requested(window_id)`、`export_requested(window_id)`，由宿主转成窗口键。导出随 D05 接通。 |
+| `FigureEditDialog` | `select_section(section)` 切换已有草稿的页面。公共大类为 `page`、`axes`、`appearance`，曲线图追加 `members`、`curves`，柱图追加 `bars`。缺少对应页时静默忽略。 |
+
+组配置的标记可用 `"none"`，绘制折线时关闭标记，投影到散点时使用默认标记。显式散点样式沿用原标记集合。编组工作台随 U9 开放「无」并显示提示。
 
 ## 5. 界面文案与多语言
 

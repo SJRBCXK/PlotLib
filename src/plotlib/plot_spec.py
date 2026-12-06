@@ -57,9 +57,11 @@ class StyleLayer:
 
         Examples
         --------
+        >>> from plotlib import LineStyle
         >>> base = LineStyle(width=3, linestyle='solid')
-        >>> base.updated(LineStyle(linestyle='dash'))
-        LineStyle(width=3, color=None, linestyle='dash', marker=None, marker_size=None)
+        >>> updated = base.updated(LineStyle(linestyle='dash'))
+        >>> updated.width, updated.linestyle
+        (3, 'dash')
         """
         if other is None:
             return self
@@ -72,39 +74,47 @@ class LineStyle(StyleLayer):
     """
     折线的样式。
 
-    可用于全局线条设置、分组样式和 `~plotlib.formatters.make_lines_formatter`。
-    长度单位为磅，取值见 `plotlib.style`。散点用 `ScatterStyle`。
+    用于全局线条设置、分组样式和 `~plotlib.make_lines_formatter`。长度以磅为单位。
+    散点样式由 `ScatterStyle` 定义。
 
     Parameters
     ----------
     width : float, optional
         线宽（磅）。
     color : str or tuple of int, optional
-        颜色：CSS 颜色名（如 ``'red'``）、``'#rrggbb'``，或三个 0~255 的整数 ``(r, g, b)``。
-        ``DataPlotter(lines=...)`` 的颜色由样品配色确定。
+        CSS 颜色名（如 ``'red'``）、``'#rrggbb'``，或由三个 0 到 255 的整数组成的 RGB 元组。
+        ``DataPlotter(lines=...)`` 的线色按样品配色和分组样式确定，传入的样式应省略 *color*。
     linestyle : str or tuple of float, optional
         ``'solid'``、``'dash'``、``'dot'``、``'dashdot'``，或自定义虚线
-        ``(实线长, 空白长, ...)`` （正数、偶数个，单位是线宽的倍数）。
+        ``(虚线长度, 间隙, ...)``。至少一对，按给定顺序循环。每项为正的有限数，单位是线宽的倍数。
     marker : str, optional
         ``'circle'``、``'square'``、``'triangle-up'``、``'triangle-down'``、``'diamond'``、
-        ``'cross'``、``'x'``。
+        ``'cross'`` 或 ``'x'``。省略或传 ``None`` 时沿用下层标记设置。传 ``'none'`` 可覆盖
+        下层设置并隐藏标记，例如在单条折线上关闭批次配置的标记。
     marker_size : float, optional
         标记大小（磅）。
+    marker_color : str or tuple of int, optional
+        标记显示时采用的独立颜色，写法同 *color*。合并后的样式省略此值时，标记跟随线色。
 
     Notes
     -----
-    分组配置里，折线读取 ``linestyle``、``marker``、``color`` 三个字段。
+    分组配置中的 ``linestyle``、``marker`` 和 ``color`` 用来构建折线的分组样式。
 
     Examples
     --------
-    >>> DataPlotter(data, lines=LineStyle(width=2, linestyle='dash'))
-    >>> make_lines_formatter(LineStyle(color='red', marker='circle'))
+    >>> from plotlib import LineStyle
+    >>> line = LineStyle(color="navy", marker="x", marker_color="black")
+    >>> line.color, line.marker_color
+    ('navy', 'black')
+    >>> line.updated(LineStyle(marker="none")).marker
+    'none'
     """
     width: float | None = None          # 线宽（磅）
     color: str | tuple | None = None    # 颜色：CSS 颜色名、'#rrggbb'、RGB 三个 0~255 的整数
-    linestyle: str | tuple | None = None    # 'solid'、'dash'、'dot'、'dashdot'，或自定义虚线 (实线长, 空白长, ...)
-    marker: str | None = None           # 'circle'、'square'、'triangle-up'、'triangle-down'、'diamond'、'cross'、'x'
+    linestyle: str | tuple | None = None    # 自定义虚线按长度、间隙成对排列，单位为线宽的倍数。
+    marker: str | None = None           # 7 种标记词；'none' 明确不画标记
     marker_size: float | None = None    # 标记大小（磅）
+    marker_color: str | tuple | None = None     # 标记颜色；None 时跟随线色
 
 
 @dataclass(frozen=True)

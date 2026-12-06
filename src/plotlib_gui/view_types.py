@@ -9,6 +9,7 @@ from typing import Literal, NotRequired, Protocol, TypedDict
 type ColorValue = str | list[int] | tuple[int, int, int]
 type LineStyleValue = str | list[float] | tuple[float, ...]
 type FigureKey = int | str | None  # None 表示 Plotly 的「全部页」条目。
+type ResultWindowKey = tuple[int, FigureKey]  # 批次编号和图键。
 type WindowState = Literal["visible", "hidden", "closed"]
 type ExportScope = Literal["figure", "batch"]
 type ExportFormat = Literal["png", "svg", "pdf", "html"]
@@ -87,6 +88,8 @@ class ResultItem(TypedDict):
     title: str
     dataset: int
     figures: list[ResultFigureItem]
+    dataset_name: NotRequired[str]  # 批次行的主标题。
+    detail_label: NotRequired[str]  # 批次行的副标签，如「9 张」或 Plotly。
 
 
 class PreviewColumnItem(TypedDict):
@@ -96,6 +99,12 @@ class PreviewColumnItem(TypedDict):
     title: str
     sample_name: NotRequired[str]
     unit: NotRequired[str]
+
+
+class ResultExportSelection(TypedDict):
+    """目录批量导出的顺序与范围。按批次导出时图键为 None。"""
+    scope: ExportScope
+    targets: list[ResultWindowKey]
 
 
 class ExportValues(TypedDict):
@@ -146,8 +155,9 @@ class LineValues(TypedDict, total=False):
     """曲线外观的可选线宽、线型及标记。"""
     width: float | None
     linestyle: LineStyleValue | None
-    marker: str | None
+    marker: str | None  # 折线用 "none" 明确关闭标记，None 沿用下层设置。
     marker_size: float | None
+    marker_color: ColorValue | None  # 无独立颜色时，标记跟随线色。
 
 
 class FrameValues(TypedDict, total=False):

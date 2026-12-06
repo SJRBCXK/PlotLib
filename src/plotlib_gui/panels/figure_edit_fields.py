@@ -4,6 +4,8 @@ from collections.abc import Iterable
 from math import isfinite
 from typing import cast
 
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QShowEvent
 from PySide6.QtWidgets import QCheckBox, QComboBox, QLineEdit, QVBoxLayout, QWidget
 
 from plotlib_gui.i18n import ui_choices, ui_text
@@ -44,6 +46,9 @@ class TextOverride(QWidget):
         self.mode = ChoiceField(ui_choices(choices))
         self.mode.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.text = QLineEdit(value or "")
+        self.text.setCursorPosition(0)
+        self.setToolTip(self.text.text())
+        self.text.textChanged.connect(self.setToolTip)
         self._initial = "inherit" if not edited else "hide" if hideable and value == "" else "custom"
         self._value = value or ""
         self._hideable = hideable
@@ -68,12 +73,13 @@ class TextOverride(QWidget):
         return self._hideable or self.mode.currentData() != "custom" or bool(self.text.text().strip())
 
 
-class FigureSizeEditor(QWidget):
+class FigureSizeEditor:
     """编辑图宽和图高，可在当前草稿内锁定最近的有效比例。"""
 
-    def __init__(self, size: tuple[float, float], edited: bool):
-        super().__init__()
+    def __init__(self, size: tuple[float, float], edited: bool, form: FormGrid):
         self.width_field, self.height_field = NumberField(""), NumberField("")
+        self.width_field.setMaximumWidth(112)
+        self.height_field.setMaximumWidth(112)
         self.width_field.setAccessibleName(ui_text("appearance.figure_width"))
         self.height_field.setAccessibleName(ui_text("appearance.figure_height"))
         self.width_field.set_number(size[0])
@@ -90,12 +96,12 @@ class FigureSizeEditor(QWidget):
         self.reset.toggled.connect(self.lock.setDisabled)
         self.width_field.textChanged.connect(lambda: self._resize(self.width_field, self.height_field, 1 / self._ratio))
         self.height_field.textChanged.connect(lambda: self._resize(self.height_field, self.width_field, self._ratio))
-        form = FormGrid()
-        form.add_row(ui_text("edit.size"), make_input_row(
+        fields = make_input_row(
             (self.width_field, 1), (make_label("×", "label"), 0), (self.height_field, 1),
-        ))
+        )
+        fields.addStretch()
+        form.add_row(ui_text("edit.size"), fields)
         form.add_row(None, make_input_row((self.lock, 0), (self.reset, 0)))
-        self.setLayout(form)
 
     def _lock_current_ratio(self, checked: bool):
         if checked:
@@ -151,17 +157,29 @@ class FigureAxisEditor(QWidget):
         self._style.set_values({"scale": initial.get("scale"), "format": initial.get("format"),
                                 "scaler": initial.get("scaler"), "color": initial.get("color")})
         self._original = dict(self._style.values())
-        form = FormGrid()
+        self._range_form = form = FormGrid(horizontal_spacing=16)
         form.add_row(ui_text("common.range"), self.mode)
         form.add_row(None, make_input_row((self.lower_field, 1), (make_label(ui_text("common.to"), "label"), 0), (self.upper, 1)))
         form.add_span(self._reset)
+        settings = QWidget()
+        settings.setMaximumWidth(440)
+        rows = QVBoxLayout(settings)
+        rows.setContentsMargins(0, 0, 0, 0)
+        rows.setSpacing(8)
+        rows.addLayout(form)
+        rows.addWidget(self._style)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addLayout(form)
-        layout.addWidget(self._style)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.addWidget(settings, alignment=Qt.AlignmentFlag.AlignLeft)
+        layout.addStretch()
         self.mode.currentIndexChanged.connect(self._refresh)
         self._reset.toggled.connect(self._refresh)
         self._refresh()
+
+    def showEvent(self, event: QShowEvent):
+        """用主题生效后的标签尺寸对齐范围行和轴设置。"""
+        super().showEvent(event)
+        self._style.align_labels(self._range_form)
 
     def _clears_axis(self) -> bool:
         return self._reset.isChecked() or self.mode.currentData() == "inherit" and self._mode != "inherit"
@@ -216,16 +234,21 @@ class MemberEditor(QWidget):
         self.mode.set_value(self._mode)
         self.first = IntegerField("")
         self.last = IntegerField("")
+        self.first.setMaximumWidth(112)
+        self.last.setMaximumWidth(112)
+        self._to = make_label(ui_text("common.to"), "label")
         self.first.set_number(rows[0] + 1 if isinstance(rows, tuple) else rows)
         self.last.set_number(rows[1] if isinstance(rows, tuple) else None)
-        self.first.setAccessibleName(ui_text("edit.row_from"))
         self.last.setAccessibleName(ui_text("edit.row_to"))
+        self.last.setPlaceholderText(ui_text("edit.row_to"))
         self._color = ColorField()
         self._color.set_value(state["color"]["value"] if state is not None else None)
         self._initial_color = self._color.value()
         form = FormGrid()
         form.add_row(ui_text("edit.rows"), self.mode)
-        form.add_row(None, make_input_row((self.first, 1), (self.last, 1)))
+        endpoints = make_input_row((self.first, 1), (self._to, 0), (self.last, 1))
+        endpoints.addStretch()
+        form.add_row(None, endpoints)
         form.add_row(ui_text("common.color"), self._color)
         layout = QVBoxLayout(self)
         layout.addLayout(form)
@@ -235,7 +258,10 @@ class MemberEditor(QWidget):
 
     def _refresh(self):
         mode = self.mode.currentData()
+        self.first.setPlaceholderText(ui_text("edit.first_rows" if mode == "first" else "edit.row_from"))
+        self.first.setAccessibleName(self.first.placeholderText())
         self.first.setVisible(mode != "inherit")
+        self._to.setVisible(mode == "interval")
         self.last.setVisible(mode == "interval")
 
     def input_complete(self) -> bool:

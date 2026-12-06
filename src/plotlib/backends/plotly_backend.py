@@ -507,11 +507,15 @@ class PlotlyBackend(ReadOnlyAfterInit):
         match curve:
             case LineSpec():
                 color = self._curve_color(curve, preset)
-                style = LineStyle(marker=self.appearance.lines.marker).updated(replace(curve.style, color=None))
+                # 全局的标记和标记颜色在建 trace 时合并（模板对散点也生效，不放这两项）
+                lines = self.appearance.lines
+                style = LineStyle(marker=lines.marker, marker_color=lines.marker_color).updated(
+                    replace(curve.style, color=None))
                 native = translate_line_style(style, 'plotly', self.dpi, dash_width=self.line_width)
                 mode = 'lines+markers' if 'marker_symbol' in native else 'lines'
+                marker = dict(color=native.pop('marker_color', color))      # 写了标记颜色就用它，否则跟线色
                 trace = go.Scatter(x=curve.x, y=curve.y, name=curve.label, mode=mode, **_legend_entry(curve),
-                                   line=dict(color=color), marker=dict(color=color), **placement, **native)
+                                   line=dict(color=color), marker=marker, **placement, **native)
             case ScatterSpec():
                 # 显式应用散点默认样式，避免继承模板中的折线样式。
                 style = DEFAULT_SCATTER.updated(replace(curve.style, color=None))
@@ -739,8 +743,8 @@ class PlotlyBackend(ReadOnlyAfterInit):
             showgrid=False, zeroline=False, automargin=True,
             **ticks,
         )
-        # 折线标记在创建轨迹时设置，模板保留散点的默认标记。
-        line = translate_line_style(replace(lines, marker=None), 'plotly', appearance.dpi)
+        # 折线标记和标记颜色在创建轨迹时设置，模板保留散点的默认标记。
+        line = translate_line_style(replace(lines, marker=None, marker_color=None), 'plotly', appearance.dpi)
         return go.layout.Template(
             layout=go.Layout(
                 font_family=css_font_family(font_names('font_family', appearance.font_family)),

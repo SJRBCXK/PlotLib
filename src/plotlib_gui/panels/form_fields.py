@@ -20,6 +20,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QColorDialog, QComboBox, QLineEdit, QMenu, QPushButton, QStyle, QStyleOptionButton
 
+from plotlib.style import NO_MARKER
 from plotlib_gui.i18n import ui_text
 from plotlib_gui.theme.qt_theme import plain_tooltip, render_hidpi_icon
 from plotlib_gui.view_types import ColorValue
@@ -121,6 +122,7 @@ class IntegerField(QLineEdit):
 STYLE_LABELS = {
     "linestyle": {"solid": "line.solid", "dash": "line.dash", "dot": "line.dot", "dashdot": "line.dash_dot"},
     "marker": {
+        NO_MARKER: "marker.none",
         "circle": "marker.circle", "square": "marker.square", "triangle-up": "marker.triangle_up",
         "triangle-down": "marker.triangle_down", "diamond": "marker.diamond", "cross": "marker.plus",
         "x": "marker.cross",
@@ -137,6 +139,7 @@ _LINE_STYLES = {
     "dot": Qt.PenStyle.DotLine, "dashdot": Qt.PenStyle.DashDotLine,
 }
 _MARKERS = {
+    NO_MARKER: "",
     "circle": "●", "square": "■", "triangle-up": "▲", "triangle-down": "▼",
     "diamond": "◆", "cross": "+", "x": "×",
 }
@@ -211,9 +214,10 @@ class ColorField(MenuFieldButton):
     """保存可选颜色，并用按钮展示当前样式小样。"""
     changed = Signal(object)
 
-    def __init__(self):
+    def __init__(self, *, default_hint: str = ""):
         super().__init__()
         self._value: ColorValue | None = None
+        self._default_hint = default_hint
         self.setProperty("role", "colorField")
         self.setIconSize(QSize(20, 20))
         menu = QMenu(self)
@@ -238,7 +242,7 @@ class ColorField(MenuFieldButton):
         if value is None:
             self.setText(ui_text("common.default"))
             self.setIcon(QIcon())
-            self.setToolTip("")
+            self.setToolTip(plain_tooltip(self._default_hint))
         else:
             color = preview_color(value)
             self.setText(color.name() if color.isValid() else ui_text("common.custom"))
@@ -253,3 +257,21 @@ class ColorField(MenuFieldButton):
     def _change(self, value: ColorValue | None):
         self.set_value(value)
         self.changed.emit(value)
+
+
+class LineMarkerFields:
+    """共用折线标记的大小、颜色和启用状态。禁用时保留各控件的值。"""
+
+    def __init__(self, marker: ChoiceField, *, size_placeholder: str):
+        self.marker = marker
+        self.size = NumberField(size_placeholder)
+        self.color = ColorField(default_hint=ui_text("appearance.marker_color_hint"))
+        self.color.setAccessibleName(ui_text("appearance.marker_color"))
+        self.marker.currentIndexChanged.connect(self.refresh)
+        self.refresh()
+
+    def refresh(self):
+        """切换标记后更新子控件。在屏蔽信号回填后也显式调用。"""
+        enabled = self.marker.currentData() != NO_MARKER
+        self.size.setEnabled(enabled)
+        self.color.setEnabled(enabled)

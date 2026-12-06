@@ -12,6 +12,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QApplication
 
 from plotlib import DataSet, GroupBuilder
+from plotlib.style import NO_MARKER
 from plotlib_gui.i18n import DEFAULT_LANGUAGE, LANGUAGES, set_language, ui_count, ui_text
 from plotlib_gui.main_window import MainWindow
 from plotlib_gui.panels.bar_plot_form import BarPlotForm
@@ -38,6 +39,7 @@ from plotlib_gui.view_types import (
     GroupItem,
     PreviewColumnItem,
     ResultItem,
+    ResultWindowKey,
     SampleItem,
     WindowState,
 )
@@ -82,12 +84,23 @@ _DEMO_SAMPLE_IDS = {1: [0, 3, 4, 8, 11], 5: [0, 4, 8], 7: [2, 6]}
 
 def populate_dataset_preview(window: MainWindow):
     """填充示例数据集目录，并用状态栏展示导入动作。"""
-    window.dataset_list.set_datasets(_DEMO_DATASETS)
+    entries = {entry["id"]: entry for entry in _DEMO_DATASETS}
+    window.dataset_list.set_datasets(list(entries.values()))
     window.dataset_list.set_current(1)
     window.status_strip.set_summary(ui_text("demo.datasets"))
     window.open_data_requested.connect(
         lambda path, columns: window.status_strip.show_message(ui_text("demo.loaded", path=path, columns=columns))
     )
+
+    def remove_datasets(ids: list[int]):
+        current = window.dataset_list.current_id()
+        for dataset_id in ids:
+            entries.pop(dataset_id, None)
+        window.dataset_list.set_datasets(list(entries.values()))
+        if current != window.dataset_list.current_id():
+            window.dataset_list.current_changed.emit(window.dataset_list.current_id())
+
+    window.dataset_list.delete_many_requested.connect(remove_datasets)
 
 
 def populate_data_preview(window: MainWindow, *, show_on_start: bool = True):
@@ -142,6 +155,12 @@ def populate_group_preview(window: MainWindow, state: str):
     populate_dataset_preview(window)
     populate_data_preview(window, show_on_start=False)
     configs = dict(_DEMO_GROUP_CONFIGS)
+    if state == "group-workbench":
+        configs[1] = {
+            "扫描序列": {"num": [8, 3, 4, 0], "linestyle": "solid", "marker": NO_MARKER},
+            "Dash example": {"num": [11, 3], "linestyle": (5, 2, 1, 2)},
+            **configs[1],
+        }
     workbench: GroupWorkbenchDialog | None = None
     bound_id: int | None = None
 
@@ -154,9 +173,13 @@ def populate_group_preview(window: MainWindow, state: str):
         window.set_action_enabled("new_group", dataset_id is not None)
 
     def open_group_values(dataset_id: int, name: str):
+        open_group_values_many(dataset_id, [name])
+
+    def open_group_values_many(dataset_id: int, names: list[str]):
+        samples = dict.fromkeys(sample for name in names for sample in configs[dataset_id][name]["num"])
         window.dataset_list.preview_requested.emit(dataset_id)
         if (dialog := window.findChild(DataPreview)) is not None:
-            dialog.set_selected_samples(configs[dataset_id][name]["num"])
+            dialog.set_selected_samples(samples)
 
     def open_new_from_menu():
         dataset_id = window.dataset_list.current_id()
@@ -200,6 +223,12 @@ def populate_group_preview(window: MainWindow, state: str):
     window.dataset_list.new_group_requested.connect(open_workbench)
     window.group_list.edit_requested.connect(open_workbench)
     window.group_list.values_requested.connect(open_group_values)
+    window.group_list.values_many_requested.connect(open_group_values_many)
+    window.group_list.delete_many_requested.connect(
+        lambda dataset_id, names: save_groups(dataset_id, {
+            name: group for name, group in configs[dataset_id].items() if name not in names
+        })
+    )
     window.group_list.delete_requested.connect(
         lambda dataset_id, name: window.status_strip.show_message(ui_text("demo.delete_group", dataset=dataset_id, group=name))
     )
@@ -207,7 +236,7 @@ def populate_group_preview(window: MainWindow, state: str):
     window.catalog_tabs.setCurrentWidget(window.group_list)
     refresh(window.dataset_list.current_id())
     if state == "group-workbench":
-        QTimer.singleShot(0, lambda: open_workbench(1, "实验组"))
+        QTimer.singleShot(0, lambda: open_workbench(1, "扫描序列"))
 
 
 def populate_curve_preview(
@@ -325,6 +354,7 @@ def populate_results_preview(window: MainWindow, export_preview: str | None = No
     batches: dict[int, ResultItem] = {
         1: {
             "id": 1, "title": f"#1 piezo.csv · {ui_count('demo.figure_count', 2)}", "dataset": 1,
+            "dataset_name": "piezo.csv", "detail_label": ui_count("demo.figure_count", 2),
             "figures": [
                 {
                     "key": key, "title": ui_text("common.sample_no", sample=f"S{key}"),
@@ -335,6 +365,7 @@ def populate_results_preview(window: MainWindow, export_preview: str | None = No
         },
         2: {
             "id": 2, "title": "#2 piezo.csv · Plotly", "dataset": 1,
+            "dataset_name": "piezo.csv", "detail_label": "Plotly",
             "figures": [{"key": None, "title": ui_text("demo.all_pages"), "window_state": "closed", "active": False}],
         },
     }
@@ -370,9 +401,21 @@ def populate_results_preview(window: MainWindow, export_preview: str | None = No
             return
 
         entry = next(figure for figure in batches[batch_id]["figures"] if figure["key"] == key)
-        figure_window = FigureWindow(f"{entry['title']} · #{batch_id}")
+        figure_window = FigureWindow(entry["title"])
+        figure_window.set_batch_tag(ui_text("figure.batch_tag", id=batch_id))
         figure_window.set_window_id(next_window_id)
         next_window_id += 1
+        figure_window.set_editing_enabled(True, choose_page=key is None)
+        if key is not None:
+            extras = ("bars",) if entry["title"] == ui_text("demo.bar_chart") else ("members", "curves")
+            figure_window.set_edit_sections(("page", "axes", "appearance", *extras))
+        edit_state = "edit-pages" if key is None else "edit-bar-figure" if entry["title"] == ui_text("demo.bar_chart") else "edit-figure"
+        figure_window.edit_requested.connect(lambda _: _preview_edit(window, edit_state))
+        figure_window.edit_section_requested.connect(lambda _, section: _preview_edit(window, edit_state, section))
+        figure_window.open_page_requested.connect(lambda _: _preview_edit(window, "edit-pages"))
+        figure_window.hide_requested.connect(lambda _: hide_figure(batch_id, key))
+        if export_preview in ("export", "export-plotly"):
+            figure_window.export_requested.connect(lambda _: open_export(batch_id, "figure", key))
         canvas = make_label(ui_text("demo.plotly_placeholder") if key is None else ui_text("demo.mpl_placeholder"), "canvasPlaceholder")
         canvas.setAlignment(Qt.AlignmentFlag.AlignCenter)
         figure_window.set_content(canvas)
@@ -390,6 +433,7 @@ def populate_results_preview(window: MainWindow, export_preview: str | None = No
         window.mdi_area.addSubWindow(figure_window)
         figure_window.resize(420, 270)
         figure_window.show()
+        figure_window.remember_default_size()
         window.mdi_area.setActiveSubWindow(figure_window)
         refresh_windows()
 
@@ -397,11 +441,21 @@ def populate_results_preview(window: MainWindow, export_preview: str | None = No
         open_windows[(batch_id, key)].hide()
         refresh_windows()
 
-    def delete_batch(batch_id: int):
-        for token, figure_window in list(open_windows.items()):
-            if token[0] == batch_id:
-                figure_window.close()
-        batches.pop(batch_id)
+    def window_actions(keys: list[ResultWindowKey], operation: str):
+        for key in keys:
+            if operation == "open":
+                open_figure(*key)
+            elif (figure := open_windows.get(key)) is not None:
+                if operation == "hide":
+                    figure.hide()
+                else:
+                    figure.close()
+        refresh_windows()
+
+    def delete_batches(batch_ids: list[int]):
+        window_actions([key for key in open_windows if key[0] in batch_ids], "close")
+        for batch_id in batch_ids:
+            batches.pop(batch_id, None)
         refresh_batches()
 
     def append_result(values: CurveFormValues | BarFormValues):
@@ -417,6 +471,8 @@ def populate_results_preview(window: MainWindow, export_preview: str | None = No
             "id": batch_id,
             "title": f"#{batch_id} {dataset['name']} · {count_label}",
             "dataset": dataset["id"],
+            "dataset_name": dataset["name"],
+            "detail_label": count_label,
             "figures": [{
                 "key": key, "title": ui_text("demo.all_pages") if plotly else title,
                 "window_state": "closed", "active": False,
@@ -469,8 +525,13 @@ def populate_results_preview(window: MainWindow, export_preview: str | None = No
 
     window.result_tree.open_requested.connect(open_figure)
     window.result_tree.hide_requested.connect(hide_figure)
-    window.result_tree.delete_batch_requested.connect(delete_batch)
-    window.result_tree.export_requested.connect(open_export)
+    window.result_tree.open_many_requested.connect(lambda keys: window_actions(keys, "open"))
+    window.result_tree.hide_many_requested.connect(lambda keys: window_actions(keys, "hide"))
+    window.result_tree.close_many_requested.connect(lambda keys: window_actions(keys, "close"))
+    window.result_tree.delete_batch_requested.connect(lambda batch_id: delete_batches([batch_id]))
+    window.result_tree.delete_batches_requested.connect(delete_batches)
+    if export_preview in ("export", "export-plotly"):
+        window.result_tree.export_requested.connect(open_export)
     window.export_requested.connect(export_active)
     window.mdi_area.subWindowActivated.connect(refresh_windows)
     populate_curve_preview(window, on_plot=append_result)
@@ -544,7 +605,7 @@ def _preview_collection(window: MainWindow):
     dialog.open()
 
 
-def _preview_edit(window: MainWindow, state: str):
+def _preview_edit(window: MainWindow, state: str, section: str | None = None):
     """构造可重复的编辑回填数据，供画廊和截图使用。"""
     if state == "edit-pages":
         FigurePageDialog([(7, "Voltage sweep"), (8, "Voltage sweep")], window, initial_key=8).show()
@@ -590,14 +651,24 @@ def _preview_edit(window: MainWindow, state: str):
                     "colorbar": True, "scatter_mapping": {"layer-7": {"color_mapped": True, "size_mapped": False}}},
     }
     view["figure"]["colorbar"] = {"value": {"cmap": "viridis", "limits": (0, 300), "title": "Frequency (Hz)"}, "edited": False}
-    if state == "edit-bar-figure":
+    if state == "edit-figure":
+        view["curves"].append({
+            "sample": 7, "layer": "layer-8", "kind": "line", "label": {"value": "S07", "edited": False},
+            "style": {"value": {"width": 2, "linestyle": (5, 2, 1, 2), "marker": "x", "marker_size": 5,
+                                "marker_color": "#1e40af"}, "edited": True},
+        })
+        view["options"]["layer_count"] = 2
+    elif state == "edit-bar-figure":
         view["ref"] = {"kind": "bars", "key": "main"}
         view["options"].update(axes=["y_axis"], colorbar=False, layer_count=0)
         view["figure"]["bar_mode"] = {"value": "group", "edited": False}
         view["figure"]["bar_width"] = {"value": 0.8, "edited": False}
         view["bars"] = [{"series": "sample", "key": 7, "label": {"value": "S07", "edited": False},
                          "style": {"value": {"color": "#1e40af", "hatch": "slash", "edge_width": 1.2}, "edited": True}}]
-    FigureEditDialog(view, window).show()
+    dialog = FigureEditDialog(view, window)
+    if section is not None:
+        dialog.select_section(section)
+    dialog.show()
 
 
 def build_preview(state: str) -> MainWindow:

@@ -166,6 +166,12 @@ def test_group_custom_dash_is_kept(eis_dataset):
     assert group.linestyle('A') == (3, 5)
 
 
+def test_group_marker_none_is_kept(eis_dataset):
+    """组的标记可以写 'none'（这组的折线不画标记，散点回到默认标记，见 test_backend_parity），按原样保存。"""
+    group = Group(eis_dataset, {'A': {'num': [0], 'marker': 'none'}})
+    assert group.marker('A') == 'none'
+
+
 @pytest.mark.parametrize("field, value, error", [
     ('linestyle', '--',         ValueError),    # matplotlib 写法
     ('linestyle', 'dashed',     ValueError),

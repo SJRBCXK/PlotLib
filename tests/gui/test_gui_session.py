@@ -621,6 +621,51 @@ def test_session_dataset_group_batch_actions(tmp_path):
     assert session.load(write_file(tmp_path, 'b.csv', 2), columns_per_sample=4) == a + 1
 
 
+def test_bulk_deletes_check_all_then_notify_once(tmp_path):
+    """
+    批量删除分组、批次、数据集：先查全部目标，任何一个不行就整次拒绝（状态和通知都不变，不删一半）；
+    全部通过后一次删完，只通知一次。重复的目标只算一次，空列表什么也不做。
+    数据集被批次引用时报出冲突的数据集和批次：只有一个冲突沿用单个删除的报错，几个冲突一起报。
+    """
+    session = Session()
+    heard = []
+    session.subscribe(lambda topic, item_id: heard.append((topic, item_id)))
+    a, b, c = (session.load(write_file(tmp_path, f'{name}.csv', 4), columns_per_sample=4) for name in 'abc')
+    add_groups(session, a, {'A': {'num': [0]}, 'B': {'num': [1], 'note': '对照'}, 'C': {'num': [2]}})
+    figures_before = plt.get_fignums()
+    b1 = session.plot(CurveRequest(dataset_id=b, by='sample'))
+    b2 = session.plot(CurveRequest(dataset_id=c))
+    heard.clear()
+
+    def refused(action, error, key, **values):
+        before = (session.entry(a).groups.to_config(), dict(session.datasets), dict(session.batches), list(heard))
+        with pytest.raises(error) as caught:
+            action()
+        assert (caught.value.key, {name: caught.value.values[name] for name in values}) == (key, values)
+        assert (session.entry(a).groups.to_config(), dict(session.datasets), dict(session.batches), list(heard)) == before
+
+    refused(lambda: session.delete_groups(a, ['A', 'Z']), ValueError, 'group.not_found', group='Z')
+    refused(lambda: session.delete_batches([b1, 99]), KeyError, 'error.session.batch_missing', batch_id=99)
+    refused(lambda: session.delete_datasets([a, 99]), KeyError, 'error.session.dataset_missing', dataset_id=99)
+    refused(lambda: session.delete_datasets([a, b]), ValueError, 'error.session.dataset_in_use',
+            dataset_id=b, batches=[b1])
+    refused(lambda: session.delete_datasets([c, a, b]), ValueError, 'error.session.datasets_in_use',
+            datasets=[b, c], batches=[b1, b2])
+
+    for nothing in (lambda: session.delete_groups(a, []), lambda: session.delete_batches([]),
+                    lambda: session.delete_datasets([])):
+        nothing()
+    assert heard == []
+
+    session.delete_groups(a, ['C', 'A', 'C'])
+    assert session.entry(a).groups.to_config() == {'B': {'num': [1], 'note': '对照'}}
+    session.delete_batches([b2, b1, b2])
+    assert session.batches == {} and plt.get_fignums() == figures_before      # 图都已释放
+    session.delete_datasets([c, a, b])
+    assert session.datasets == {}
+    assert heard == [('groups', a), ('batches', None), ('datasets', None)]
+
+
 def test_replace_groups_checks_base_then_swaps(tmp_path):
     """整份替换分组：当前分组与底稿（含组序）一致才换，一次通知；底稿过期或配置无效时分组不变、不通知。"""
     session = Session()

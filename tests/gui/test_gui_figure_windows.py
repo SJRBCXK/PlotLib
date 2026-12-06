@@ -5,6 +5,7 @@
 
 import io
 import os
+import re
 import struct
 import tempfile
 import time
@@ -45,9 +46,23 @@ def area():
     plt.close('all')
 
 
+def plain_title(window):
+    """窗口标题去掉批号徽标（``[B1] ``），只留图名。"""
+    return re.sub(r'^\[B\d+\] ', '', window.windowTitle())
+
+
 def live_windows(area):
     QApplication.processEvents()
-    return {window.windowTitle(): window for window in area.subWindowList() if not window.isHidden()}
+    return {plain_title(window): window for window in area.subWindowList() if not window.isHidden()}
+
+
+def menu_texts(window):
+    """图窗右键菜单的各项文字（不含分隔线）。"""
+    return [action.text() for action in window._context_menu().actions() if not action.isSeparator()]
+
+
+def menu_action(window, text):
+    return next(action for action in window._context_menu().actions() if action.text() == text)
 
 
 def page_result(view, script, timeout=15):
@@ -116,7 +131,7 @@ def test_close_batch_closes_visible_and_hidden(area):
     figures.close_batch(1)
     assert figures.states() == {(2, 'a'): 'visible'}
     QApplication.processEvents()
-    assert [window.windowTitle() for window in area.subWindowList()] == [str((2, 'a'))]
+    assert [plain_title(window) for window in area.subWindowList()] == [str((2, 'a'))]
 
 
 def test_window_content_follows_backend(area):
@@ -189,7 +204,7 @@ def test_plotly_views_refresh_after_top_level_state_change(area, monkeypatch):
     figures.hide((3, None))
     figures.show((5, 'main'), 'mpl', plt.figure())
     QApplication.processEvents()
-    next(window for window in area.subWindowList() if window.windowTitle() == 'minimized').showMinimized()
+    next(window for window in area.subWindowList() if plain_title(window) == 'minimized').showMinimized()
     QApplication.processEvents()
     views = {view.title: view for view in area.findChildren(RecordingView)}
     sizes = {title: view.size() for title, view in views.items()}
@@ -255,7 +270,7 @@ def test_matplotlib_window_scales_figure_without_resizing_it(area):
 def test_windows_relay_edits_and_swap_content(area, monkeypatch, eis_dataset):
     """
     图窗转发编辑请求，并原位替换渲染内容：
-    - 图窗的「编辑」按钮、Matplotlib 画布在坐标轴里双击，都发出 ``edit_requested(键)``；轴外双击不发；
+    - 图窗右键的「编辑单图」、Matplotlib 画布上双击，都发出 ``edit_requested(键)`` （双击的范围见下一条测试）；
     - ``update`` 原位换上新图和标题，旧画布把图还给独立画布（图仍能保存）；不在的键什么也不做；
     - 「全部页」窗口用选页的说法，能显示累积合成已过时的提示，并转发「打开独立页」的请求。
     网页视图换成替身（见上一条测试的说明）。
@@ -277,19 +292,17 @@ def test_windows_relay_edits_and_swap_content(area, monkeypatch, eis_dataset):
     second.add_subplot()
     figures.show((1, 0), 'A', first)
     window = live_windows(area)['A']
-    edit_button = next(button for button in window.findChildren(QPushButton) if button.text() == ui_text('edit.figure'))
-    edit_button.click()
+    menu_action(window, ui_text('edit.figure')).trigger()                   # 图窗右键「编辑单图」
     canvas = window.findChild(FigureCanvasQTAgg)
     assert canvas is not None
     x, y = first.axes[0].transAxes.transform((0.5, 0.5))
-    for point in ((x, y), (1, 1)):                                          # 坐标轴里、坐标轴外
-        event = MouseEvent('button_press_event', canvas, *point, button=MouseButton.LEFT, dblclick=True)
-        canvas.callbacks.process('button_press_event', event)
+    event = MouseEvent('button_press_event', canvas, x, y, button=MouseButton.LEFT, dblclick=True)
+    canvas.callbacks.process('button_press_event', event)
     assert edits == [(1, 0), (1, 0)]
 
     figures.update((1, 0), 'B', second)
     QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-    assert window.windowTitle() == 'B'
+    assert window.windowTitle() == '[B1] B'                                # 换图后批号还在
     assert [found.figure for found in window.findChildren(FigureCanvasQTAgg)] == [second]
     assert not isinstance(first.canvas, FigureCanvasQTAgg)                  # 旧图换回独立画布
     first.savefig(io.BytesIO(), format='png')
@@ -300,7 +313,7 @@ def test_windows_relay_edits_and_swap_content(area, monkeypatch, eis_dataset):
     figures.show((2, None), 'pages', stacked)
     pages_window = live_windows(area)['pages']
     assert isinstance(pages_window, FigureWindow)
-    assert any(button.text() == ui_text('edit.choose_page') for button in pages_window.findChildren(QPushButton))
+    assert menu_texts(pages_window)[0] == ui_text('edit.choose_page')
     figures.set_page_mismatch((2, None), {'pages': [1], 'fields': ['figsize']})
     open_page = next(button for button in pages_window.findChildren(QPushButton)
                      if button.text() == ui_text('edit.open_page'))
@@ -309,6 +322,127 @@ def test_windows_relay_edits_and_swap_content(area, monkeypatch, eis_dataset):
     assert pages == [(2, None)]
     figures.set_page_mismatch((2, None), None)
     assert not open_page.isVisible()
+
+
+def test_matplotlib_double_click_anywhere_requests_edit(area):
+    """
+    Matplotlib 图窗里左键双击都请求编辑：画布上坐标轴里、坐标轴外，以及画布两侧的留白；
+    右键双击不算；工具条开着平移或缩放时不算（那时的点击是在操作坐标轴）。
+    """
+    from matplotlib.backend_bases import MouseButton, MouseEvent
+    from PySide6.QtCore import QPoint
+    from PySide6.QtTest import QTest
+
+    from plotlib_gui.figure_windows import AspectHost
+
+    figures = FigureWindows(area)
+    edits = []
+    figures.edit_requested.connect(edits.append)
+    figure = plt.figure(figsize=(4, 3))
+    figure.add_subplot()
+    figures.show((1, 0), 'A', figure)
+    window = live_windows(area)['A']
+    window.resize(800, 300)                         # 比图宽得多：画布左右留白
+    QApplication.processEvents()
+    canvas, host = window.findChild(FigureCanvasQTAgg), window.findChild(AspectHost)
+    toolbar = window.findChild(NavigationToolbar2QT)
+    assert canvas is not None and host is not None and toolbar is not None
+    margin = QPoint(2, host.height() // 2)
+    assert not canvas.geometry().contains(margin)
+    inside = figure.axes[0].transAxes.transform((0.5, 0.5))
+
+    def double_click(where, button):
+        if where == 'margin':
+            QTest.mouseDClick(host, Qt.MouseButton.LeftButton if button == MouseButton.LEFT else Qt.MouseButton.RightButton,
+                              Qt.KeyboardModifier.NoModifier, margin)
+        else:
+            point = inside if where == 'axes' else (1, 1)
+            canvas.callbacks.process('button_press_event',
+                                     MouseEvent('button_press_event', canvas, *point, button=button, dblclick=True))
+
+    expected = []
+    for pan in (False, True):
+        if pan:
+            toolbar.pan()                           # 打开平移工具
+        for where in ('axes', 'outside', 'margin'):
+            for button in (MouseButton.LEFT, MouseButton.RIGHT):
+                double_click(where, button)
+                if not pan and button == MouseButton.LEFT:
+                    expected.append((1, 0))
+                assert edits == expected, (pan, where, button)
+    toolbar.pan()
+
+
+def test_bulk_window_actions_notify_once(area):
+    """
+    整批打开、隐藏、关闭窗口：做完全部窗口动作只通知一次；不在的键跳过，空列表不通知。
+    整批打开时，已经可见的目标先排到队尾，名额不够时先挤掉本次以外最早的窗口，本次的目标都留下；
+    做完后激活本次的第一个目标。删批次前的 close_batch 也只通知一次。
+    """
+    figures = FigureWindows(area, limit=3)
+    changes = []
+    figures.changed.connect(lambda: changes.append(figures.states()))
+
+    def item(name, batch=1):
+        return (batch, name), name, plt.figure()
+
+    for name in 'abc':
+        figures.show(*item(name))
+    steps = [
+        (lambda: figures.show_many([item('a'), item('d'), item('e')]), {'a': 'visible', 'd': 'visible', 'e': 'visible'}),
+        (lambda: figures.hide_many([(1, 'a'), (1, 'd'), (1, 'zz')]), {'a': 'hidden', 'd': 'hidden', 'e': 'visible'}),
+        (lambda: figures.close_many([(1, 'a'), (1, 'e')]), {'d': 'hidden'}),
+    ]
+    for act, expected in steps:
+        before = len(changes)
+        act()
+        assert figures.states() == {(1, name): state for name, state in expected.items()}
+        assert len(changes) == before + 1
+        if act is steps[0][0]:
+            assert figures.active() == (1, 'a')
+
+    figures.show_many([item('f', 2), item('g', 2)])
+    before = len(changes)
+    figures.close_batch(1)
+    assert figures.states() == {(2, 'f'): 'visible', (2, 'g'): 'visible'} and len(changes) == before + 1
+    for nothing in (lambda: figures.show_many([]), lambda: figures.hide_many([]), lambda: figures.close_many([])):
+        nothing()
+    assert len(changes) == before + 1
+
+
+def test_window_badge_default_size_and_menu_actions(area):
+    """
+    图窗的 C3 接线：
+    - 批号徽标按窗口所属批次给（``[B3] 图名``），原位换图后还在；
+    - 建窗后记下默认尺寸：放大后「还原大小」回到打开时的尺寸；
+    - 接线给的「定位编辑」大类交到窗口上，选一项时转发 ``edit_section_requested(键, 大类)``；
+    - 右键「隐藏窗口」由图窗管理自己隐藏；「导出此图」没接（等 D05），不可用。
+    """
+    from plotlib_gui.i18n import ui_text
+
+    figures = FigureWindows(area)
+    sections = []
+    figures.edit_section_requested.connect(lambda key, section: sections.append((key, section)))
+    figures.show((3, 0), 'A', plt.figure(figsize=(4, 3)))
+    window = live_windows(area)['A']
+    assert window.windowTitle() == f"[{ui_text('figure.batch_tag', id=3)}] A"
+
+    opened = window.size()
+    window.zoom_by(1.5)
+    assert window.size() != opened
+    window.reset_size()
+    assert window.size() == opened
+
+    figures.set_edit_sections((3, 0), ('page', 'axes'))
+    assert window._edit_sections == ('page', 'axes')
+    window.edit_section_requested.emit(window._window_id, 'axes')     # 右键「定位编辑 ▸ 坐标轴」（菜单本身归面板测试）
+    assert sections == [((3, 0), 'axes')]
+    assert not menu_action(window, ui_text('result.export_figure')).isEnabled()
+    menu_action(window, ui_text('result.hide_window')).trigger()
+    assert figures.states() == {(3, 0): 'hidden'}
+
+    figures.update((3, 0), 'B', plt.figure())
+    assert window.windowTitle() == f"[{ui_text('figure.batch_tag', id=3)}] B"
 
 
 def test_update_follows_page_kind_and_initial_page(area, monkeypatch, eis_dataset):
@@ -332,10 +466,9 @@ def test_update_follows_page_kind_and_initial_page(area, monkeypatch, eis_datase
     pages = plotter.plot(by='sample').add_page_slider()
     figures.show((1, None), 'all', single)
     window = live_windows(area)['all']
-    labels = (ui_text('edit.figure'), ui_text('edit.choose_page'))
 
     def edit_label():
-        return next(button.text() for button in window.findChildren(QPushButton) if button.text() in labels)
+        return menu_texts(window)[0]
 
     assert edit_label() == ui_text('edit.figure')
     figures.update((1, None), 'all', pages, initial_page=2)

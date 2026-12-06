@@ -7,6 +7,7 @@ import re
 import unicodedata
 from collections.abc import Callable, Iterable, Sequence
 from collections import Counter
+from functools import partial
 from typing import overload
 
 
@@ -23,7 +24,8 @@ from .style import check_color, check_hatch, check_linestyle, check_marker
 _NUM_CONTAINERS = (list, tuple, range, np.ndarray)
 
 # 校验跨后端通用的样式字段。其他选项作为自定义元数据保留。
-_STYLE_CHECKS = {'linestyle': check_linestyle, 'marker': check_marker, 'color': check_color, 'hatch': check_hatch}
+_STYLE_CHECKS = {'linestyle': check_linestyle, 'marker': partial(check_marker, allow_none=True), 'color': check_color,
+                 'hatch': check_hatch}
 
 # 自动线型的前四个序号对应标准名称，后续由 _linestyle 生成自定义虚线。
 _BASIC_LINESTYLES = ('solid', 'dash', 'dashdot', 'dot')
@@ -188,6 +190,7 @@ class Group():
       且样品号必须存在于数据集中并且互不重复。样品号顺序决定 `apply` 的参数顺序。``True``、``False`` 不算样品号。
     - ``linestyle``、``marker``、``color`` 和 ``hatch`` （柱状图纹理）采用 `plotlib.style` 中定义的通用取值。
       ``hatch`` 是保留字段。请使用标准纹理名称，例如用 ``'slash'`` 表示斜线。后端专用符号（如 ``'///'``）会在校验时被拒绝。
+      ``marker='none'`` 会隐藏这组折线的标记。用同一组绘制散点时，使用散点的默认标记。
     - 其余字段作为自定义选项保留，可通过 `options` 读取。
 
     `Group` 持有独立的外层字典，与传入的配置共享各分组的内层字典。

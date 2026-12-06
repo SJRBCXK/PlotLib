@@ -238,9 +238,30 @@ QLabel#figureWindowTitle {
     font-weight: 600;
 }
 
+QLabel#figureBatchBadge {
+    background-color: #e2e8f0;
+    border: 1px solid #cbd5e1;
+    border-radius: 0;
+    color: #475569;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 0 6px;
+}
+
+QFrame#figureTitleBar[active="true"] QLabel#figureBatchBadge {
+    background-color: #dbeafe;
+    border-color: #93c5fd;
+    color: #1e3a8a;
+}
+
 QFrame#figureToolbar {
     background-color: #f8fafc;
     border-bottom: 1px solid #e5e7eb;
+}
+
+QFrame#figureToolbar QPushButton[variant="neutral"] {
+    min-height: 28px;
+    padding: 1px 8px;
 }
 
 QToolButton[role="figureControl"] {
@@ -822,12 +843,13 @@ QPushButton[role="filterField"]:pressed:enabled, QPushButton[role="filterField"]
 
 QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled,
 QPushButton[role="colorField"]:disabled, QPushButton[role="filterField"]:disabled {
-    background-color: #f1f5f9;
+    background-color: #eef2f6;
     color: #64748b;
-    border-bottom-color: #e5e7eb;
+    border: 1px solid #e2e8f0;
+    border-bottom: 2px solid #cbd5e1;
 }
 
-QLineEdit:read-only {
+QLineEdit:read-only:enabled {
     background-color: #f1f5f9;
     color: #64748b;
     border-bottom: 1px solid #cbd5e1;

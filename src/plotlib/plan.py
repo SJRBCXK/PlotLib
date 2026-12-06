@@ -22,7 +22,7 @@ from .dataset import DataSet
 from .errors import PlotlibRuntimeError, PlotlibTypeError, PlotlibValueError
 from .plot_spec import (DEFAULT_COLORBAR, Axis, BarMode, ColorbarStyle, Curve, FigureMember, FigureSpec, Layer, Layout,
                         LineSpec, LineStyle, Members, ScatterMap, ScatterSpec, ScatterStyle)
-from .style import check_colorbar_style
+from .style import NO_MARKER, check_colorbar_style
 
 
 def color_positions(sample_idx):
@@ -438,8 +438,12 @@ def _line_style(style: LineStyle) -> LineStyle:
 
 
 def _scatter_style(style: LineStyle) -> ScatterStyle:
-    """散点只用组样式的 ``marker``、``color``，其余字段不解析。"""
-    return ScatterStyle(marker=style.marker, color=style.color)
+    """
+    散点只用组样式的 ``marker``、``color``，其余字段不解析。
+
+    组的 ``marker='none'`` 只管折线（不画标记）；散点不能没有点，回到散点的默认标记。
+    """
+    return ScatterStyle(marker=None if style.marker == NO_MARKER else style.marker, color=style.color)
 
 
 # 画法 → (这种画法的曲线类型, 从组样式快照取本画法样式的函数)

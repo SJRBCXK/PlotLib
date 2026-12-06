@@ -10,28 +10,29 @@ from PySide6.QtWidgets import (
 )
 
 from plotlib.errors import PlotlibError
-from plotlib.style import COLORMAPS, HATCHES, LINESTYLES, MARKERS
+from plotlib.style import COLORMAPS, HATCHES, MARKERS, NO_MARKER
 from plotlib_gui.i18n import ui_choices, ui_text
 from plotlib_gui.panels.curve_plot_form import ColorbarFields
+from plotlib_gui.panels.dash_pattern import DashPatternField
 from plotlib_gui.panels.edit_history import EditDialog
 from plotlib_gui.panels.figure_edit_fields import (
     FigureAxisEditor, FigureSizeEditor, MemberEditor, TextOverride, changed_settings, style_choices,
 )
-from plotlib_gui.panels.form_fields import ChoiceField, ColorField, NumberField
+from plotlib_gui.panels.form_fields import ChoiceField, ColorField, LineMarkerFields, NumberField
 from plotlib_gui.panels.plot_style_dialog import AppearanceForm
 from plotlib_gui.theme.qt_theme import FormGrid, make_dialog_footer, make_input_row, make_label
 from plotlib_gui.view_types import (
     BarDimensionValue, BarEditChanges, BarEditStateValues, BarModeValue, BarStyleValues, ColorValue, ColorbarEditValues,
     CurveEditChanges, CurveEditStateValues, EditAxisKey, EditFieldValues, EditFigureKey, EditIssueValues,
     FigureAppearanceValues, FigureEditChanges,
-    FigureEditPatchValues, FigureEditSubmitValues, FigureEditTargetValues, FigureEditViewValues, LineEditValues,
+    FigureEditPatchValues, FigureEditSubmitValues, FigureEditTargetValues, FigureEditViewValues, LineEditValues, LineStyleValue,
     ScatterEditOptions, ScatterEditValues,
 )
 
 _AXIS_LABELS = {"x_axis": "axis.x", "y_axis": "axis.y_left", "y2_axis": "axis.y_right"}
 _TITLE_LABELS = {"name": "edit.name", "x_title": "edit.x_title", "y_title": "edit.y_title",
                  "y2_title": "edit.y2_title", "legend_title": "common.legend_title"}
-type _StyleControl = ChoiceField | ColorField | NumberField
+type _StyleControl = ChoiceField | ColorField | NumberField | DashPatternField
 
 
 def _button(label: str, variant: str = "neutral") -> QPushButton:
@@ -43,7 +44,9 @@ def _button(label: str, variant: str = "neutral") -> QPushButton:
 
 def _scroll(widget: QWidget) -> QScrollArea:
     widget.setProperty("role", "plotOptionsBody")
+    widget.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
     scroll = QScrollArea()
+    scroll.setObjectName("plotStyleScroll")
     scroll.setFrameShape(QFrame.Shape.NoFrame)
     scroll.setWidgetResizable(True)
     scroll.setWidget(widget)
@@ -53,9 +56,9 @@ def _scroll(widget: QWidget) -> QScrollArea:
 def _style_field_value(field: _StyleControl) -> object:
     if isinstance(field, ChoiceField):
         return field.currentData()
-    if isinstance(field, ColorField):
-        return field.value()
-    return field.number()
+    if isinstance(field, NumberField):
+        return field.number()
+    return field.value()
 
 
 class _SeriesEditor(QWidget):
@@ -79,12 +82,22 @@ class _SeriesEditor(QWidget):
             self._add("error_width", "common.line_width", NumberField(""), style)
             self._add("capsize", "bar_styles.cap_size", NumberField(""), style)
         else:
-            self._add("marker", "common.marker", style_choices("marker", MARKERS), style)
+            choices = (NO_MARKER, *MARKERS) if state["kind"] == "line" else MARKERS
+            marker = style_choices("marker", choices)
             if state["kind"] == "line":
                 self._add("width", "common.line_width", NumberField(""), style)
-                self._add("linestyle", "common.line_style", style_choices("linestyle", LINESTYLES), style)
-                self._add("marker_size", "appearance.marker_size", NumberField(""), style)
+                dash = DashPatternField(cast(LineStyleValue | None, style.get("linestyle")))
+                label = ui_text("common.line_style")
+                dash.mode.setAccessibleName(label)
+                self._form.add_row(label, dash.mode)
+                self._form.add_row(None, dash)
+                self._style_fields["linestyle"] = dash
+                self._add("marker", "common.marker", marker, style)
+                self._line_markers = line_markers = LineMarkerFields(marker, size_placeholder="")
+                self._add("marker_size", "appearance.marker_size", line_markers.size, style)
+                self._add("marker_color", "appearance.marker_color", line_markers.color, style)
             else:
+                self._add("marker", "common.marker", marker, style)
                 self._add("size", "appearance.marker_size", NumberField(""), style)
                 self._add("edge_color", "bar_styles.edge", ColorField(), style)
                 self._add("edge_width", "bar_styles.outline_width", NumberField(""), style)
@@ -105,25 +118,29 @@ class _SeriesEditor(QWidget):
         self._reset.toggled.connect(self._style.setDisabled)
         self.label = TextOverride(**state["label"])
         heading = FormGrid()
-        heading.add_row(ui_text("edit.legend_text"), self.label)
+        title = make_label(ui_text("edit.legend_text"), "label")
+        title.setBuddy(self.label.text)
+        heading.add_span(title)
+        heading.add_span(self.label)
         layout = QVBoxLayout(self)
         layout.addLayout(heading)
         layout.addWidget(self._style)
         layout.addWidget(self._reset)
         layout.addStretch()
 
-    def _add(self, key: str, label_key: str, field: _StyleControl, style: Mapping[str, object]):
+    def _add(self, key: str, label_key: str, field: ChoiceField | ColorField | NumberField, style: Mapping[str, object]):
         value = style.get(key)
         label = ui_text(label_key)
         if isinstance(field, ColorField):
             field.set_value(cast(ColorValue | None, value))
         elif isinstance(field, NumberField):
+            field.setMaximumWidth(136)
             field.set_number(cast(float | None, value))
         else:
             options = [(field.itemText(i), field.itemData(i)) for i in range(field.count())]
             field.set_choices(options, value, str(value) if value is not None else None)
         field.setAccessibleName(label)
-        self._form.add_row(label, field)
+        self._form.add_row(label, field, stretch_field=not isinstance(field, NumberField))
         self._style_fields[key] = field
 
     def changes(self) -> dict[str, object] | None:
@@ -133,7 +150,7 @@ class _SeriesEditor(QWidget):
 
     def input_complete(self) -> bool:
         return all(field.input_complete() for field in self._style_fields.values()
-                   if isinstance(field, NumberField) and field.isEnabled())
+                   if isinstance(field, (NumberField, DashPatternField)) and field.isEnabled())
 
 
 class _Targets[K, V: QWidget](QWidget):
@@ -148,10 +165,11 @@ class _Targets[K, V: QWidget](QWidget):
         self.list = QListWidget()
         self.list.setObjectName("editTargets")
         self.list.setAccessibleName(label)
+        self.list.setMinimumHeight(32)
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.list.setTextElideMode(Qt.TextElideMode.ElideRight)
         self._stack = QStackedWidget()
-        self._stack.setMinimumWidth(320)
+        self._stack.setMinimumWidth(248)
         self._empty = QWidget()
         self._stack.addWidget(self._empty)
         self.side = QVBoxLayout()
@@ -206,8 +224,8 @@ class FigureEditDialog(EditDialog[FigureEditTargetValues]):
         super().__init__(parent, restore_key="edit.restore_figure")
         self.setObjectName("figureEditDialog")
         self.setProperty("role", "formDialog")
-        self.setMinimumSize(740, 540)
-        self.resize(846, 652)
+        self.setMinimumSize(560, 460)
+        self.resize(620, 520)
         self.setWindowTitle(ui_text("edit.figure"))
         self._tabs = QTabWidget()
         self._tabs.setProperty("role", "figureEditTabs")
@@ -221,13 +239,19 @@ class FigureEditDialog(EditDialog[FigureEditTargetValues]):
         self._apply.clicked.connect(self._submit)
         close = _button("common.close")
         close.clicked.connect(self.reject)
+        self._history.undo.setToolTip(self._history.undo.text())
+        self._history.undo.setText(ui_text("edit.undo_figure"))
+        for button in (self._history.undo, self._history.restore, close, self._apply):
+            button.setProperty("density", "compact")
+        close.setMinimumWidth(80)
+        self._apply.setMinimumWidth(80)
         footer, actions = make_dialog_footer()
         actions.addWidget(self._history)
         actions.addStretch()
         actions.addWidget(close)
         actions.addWidget(self._apply)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 24, 24, 24)
+        layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(16)
         layout.addWidget(make_label(ui_text("edit.figure"), "heading"))
         layout.addWidget(self._tabs, 1)
@@ -257,6 +281,30 @@ class FigureEditDialog(EditDialog[FigureEditTargetValues]):
         self._details.setCurrentIndex(min(current_detail, self._details.count() - 1))
         self._show_status("")
 
+    def select_section(self, section: str):
+        """按图窗传来的章节键切换标签页，保留现有草稿。"""
+        if section == "page":
+            self._tabs.setCurrentIndex(0)
+            self._details.setCurrentIndex(0)
+        elif section == "axes":
+            if (axis := next(iter(self._axes.values()), None)) is not None:
+                self._tabs.setCurrentIndex(0)
+                self._select_detail(axis)
+        elif section == "appearance":
+            self._tabs.setCurrentIndex(0)
+            self._select_detail(self._appearance)
+        else:
+            top_tabs = {"bars": 1} if self._view["ref"]["kind"] == "bars" else {"members": 1, "curves": 2}
+            if section in top_tabs:
+                self._tabs.setCurrentIndex(top_tabs[section])
+
+    def _select_detail(self, widget: QWidget):
+        for index in range(self._details.count()):
+            page = self._details.widget(index)
+            if page is not None and (page is widget or page.isAncestorOf(widget)):
+                self._details.setCurrentIndex(index)
+                break
+
     def _figure_page(self) -> QWidget:
         settings = self._view["figure"]
         pages = QTabWidget()
@@ -265,7 +313,10 @@ class FigureEditDialog(EditDialog[FigureEditTargetValues]):
         self._titles: dict[str, TextOverride] = {}
         common = QWidget()
         layout = QVBoxLayout(common)
-        form = FormGrid()
+        layout.setContentsMargins(16, 16, 16, 16)
+        fields = QWidget()
+        fields.setMaximumWidth(440)
+        form = FormGrid(fields)
         for key, label in _TITLE_LABELS.items():
             if key in settings:
                 value = cast(EditFieldValues[str | None], settings[key])
@@ -279,11 +330,13 @@ class FigureEditDialog(EditDialog[FigureEditTargetValues]):
         self._reset_cmap.toggled.connect(self._cmap.setDisabled)
         form.add_row(ui_text("appearance.sample_color"), make_input_row((self._cmap, 1), (self._reset_cmap, 0)))
         size = settings["figsize"]
-        self._size = FigureSizeEditor(size["value"], size["edited"])
+        self._size = FigureSizeEditor(size["value"], size["edited"], form)
         if "bar_mode" in settings and "bar_width" in settings:
             self._bar_mode = ChoiceField(ui_choices((("bar.mode_group", "group"), ("bar.mode_stack", "stack"))))
             self._bar_mode.set_value(settings["bar_mode"]["value"])
+            self._bar_mode.setMaximumWidth(180)
             self._bar_width = NumberField("")
+            self._bar_width.setMaximumWidth(136)
             self._bar_width.set_number(settings["bar_width"]["value"])
             self._reset_bar_mode = QCheckBox(ui_text("edit.inherit"))
             self._reset_bar_width = QCheckBox(ui_text("edit.inherit"))
@@ -293,9 +346,10 @@ class FigureEditDialog(EditDialog[FigureEditTargetValues]):
             ):
                 reset.setVisible(settings[key]["edited"])
                 reset.toggled.connect(field.setDisabled)
-                form.add_row(ui_text(label), make_input_row((field, 1), (reset, 0)))
-        layout.addLayout(form)
-        layout.addWidget(self._size)
+                row = make_input_row((field, 1), (reset, 0))
+                row.addStretch()
+                form.add_row(ui_text(label), row)
+        layout.addWidget(fields, alignment=Qt.AlignmentFlag.AlignLeft)
         layout.addStretch()
         pages.addTab(_scroll(common), ui_text("appearance.general"))
         self._axes: dict[EditAxisKey, FigureAxisEditor] = {}
@@ -571,11 +625,7 @@ class FigureEditDialog(EditDialog[FigureEditTargetValues]):
                 if widget is None:
                     widget = self._colorbar if field == "colorbar" else self._appearance if field == "appearance" else None
                 if widget is not None:
-                    for index in range(self._details.count()):
-                        page = self._details.widget(index)
-                        if page is not None and (page is widget or page.isAncestorOf(widget)):
-                            self._details.setCurrentIndex(index)
-                            break
+                    self._select_detail(widget)
                 else:
                     self._details.setCurrentIndex(0)
         try:

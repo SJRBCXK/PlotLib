@@ -7,32 +7,50 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Literal
 
-from PySide6.QtCore import QModelIndex, QPersistentModelIndex, QItemSelectionModel, QSignalBlocker, QTimer, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QDropEvent, QKeyEvent
+from PySide6.QtCore import QEvent, QItemSelectionModel, QModelIndex, QPersistentModelIndex, QPoint, QRect, QSignalBlocker, QTimer, Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QDropEvent, QFont, QFontDatabase, QKeyEvent, QMouseEvent, QPainter
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView,
-    QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QSizePolicy, QSpinBox, QSplitter, QStyleOptionViewItem,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView,
+    QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QSplitter, QStyle,
+    QStyleOptionViewItem,
     QStyledItemDelegate, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from plotlib_gui.i18n import ui_count, ui_text
+from plotlib_gui.panels.dash_pattern import DashPatternField
 from plotlib_gui.panels.data_views import CellReader, DataPreview
 from plotlib_gui.panels.form_fields import ColorField, STYLE_LABELS, style_icon
 from plotlib_gui.theme.qt_theme import (
     ElidedLabel, FormGrid, make_action_button, make_dialog_footer, make_input_row, make_label, plain_tooltip,
 )
-from plotlib_gui.view_types import GroupConfigValues, GroupOptions, GroupPlanner, PreviewColumnItem, SampleItem
+from plotlib_gui.view_types import GroupConfigValues, GroupOptions, GroupPlanner, LineStyleValue, PreviewColumnItem, SampleItem
 
 
 @dataclass
 class _DraftGroup:
+    """保留有效配置，以及可能尚未填完的虚线输入。"""
+
     name: str
     options: GroupOptions
     original_name: str | None = None
+    dash_draft: tuple[str, ...] | None = None
+    dash_incomplete: bool = False
+
+
+def _linestyle_label(style: LineStyleValue) -> str:
+    key = STYLE_LABELS["linestyle"].get(style) if isinstance(style, str) else None
+    return ui_text(key) if key is not None else str(style)
 
 
 class _SampleOrder(QListWidget):
     order_changed = Signal()
+    toggle_selected_checks = Signal()
+
+    def selectionCommand(self, index: QModelIndex | QPersistentModelIndex, event: QEvent | None = None):
+        if isinstance(event, QMouseEvent) and event.button() == Qt.MouseButton.RightButton:
+            # 右键选区由菜单落点确定，避免默认行为把已有多选收成单选。
+            return QItemSelectionModel.SelectionFlag.NoUpdate
+        return super().selectionCommand(index, event)
 
     def dropEvent(self, event: QDropEvent):
         super().dropEvent(event)
@@ -40,6 +58,12 @@ class _SampleOrder(QListWidget):
             self.order_changed.emit()
 
     def keyPressEvent(self, event: QKeyEvent):
+        if (event.key() == Qt.Key.Key_Space and event.modifiers() == Qt.KeyboardModifier.NoModifier
+                and len(self.selectedItems()) > 1):
+            if not event.isAutoRepeat():
+                self.toggle_selected_checks.emit()
+            event.accept()
+            return
         steps = {Qt.Key.Key_Up.value: -1, Qt.Key.Key_Down.value: 1}
         if event.modifiers() == Qt.KeyboardModifier.AltModifier and (step := steps.get(event.key())) is not None:
             row = self.currentRow()
@@ -52,6 +76,68 @@ class _SampleOrder(QListWidget):
             event.accept()
             return
         super().keyPressEvent(event)
+
+
+class _GroupMembersDelegate(QStyledItemDelegate):
+    """绘制组成员徽标，保留表格原有的选中背景和辅助文本。"""
+
+    _row_heights = (32, 32, 52, 74)
+    _line_height = 22
+
+    @classmethod
+    def row_height(cls, count: int) -> int:
+        return cls._row_heights[min(count, 3)]
+
+    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex | QPersistentModelIndex):
+        item = QStyleOptionViewItem(option)
+        self.initStyleOption(item, index)
+        item.text = ""
+        style = item.widget.style() if item.widget is not None else QApplication.style()
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, item, painter, item.widget)
+
+        members: list[tuple[int, str]] = index.data(Qt.ItemDataRole.UserRole) or []
+        if not members:
+            return
+        selected = bool(item.state & QStyle.StateFlag.State_Selected)
+        members_shown = members if len(members) <= 3 else members[:2]
+        align = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        mono = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+        mono.setPixelSize(11)
+        mono.setWeight(QFont.Weight.DemiBold)
+
+        painter.save()
+        try:
+            painter.setClipRect(item.rect, Qt.ClipOperation.IntersectClip)
+            painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+            painter.setFont(mono)
+            badge_width = max(24, max(painter.fontMetrics().horizontalAdvance(str(sample)) for sample, _ in members_shown) + 8)
+            x = item.rect.x() + 8
+            lines = min(len(members), 3)
+            y = item.rect.y() + (item.rect.height() - lines * self._line_height) // 2
+            for sample, name in members_shown:
+                badge = QRect(x, y + 2, badge_width, 18)
+                painter.fillRect(badge, QColor(255, 255, 255, 42) if selected else QColor("#eff6ff"))
+                painter.setPen(QColor("#ffffff" if selected else "#bfdbfe"))
+                painter.drawRect(badge.adjusted(0, 0, -1, -1))
+                painter.setPen(QColor("#ffffff" if selected else "#1e40af"))
+                painter.setFont(mono)
+                painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, str(sample))
+
+                name_x = badge.x() + badge.width() + 6
+                name_rect = QRect(name_x, y, max(0, item.rect.right() - name_x - 7), self._line_height)
+                painter.setPen(QColor("#ffffff" if selected else "#0f172a"))
+                painter.setFont(item.font)
+                text = painter.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, name_rect.width())
+                painter.drawText(name_rect, align, text)
+                y += self._line_height
+            if len(members) > 3:
+                painter.setPen(QColor("#dbeafe" if selected else "#475569"))
+                label = ui_text("reorder.members_more", count=len(members) - len(members_shown))
+                rect = QRect(x, y, max(0, item.rect.width() - 16), self._line_height)
+                text = painter.fontMetrics().elidedText(label, Qt.TextElideMode.ElideRight, rect.width())
+                painter.drawText(rect, align, text)
+        finally:
+            painter.restore()
 
 
 class ReorderDialog(QDialog):
@@ -155,6 +241,9 @@ class ReorderDialog(QDialog):
         self._sample_list.setProperty("role", "reorderChecklist")
         self._sample_list.setAccessibleName(ui_text("reorder.samples"))
         self._sample_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self._sample_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self._sample_list.customContextMenuRequested.connect(self._open_sample_menu)
+        self._sample_list.toggle_selected_checks.connect(self._toggle_selected_checks)
         self._sample_list.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
         self._sample_list.setDragDropOverwriteMode(False)
         self._sample_list.setDefaultDropAction(Qt.DropAction.MoveAction)
@@ -237,6 +326,7 @@ class ReorderDialog(QDialog):
         self._groups.setWordWrap(False)
         self._groups.verticalHeader().hide()
         self._groups.verticalHeader().setDefaultSectionSize(32)
+        self._groups.setItemDelegateForColumn(2, _GroupMembersDelegate(self._groups))
         header = self._groups.horizontalHeader()
         header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
@@ -347,11 +437,19 @@ class ReorderDialog(QDialog):
         self._set_order(self._initial)
 
     def _set_checked(self, checked: bool | None):
+        self._set_check_state(self._sample_items(), checked)
+
+    def _set_check_state(self, items: Iterable[QListWidgetItem], checked: bool | None):
         with QSignalBlocker(self._sample_list):
-            for item in self._sample_items():
+            for item in items:
                 keep = item.checkState() != Qt.CheckState.Checked if checked is None else checked
                 item.setCheckState(Qt.CheckState.Checked if keep else Qt.CheckState.Unchecked)
         self._refresh()
+
+    def _toggle_selected_checks(self):
+        items = self._sample_list.selectedItems()
+        checked = any(item.checkState() != Qt.CheckState.Checked for item in items)
+        self._set_check_state(items, checked)
 
     def _check_samples(self, ids: Iterable[int]):
         wanted = set(ids)
@@ -365,6 +463,40 @@ class ReorderDialog(QDialog):
         for group in self._draft:
             group.options["num"].sort(key=positions.__getitem__)
         self._render_groups()
+
+    def _open_sample_menu(self, position: QPoint):
+        if (menu := self._sample_menu(position)) is not None:
+            menu.exec(self._sample_list.viewport().mapToGlobal(position))
+            menu.deleteLater()
+
+    def _sample_menu(self, position: QPoint) -> QMenu | None:
+        item = self._sample_list.itemAt(position)
+        if item is None:
+            return None
+        if not item.isSelected():
+            self._sample_list.setCurrentItem(item, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+        items = [item for item in self._sample_items() if item.isSelected()]
+        samples = [self._sample_id(item) for item in items]
+        checked_count = sum(item.checkState() == Qt.CheckState.Checked for item in items)
+        suffix = "one" if len(items) == 1 else "other"
+        menu = QMenu(self)
+        menu.addAction(ui_text(f"reorder.check_selected.{suffix}", count=len(items)),
+                       lambda: self._set_check_state(items, True)).setEnabled(checked_count < len(items))
+        menu.addAction(ui_text(f"reorder.uncheck_selected.{suffix}", count=len(items)),
+                       lambda: self._set_check_state(items, False)).setEnabled(checked_count > 0)
+        menu.addAction(ui_text(f"reorder.check_only_selected.{suffix}", count=len(items)),
+                       lambda: self._check_samples(samples))
+        menu.addSeparator()
+        targets = set(samples)
+        menu.addAction(ui_text("reorder.preview_selected"), lambda: self._preview_selection(samples)).setEnabled(
+            self._preview_reader is not None and any(column["sample"] in targets for column in self._preview_columns)
+        )
+        return menu
+
+    def _preview_selection(self, samples: Sequence[int]):
+        positions = {sample: index for index, sample in enumerate(self._ordered_samples())}
+        columns = sorted(self._preview_columns, key=lambda column: positions.get(column["sample"], len(positions)))
+        self._show_preview(self._dataset_name, columns, samples=samples)
 
     def _open_preview(self):
         item = self._sample_list.currentItem()
@@ -448,18 +580,28 @@ class ReorderDialog(QDialog):
         with QSignalBlocker(self._groups):
             self._groups.setRowCount(len(self._draft))
             for row, group in enumerate(self._draft):
-                self._groups.setItem(row, 0, QTableWidgetItem(group.name))
-                members = [f"{sample} · {self._names[sample]}" if sample in self._names else str(sample)
-                           for sample in group.options["num"]]
-                style = str(group.options.get("linestyle", "—")) if show_styles else "—"
-                for column, label in ((1, str(len(members))), (2, ", ".join(members)), (3, style)):
+                align = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+                name_cell = QTableWidgetItem(group.name)
+                name_cell.setTextAlignment(align)
+                self._groups.setItem(row, 0, name_cell)
+                members = [(sample, self._names.get(sample, "")) for sample in group.options["num"]]
+                plain = [f"{sample} · {name}" if sample in self._names else str(sample) for sample, name in members]
+                style = group.options.get("linestyle", "—") if show_styles else "—"
+                line_label = _linestyle_label(style)
+                for column, label in ((1, str(len(members))), (2, ", ".join(plain)), (3, line_label)):
                     cell = QTableWidgetItem(label)
+                    cell.setTextAlignment(align)
                     flags = Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled
                     if column == 3 and not show_styles:
                         flags &= ~Qt.ItemFlag.ItemIsEnabled
                     cell.setFlags(flags)
-                    cell.setToolTip(plain_tooltip("\n".join(members) if column == 2 else label))
+                    if column == 2:
+                        cell.setData(Qt.ItemDataRole.UserRole, members)
+                        cell.setToolTip(plain_tooltip("\n".join(f"[{sample}]  {name}" for sample, name in members)))
+                    else:
+                        cell.setToolTip(plain_tooltip(label))
                     self._groups.setItem(row, column, cell)
+                self._groups.setRowHeight(row, _GroupMembersDelegate.row_height(len(members)))
         self._refresh()
 
     def _group_edited(self, item: QTableWidgetItem):
@@ -550,7 +692,7 @@ class ReorderDialog(QDialog):
         self.submit_requested.emit(self._dataset, self._checked_samples(), config)
 
 
-type _GroupStyle = Literal["color", "linestyle", "marker", "hatch"]
+type _GroupStyle = Literal["color", "marker", "hatch"]
 _KEEP_STYLE = "keep-original"
 
 
@@ -573,6 +715,7 @@ class GroupWorkbenchDialog(ReorderDialog):
 
     def __init__(self, parent: QWidget | None = None):
         self._saved: GroupConfigValues = {}
+        self._dash_group: _DraftGroup | None = None
         super().__init__(parent)
         self.setMinimumSize(955, 660)
         self.resize(1080, 690)
@@ -616,6 +759,7 @@ class GroupWorkbenchDialog(ReorderDialog):
         assert isinstance(layout, QVBoxLayout)
         self._groups.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self._groups.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self._groups.setMinimumHeight(92)
         names = _GroupNameDelegate(self._groups)
         names.name_edited.connect(self._refresh)
         names.closeEditor.connect(lambda *_: QTimer.singleShot(0, self, self._refresh))
@@ -630,9 +774,11 @@ class GroupWorkbenchDialog(ReorderDialog):
         self._color = ColorField()
         self._color.changed.connect(lambda value: self._set_group_style("color", value))
         left.add_row(ui_text("common.color"), self._color)
+        self._dash = DashPatternField()
+        self._dash.mode.setAccessibleName(ui_text("common.line_style"))
+        self._dash.changed.connect(self._read_dash)
         self._style_fields: dict[_GroupStyle, QComboBox] = {}
         fields: tuple[tuple[_GroupStyle, str, FormGrid], ...] = (
-            ("linestyle", "common.line_style", right),
             ("marker", "common.marker", left),
             ("hatch", "common.hatch", right),
         )
@@ -643,8 +789,20 @@ class GroupWorkbenchDialog(ReorderDialog):
             combo.activated.connect(partial(self._read_style, field))
             form.add_row(ui_text(key), combo)
             self._style_fields[field] = combo
+        right.add_row(ui_text("common.line_style"), self._dash.mode)
+        self._dash_scroll = QScrollArea()
+        self._dash_scroll.setObjectName("plotStyleScroll")
+        self._dash_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._dash_scroll.setWidgetResizable(True)
+        self._dash_scroll.setWidget(self._dash)
+        self._dash_scroll.viewport().setAutoFillBackground(False)
+        self._dash.setAutoFillBackground(False)
+        self._dash_scroll.hide()
+        right.add_row(None, self._dash_scroll)
         styles.addLayout(left, 1)
         styles.addLayout(right, 1)
+        styles.setAlignment(left, Qt.AlignmentFlag.AlignTop)
+        styles.setAlignment(right, Qt.AlignmentFlag.AlignTop)
         layout.addWidget(make_label(ui_text("group_workbench.style"), "formHeading"))
         layout.addWidget(self._style_panel)
         return panel
@@ -683,9 +841,16 @@ class GroupWorkbenchDialog(ReorderDialog):
             return True
         for group in self._draft:
             saved = self._saved[group.name]
+            style, saved_style = group.options.get("linestyle"), saved.get("linestyle")
+            if isinstance(style, (list, tuple)) and isinstance(saved_style, (list, tuple)):
+                style, saved_style = tuple(style), tuple(saved_style)
             # 自定义字段随原来的分组行保留。名字和组序相同的行也可能被换过。
-            if group.original_name != group.name or group.options.keys() != saved.keys() or any(
-                group.options.get(key) != saved.get(key) for key in ("num", "color", "linestyle", "marker", "hatch")
+            if (
+                group.dash_incomplete
+                or group.original_name != group.name
+                or group.options.keys() != saved.keys()
+                or style != saved_style
+                or any(group.options.get(key) != saved.get(key) for key in ("num", "color", "marker", "hatch"))
             ):
                 return True
         return False
@@ -829,11 +994,21 @@ class GroupWorkbenchDialog(ReorderDialog):
         options = group.options if group is not None else None
         self._style_panel.setEnabled(options is not None)
         self._color.set_value(options.get("color") if options is not None else None)
+        if group is not self._dash_group:
+            self._dash_group = group
+            if group is None:
+                self._dash.set_value(None)
+            else:
+                style = "custom" if group.dash_incomplete else group.options.get("linestyle")
+                self._dash.set_value(style, draft=group.dash_draft)
+            self._resize_dash_editor()
+            self._dash_scroll.verticalScrollBar().setValue(0)
+            QTimer.singleShot(0, self, self._reveal_group_row)
         for field, combo in self._style_fields.items():
             active = options.get(field) if options is not None else None
             with QSignalBlocker(combo):
                 combo.clear()
-                combo.setToolTip("")
+                combo.setToolTip(ui_text("group_workbench.marker_none_hint") if field == "marker" else "")
                 combo.addItem(ui_text("common.default"), None)
                 for value, label in STYLE_LABELS[field].items():
                     combo.addItem(style_icon(field, value), ui_text(label), value)
@@ -844,6 +1019,36 @@ class GroupWorkbenchDialog(ReorderDialog):
                         combo.setToolTip(plain_tooltip(f"{ui_text('common.custom_keep')} · {active}"))
                         index = combo.count() - 1
                     combo.setCurrentIndex(index)
+
+    def _resize_dash_editor(self):
+        visible = self._dash.mode.currentData() == "custom" and self._dash_group is not None
+        if visible:
+            self._dash_scroll.setFixedHeight(min(146, self._dash.sizeHint().height()))
+        self._dash_scroll.setVisible(visible)
+
+    def _reveal_group_row(self):
+        if (item := self._groups.item(self._groups.currentRow(), 0)) is not None:
+            self._groups.scrollToItem(item, QAbstractItemView.ScrollHint.EnsureVisible)
+
+    def _read_dash(self):
+        group = self._dash_group
+        if group is None:
+            return
+        self._resize_dash_editor()
+        if self._dash.mode.currentData() == "custom":
+            group.dash_draft = self._dash.draft()
+        group.dash_incomplete = not self._dash.input_complete()
+        if not group.dash_incomplete:
+            value = self._dash.value()
+            if value is None:
+                group.options.pop("linestyle", None)
+            else:
+                group.options["linestyle"] = value
+            if (cell := self._groups.item(self._groups.currentRow(), 3)) is not None:
+                label = _linestyle_label(group.options.get("linestyle", "—"))
+                cell.setText(label)
+                cell.setToolTip(plain_tooltip(label))
+        self._refresh()
 
     def _read_style(self, field: _GroupStyle, _index: int):
         value = self._style_fields[field].currentData()
@@ -884,6 +1089,13 @@ class GroupWorkbenchDialog(ReorderDialog):
 
     def _has_submittable_draft(self, checked: list[int]) -> bool:
         return self.has_changes()
+
+    def _validation(self, checked: set[int]) -> str:
+        error = super()._validation(checked)
+        if error:
+            return error
+        return next((ui_text("group_workbench.invalid_dash", name=group.name)
+                     for group in self._draft if group.dash_incomplete), "")
 
     def _submit_draft(self):
         self._commit_group_name()

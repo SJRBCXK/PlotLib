@@ -179,6 +179,29 @@ def test_plotly_lines_color_on_markers_only_trace():
     assert trace.mode == 'markers'
 
 
+def test_lines_no_marker_and_marker_color(fig_ax):
+    """
+    线条回调写 'none' 去掉标记（Plotly 从 mode 里去掉 markers），再写形状又显示出来；
+    marker_color 只改标记（matplotlib 同时改填充和描边），线色不变。
+    """
+    go = pytest.importorskip("plotly.graph_objects")
+    _, ax = fig_ax
+    line = ax.get_lines()[0]
+    line.set(marker='o', color='blue')
+    make_lines_formatter(LineStyle(marker='none'))([line])
+    assert line.get_marker() == 'none'
+    make_lines_formatter(LineStyle(marker='x', marker_color='red'))([line])
+    assert (line.get_marker(), line.get_markerfacecolor(), line.get_markeredgecolor(), line.get_color()) == \
+        ('x', 'red', 'red', 'blue')
+
+    trace = go.Figure(go.Scatter(x=[1, 2], y=[3, 4], mode='lines+markers', line_color='blue')).data[0]
+    make_lines_formatter(LineStyle(marker='none'), backend="plotly")([trace])
+    assert trace.mode == 'lines'
+    make_lines_formatter(LineStyle(marker='x', marker_color='red'), backend="plotly")([trace])
+    assert (trace.mode, trace.marker.symbol, trace.marker.color, trace.line.color) == \
+        ('lines+markers', 'x', 'red', 'blue')
+
+
 def test_lines_custom_formations(fig_ax):
     """样式应用后仍可执行针对原生线对象的自定义回调。"""
     _, ax = fig_ax

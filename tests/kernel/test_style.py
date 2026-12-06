@@ -354,6 +354,39 @@ def test_translate_line_style():
         translate_line_style(LineStyle(marker='o'), 'matplotlib')          # 后端写法
 
 
+def test_line_marker_none_and_marker_color_checks():
+    """
+    折线的标记可以写 'none'（明确不画）；单独校验标记、散点样式仍不收 'none'，散点不能没有点。
+    marker_color 按颜色的标准写法校验。
+    """
+    from plotlib.plot_spec import LineStyle, ScatterStyle
+    from plotlib.style import check_line_style, check_scatter_style
+
+    check_marker('none', allow_none=True)
+    check_line_style(LineStyle(marker='none', marker_color=(255, 0, 0)))
+    for check in (lambda: check_marker('none'), lambda: check_scatter_style(ScatterStyle(marker='none'))):
+        with raises_key(PlotlibValueError, 'style.marker_unknown', value='none'):
+            check()
+    with pytest.raises(ValueError):
+        check_line_style(LineStyle(marker_color='not-a-color'))
+
+
+def test_translate_line_style_no_marker_and_marker_color():
+    """
+    'none' 在 matplotlib 显式写成 marker='none'（盖过全局 rcParams 的标记），在 Plotly 不出标记符号；
+    marker_color 只改标记：matplotlib 同时设填充和描边（cross、x 这类线形标记靠描边显色），Plotly 盖过线色。
+    """
+    from plotlib.plot_spec import LineStyle
+    from plotlib.style import translate_line_style
+
+    assert translate_line_style(LineStyle(marker='none'), 'matplotlib') == {'marker': 'none'}
+    assert translate_line_style(LineStyle(color='blue', marker='x', marker_color=(255, 0, 0)), 'matplotlib') == {
+        'color': 'blue', 'marker': 'x', 'markerfacecolor': (1.0, 0.0, 0.0), 'markeredgecolor': (1.0, 0.0, 0.0)}
+    assert 'marker_symbol' not in translate_line_style(LineStyle(marker='none', marker_size=6), 'plotly', dpi=100)
+    native = translate_line_style(LineStyle(color='blue', marker_color='red'), 'plotly', dpi=100)
+    assert (native['line_color'], native['marker_color']) == ('blue', 'red')
+
+
 def test_translate_scatter_style():
     """
     ScatterStyle → matplotlib 的 scatter 参数 / Plotly 的 marker（两个后端都有的属性全部对应）：

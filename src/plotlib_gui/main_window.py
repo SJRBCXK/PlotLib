@@ -5,13 +5,14 @@
 
 from collections.abc import Callable
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QAction, QResizeEvent
+from PySide6.QtCore import Qt, Signal, Slot
+from PySide6.QtGui import QAction, QKeySequence, QResizeEvent
 from PySide6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
     QMainWindow,
     QMdiArea,
+    QMdiSubWindow,
     QMenu,
     QTabWidget,
     QToolBar,
@@ -22,7 +23,7 @@ from PySide6.QtWidgets import (
 from plotlib_gui.i18n import ui_text
 from plotlib_gui.panels.catalog import DataSetList, GroupList, ResultTree
 from plotlib_gui.panels.feedback import ErrorDialog, StatusStrip
-from plotlib_gui.panels.figure_window import cascade_subwindows
+from plotlib_gui.panels.figure_window import FigureWindow, ZOOM_SHORTCUTS, ZOOM_STEP, cascade_subwindows
 from plotlib_gui.panels.file_dialogs import ImportDialog
 from plotlib_gui.theme.qt_theme import apply_theme, make_label, make_panel
 
@@ -48,6 +49,8 @@ class MainWindow(QMainWindow):
         self._compact_workspace = False
         self.mdi_area = QMdiArea()
         self.mdi_area.setObjectName("plotMdiArea")
+        self.mdi_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.mdi_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.status_strip = StatusStrip()
         self.status_strip.error_details_requested.connect(self._show_error_details)
         self.dataset_list = DataSetList()
@@ -58,6 +61,7 @@ class MainWindow(QMainWindow):
         self.import_requested.connect(self.import_dialog.open)
         self.import_dialog.open_requested.connect(self.open_data_requested.emit)
         self.build_menu_bar()
+        self.mdi_area.subWindowActivated.connect(self._active_window_changed)
         self.build_workspace()
         self.dataset_list.manage_groups_requested.connect(self._show_groups)
         self.setStatusBar(self.status_strip)
@@ -127,6 +131,14 @@ class MainWindow(QMainWindow):
                          lambda: cascade_subwindows(self.mdi_area))
         self._add_action(view_menu, "tile_windows", ui_text("workspace.tile_windows"), self.mdi_area.tileSubWindows)
         view_menu.addSeparator()
+        for (name, keys, _), factor in zip(ZOOM_SHORTCUTS, (ZOOM_STEP, 1 / ZOOM_STEP, None), strict=True):
+            self._add_action(view_menu, name, ui_text(f"workspace.{name}"),
+                             lambda value=factor: self._zoom_active_figure(value))
+            action = self._actions[name]
+            action.setShortcuts([QKeySequence(key) for key in keys])
+            action.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
+            self.addAction(action)
+        view_menu.addSeparator()
         self._add_action(
             view_menu, "close_all_windows", ui_text("workspace.close_all_windows"), self.mdi_area.closeAllSubWindows,
         )
@@ -146,6 +158,29 @@ class MainWindow(QMainWindow):
         for name in ("cascade_windows", "tile_windows"):
             self.set_action_enabled(name, has_visible)
         self.set_action_enabled("close_all_windows", bool(windows))
+        self._refresh_zoom_actions()
+
+    def _active_window_changed(self, window: QMdiSubWindow | None):
+        if isinstance(window, FigureWindow):
+            window.windowStateChanged.connect(self._refresh_zoom_actions, Qt.ConnectionType.UniqueConnection)
+        self._refresh_zoom_actions()
+
+    def _active_figure(self) -> FigureWindow | None:
+        window = self.mdi_area.activeSubWindow()
+        return window if isinstance(window, FigureWindow) and window.isVisible() and not window.isMinimized() else None
+
+    @Slot()
+    def _refresh_zoom_actions(self):
+        enabled = self._active_figure() is not None
+        for name, _, _ in ZOOM_SHORTCUTS:
+            self.set_action_enabled(name, enabled)
+
+    def _zoom_active_figure(self, factor: float | None):
+        if (window := self._active_figure()) is not None:
+            if factor is None:
+                window.reset_size()
+            else:
+                window.zoom_by(factor)
 
     def _choose_project(self):
         path, _ = QFileDialog.getOpenFileName(self, ui_text("workspace.open_project"), "", ui_text("filters.project"))

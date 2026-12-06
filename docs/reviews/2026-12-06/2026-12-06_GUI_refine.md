@@ -2,7 +2,7 @@
 
 > **日期**：2026-12-06
 > **审阅方**：第三方视觉与交互审查（基于用户 D04 实机验收多轮截图与反馈，逐项核查源码并经用户全部拍板定稿）
-> **状态**：**已定稿，可直接排期开工**（涵盖 `U1`～`U11` 共 11 项精修）
+> **状态**：**已定稿，可直接排期开工**（涵盖 `U1`～`U12` 共 12 项精修）
 > **视觉基线**：严格延续 **Minimalist Flat + Corporate Clean** 规范（0 px 直角、无阴影、无渐变、8 px 间距网格、高分矢量清晰度）
 > **协作边界**：文件归属、接口修改顺序与交付文档严格遵循 [`CLAUDE.md`](../../../CLAUDE.md#7-前后端之间) 第 7～9 节；前后端正式回复请归档至本目录 `2026-12-06_GUI_refine_claude_reply.md` 与 `2026-12-06_GUI_refine_gpt_reply.md`。
 
@@ -23,6 +23,7 @@
 | **U9** | 后端核心 + 前端 | `plotlib/`（核心）、`forms.py`、`view_types.py`、`panels/figure_edit.py`、`panels/plot_style_dialog.py` | `LineStyle` 扩展 `marker='none'`（仅折线支持，散点禁止）与独立 `marker_color`；前端折线增加「无」标记（联动置灰「标记大小」与「标记颜色」）及「标记颜色」选择器 |
 | **U10** | 前端 | `panels/reorder.py` | 编组工作台与重排样品列表（`_SampleOrder`）补齐右键保选菜单（`勾选所选 / 取消勾选所选 / 仅勾选所选 / 查看所选数值…`）及多选 `Space` 键批量切换 |
 | **U11** | 前端为主 · 后端配合 | `panels/figure_window.py`、`main_window.py`、`figure_windows.py` | 全部图窗（Matplotlib 与 Plotly）支持 `Ctrl++`/`Ctrl+=`、`Ctrl+-`、`Ctrl+0` 及 **`Ctrl + 鼠标滚轮`** 高清等比缩放与还原（含 `QWebEngineView` 拦截、`mdi_area` 按需滚动条与安全缩放上限） |
+| **U12** | 前端为主 · 后端配合 | `panels/figure_window.py`、`panels/figure_edit.py`、`figure_windows.py`、`wiring.py` | 全部图窗补齐原生右键菜单（`编辑单图…` + 1 层 `定位编辑 ▸` 大类直达 + 缩放三项 + `导出此图…` + `隐藏/关闭窗口`），替代 Plotly 默认 Chromium 英文右键，Matplotlib 交互工具态防误触 |
 
 ---
 
@@ -36,30 +37,30 @@
 | --- | --- | --- | --- |
 | **C1** | **U9** | `LineValues`（`LineEditValues` 继承）新增可选字段 `marker_color`（类型 `ColorValue \| None`）；折线 `marker` 接受 `"none"`（散点仍不接受 `"none"`） | `view_types.py`（前端）、`forms.py`（后端） |
 | **C2** | **U3 + U4** | 三端目录批量信号命名与载荷：`DataSetList` 新增 `delete_many_requested(list)`；`GroupList` 新增 `values_many_requested(list)`、`delete_many_requested(list)`；`ResultTree` 新增 `open_many_requested(list)`、`hide_many_requested(list)`、`close_many_requested(list)`、`delete_batches_requested(list)`、`export_many_requested(object)`（旧单目标信号可按需保留过渡或一步切齐，在往来帖定清） | `panels/catalog.py`（前端）、`wiring.py`（后端）、`docs/gui/gui_components.md` |
-| **C3** | **U1 + U5 + U11** | `FigureWindow` 保留 `set_editing_enabled(enabled, *, choose_page=False)` 兼容签名（内部只维护状态位 `_editing_enabled`，不再显示工具条按钮）；新增 `set_batch_tag(tag: str)`（`setWindowTitle` 同步保留可读纯文本 `[B1] 9th`）；新增 `remember_default_size()`、`zoom_by(factor)`、`reset_size()` 供快捷键、滚轮与建窗后记录基准尺寸 | `panels/figure_window.py`（前端）、`main_window.py`（前端）、`figure_windows.py` / `wiring.py`（后端） |
+| **C3** | **U1 + U5 + U11 + U12** | `FigureWindow` 保留 `set_editing_enabled(enabled, *, choose_page=False)` 兼容签名（内部只维护状态位 `_editing_enabled`，不再显示工具条按钮）；新增 `set_batch_tag(tag: str)`（`setWindowTitle` 同步保留可读纯文本 `[B1] 9th`）；新增 `remember_default_size()`、`zoom_by(factor)`、`reset_size()`；新增 `set_edit_sections(sections)`（供右键 1 层 `定位编辑 ▸`）及图窗右键信号 `edit_section_requested(object, str)`、`export_requested(object)`、`hide_requested(object)`；`FigureEditDialog` 新增 `select_section(section: str)` | `panels/figure_window.py`、`panels/figure_edit.py`、`main_window.py`（前端）、`figure_windows.py` / `wiring.py`（后端） |
 
 ### 第 1 步 · 后端任务包（按代码模块划分）
 
 | 工作包 | 负责文件 | 包含条目 | 核心职责 | 依赖关系 |
 | --- | --- | --- | --- | --- |
 | **B1 · 内核样式扩展** | `src/plotlib/plot_spec.py`、`style.py`、`plan.py`、`formatters.py`、`backends/matplotlib_backend.py`、`backends/plotly_backend.py`、`tests/kernel/` | **U9** | `LineStyle` 新增 `marker_color` 与支持 `marker='none'`（双后端 + 格式化器）；`ScatterStyle` 禁止 `'none'`；补文档字符串初稿并在交付帖说明公开 API 变化 | **零前置依赖，可立即开工** |
-| **B2 · 图窗宿主与批量控制** | `src/plotlib_gui/figure_windows.py`、`tests/gui/test_gui_figure_windows.py` | **U2、U3、U5、U11** | Matplotlib 全画布与 `AspectHost` 留白区双击 + 工具条模式防误触；`FigureWindows` 提供 `show_many` / `hide_many` / `close_many` 单次通知；建窗定尺寸后透传 `batch_tag`、纯图名并调用 `window.remember_default_size()` | U2/U3 可立即开工；U5/U11 依赖 C3 |
+| **B2 · 图窗宿主与批量控制** | `src/plotlib_gui/figure_windows.py`、`tests/gui/test_gui_figure_windows.py` | **U2、U3、U5、U11、U12** | Matplotlib 全画布与 `AspectHost` 留白区双击 + 工具条模式防误触；`FigureWindows` 提供 `show_many` / `hide_many` / `close_many` 单次通知；建窗定尺寸后透传 `batch_tag`、纯图名并调用 `remember_default_size()`；透传 `set_edit_sections` 并转发图窗右键信号（`edit_section_requested` / `export_requested` / `hide_requested`），在 Matplotlib 平移/缩放工具激活时抑制图窗右键 | U2/U3 可立即开工；U5/U11/U12 依赖 C3 |
 | **B3 · 会话与表单适配** | `src/plotlib_gui/session.py`、`forms.py`、`tests/gui/test_gui_session.py`、`test_gui_forms.py` | **U4、U9** | 新增原子批量删除 `Session.delete_datasets(dataset_ids)` 与 `Session.delete_groups(dataset_id, names)`；`forms.py` 放行 `LineStyle.marker_color` 与 `marker='none'` | U4 可立即开工；U9 依赖 B1 + C1 |
-| **B4 · 接线层联动** | `src/plotlib_gui/wiring.py`、`tests/gui/test_gui_wiring.py` | **U3、U4、U5** | 接通三端目录多选与整批窗口信号（含 `WINDOW_LIMIT=20` 截断提示、多组数据值合并预览、合并状态栏反馈）；传入批次号与纯图名 | 依赖 B2 + B3 + C2 + C3 |
+| **B4 · 接线层联动** | `src/plotlib_gui/wiring.py`、`tests/gui/test_gui_wiring.py` | **U3、U4、U5、U12** | 接通三端目录多选与整批窗口信号（含 `WINDOW_LIMIT=20` 截断提示、多组数据值合并预览、合并状态栏反馈）；传入批次号与纯图名；接通图窗右键的 `定位编辑`（调用 `dialog.select_section`）、`导出此图` 与 `隐藏窗口` | 依赖 B2 + B3 + C2 + C3 |
 
 ### 第 1 步 · 前端任务包（按代码模块划分）
 
 | 工作包 | 负责文件 | 包含条目 | 核心职责 | 依赖关系 |
 | --- | --- | --- | --- | --- |
-| **F1 · 类型、主题与多语言** | `src/plotlib_gui/view_types.py`、`theme/plotlib.qss`、`i18n/messages/{zh-CN,en}.json` | **U3～U5、U8～U11** | 落实 C1；补 `figureBatchBadge` 样式与增强 `:disabled` 输入框底纹；完成 U8 全部中文文案统一（英文保留 `batch`/`group` 区分）及本轮新增菜单/控件/视图缩放文案键 | **第 0 步后立刻先落** |
-| **F2 · 图窗外框与主窗视图** | `src/plotlib_gui/panels/figure_window.py`、`main_window.py`、`gui_preview/` | **U1、U5、U11** | 移除工具条「编辑单图」按钮、解耦 `request_edit()`、Plotly 默认隐藏工具条；`_FigureTitleBar` 新增 `B1` 直角等宽微徽标与 `set_batch_tag()`；`FigureWindow` 实现 `zoom_by`/`reset_size` 与递归子控件 `Ctrl + 滚轮` 过滤器；`MainWindow` 视图菜单挂 `Ctrl+=`/`Ctrl+-`/`Ctrl+0` 并为 `mdi_area` 开启按需滚动条 | 依赖 F1 + C3 |
+| **F1 · 类型、主题与多语言** | `src/plotlib_gui/view_types.py`、`theme/plotlib.qss`、`i18n/messages/{zh-CN,en}.json` | **U3～U5、U8～U12** | 落实 C1；补 `figureBatchBadge` 样式与增强 `:disabled` 输入框底纹；完成 U8 全部中文文案统一（英文保留 `batch`/`group` 区分）及本轮新增菜单/控件/视图缩放/图窗右键文案键 | **第 0 步后立刻先落** |
+| **F2 · 图窗外框与主窗视图** | `src/plotlib_gui/panels/figure_window.py`、`main_window.py`、`gui_preview/` | **U1、U5、U11、U12** | 移除工具条「编辑单图」按钮、解耦 `request_edit()`、Plotly 默认隐藏工具条；`_FigureTitleBar` 新增 `B1` 直角等宽微徽标与 `set_batch_tag()`；`FigureWindow` 实现 `zoom_by`/`reset_size`、递归子控件 `Ctrl + 滚轮` 与原生右键菜单（含 1 层 `定位编辑 ▸` 并接管 Plotly 默认右键）；`MainWindow` 视图菜单挂 `Ctrl+=`/`Ctrl+-`/`Ctrl+0` 并为 `mdi_area` 开启按需滚动条 | 依赖 F1 + C3 |
 | **F3 · 三端目录面板** | `src/plotlib_gui/panels/catalog.py` | **U3、U4、U5** | `DataSetList` / `GroupList` / `ResultTree` 统一 `ExtendedSelection` + 右键保选 + 刷新保多选 + 全套多选菜单/合并确认框/`GroupList` 多选摘要；`ResultTree` 批次行三段自绘（`[B1]` 微徽标 + 文件名 + 副标签） | 依赖 F1 + C2 |
-| **F4 · 单图编辑与样式弹窗** | `src/plotlib_gui/panels/figure_edit.py`、`panels/figure_edit_fields.py`、`panels/plot_style_dialog.py` | **U6、U8、U9** | 主次刻度拆为左侧并列导航 6 项；窗口收紧至 `620×520`（最小 `560×460`）与控件限宽；`宽 × 高 (in)` 左对齐；`_scroll` 补 `WA_StyledBackground`；`FigureAxisEditor` 统一边距；`MemberEditor` 补 `起始行 / 至 / 结束行`；图例拖动改 `默认 / 开启 / 关闭`；折线增 `无` 标记（联动置灰大小与颜色）及 `标记颜色` 选择器 | **U6/U8 零后端依赖可立即开工**；U9 联动字段依赖 F1（C1） |
+| **F4 · 单图编辑与样式弹窗** | `src/plotlib_gui/panels/figure_edit.py`、`panels/figure_edit_fields.py`、`panels/plot_style_dialog.py` | **U6、U8、U9、U12** | 主次刻度拆为左侧并列导航 6 项；窗口收紧至 `620×520`（最小 `560×460`）与控件限宽；`宽 × 高 (in)` 左对齐；`_scroll` 补 `WA_StyledBackground`；`FigureAxisEditor` 统一边距；`MemberEditor` 补 `起始行 / 至 / 结束行`；图例拖动改 `默认 / 开启 / 关闭`；折线增 `无` 标记（联动置灰大小与颜色）及 `标记颜色` 选择器；新增 `FigureEditDialog.select_section(section)` 供图窗右键直达大类页签 | **U6/U8/U12(弹窗侧) 零后端依赖可立即开工**；U9 联动字段依赖 F1（C1） |
 | **F5 · 编组工作台与重排弹窗** | `src/plotlib_gui/panels/reorder.py` | **U7、U10** | 分组预览「成员」列自绘 `_GroupMembersDelegate`（0 px 直角编号微徽标 + 1～3 条完整展开、超 3 条折成 `+ 其余 N 个样品`，顺手本地化「线型」）；`_SampleOrder` 补右键保选批量勾选菜单与多选 `Space` 切换 | **零后端依赖，可立即开工** |
 
 ---
 
-## 三、分模块详细规格（`U1`～`U11` 完整落点）
+## 三、分模块详细规格（`U1`～`U12` 完整落点）
 
 ### 模块一 · 内核样式与 GUI 适配层（`src/plotlib/`、`forms.py`、`view_types.py`）
 
@@ -132,6 +133,26 @@
    - 未按 `Ctrl` 时一律 `return False`，不干扰正常交互。
 5. **后端配合**（[`figure_windows.py`](../../../src/plotlib_gui/figure_windows.py#L249-L256)）：
    - `_create` 完成子窗口初始大小调整（Matplotlib `sizeHint` / Plotly `figure_size`）并 `show()` 后，调用 `window.remember_default_size()` 记录基准尺寸。
+
+#### [U12] 图窗精简右键菜单与 1 层「定位编辑」大类直达（前端为主 · 后端配合）
+
+1. **已定方案（档位 A）**：为所有图窗（Matplotlib 与 Plotly）提供统一、克制的原生右键菜单，**不平铺三级子页**，只在「定位编辑」二级菜单提供 1 层大类直达；同时彻底接管 Plotly `QWebEngineView` 默认的 Chromium 英文右键菜单，为去掉工具条按钮后的 Plotly 补回顺手的窗内入口。
+2. **菜单结构与顺序**（[`panels/figure_window.py`](../../../src/plotlib_gui/panels/figure_window.py)）：
+   1. **`编辑单图…`**（`choose_page=True` 时显示 `选择要编辑的页…`；未启用编辑时隐藏）
+   2. **`定位编辑 ▸`**（仅当 `enabled=True`、`choose_page=False` 且 `sections` 非空时显示，仅 1 层大类）：
+      - 曲线图：`页面`（`"page"`）、`坐标轴`（`"axes"`）、`外观`（`"appearance"`）、`成员`（`"members"`）、`曲线`（`"curves"`）
+      - 柱状图：`页面`（`"page"`）、`坐标轴`（`"axes"`）、`外观`（`"appearance"`）、`系列`（`"bars"`）
+   3. 分隔线
+   4. **`放大`（`Ctrl+=`）**、**`缩小`（`Ctrl+-`）**、**`还原大小`（`Ctrl+0`）**（直接调用 `zoom_by` / `reset_size`）
+   5. 分隔线
+   6. **`导出此图…`**（发出 `export_requested(window_id)`）
+   7. **`隐藏窗口`**（发出 `hide_requested(window_id)`）、**`关闭窗口`**（调用 `self.close()`）
+3. **事件拦截与防冲突边界**：
+   - **Matplotlib 工具态防冲突**：当 Matplotlib 工具条处于平移/缩放激活态（`getattr(toolbar, 'mode', '')` 非空，此时右键拖动是 Matplotlib 原生缩放手势）时，**必须放行、不弹右键菜单**（可在 `FigureWindow` 接受可选回调如 `set_context_menu_guard(callable)` 或检查 `self._toolbar` 的 `mode` 属性）。
+   - **Plotly 接管默认右键**：在 U11 同一套递归子控件事件过滤器中（及 `QWebEngineView.setContextMenuPolicy(CustomContextMenu)`）拦截 `QEvent.Type.ContextMenu`，阻止 Chromium 弹出自带英文菜单，改为在鼠标位置弹出上述原生 `QMenu`（弹出前激活该子窗口）。
+4. **弹窗定位与接线配合**：
+   - **前端 [`panels/figure_edit.py`](../../../src/plotlib_gui/panels/figure_edit.py)**：新增 `FigureEditDialog.select_section(section: str)`——`"page"` 切到 `图形 → 页面`，`"axes"` 切到 `图形` 下首个坐标轴页（曲线图为 `X 轴`，柱状图为 `左 Y 轴`），`"appearance"` 切到 `图形 → 外观`，`"members"` / `"curves"` / `"bars"` 分别切到对应一级页签（不存在时静默忽略）。
+   - **后端 [`figure_windows.py`](../../../src/plotlib_gui/figure_windows.py) & [`wiring.py`](../../../src/plotlib_gui/wiring.py)**：`FigureWindows._fill` 按图种类传入 `edit_sections`（多页翻页传空）并转发 `edit_section_requested(key, section)`、`export_requested(key)`、`hide_requested(key)`；`wiring.py` 收到 `edit_section_requested` 打开或置顶 `FigureEditDialog` 后调用 `dialog.select_section(section)`，收到 `hide_requested` / `export_requested` 复用现有隐藏与导出逻辑。
 
 ---
 
@@ -241,13 +262,13 @@
 ### 1. 后端验收与交付
 
 - [ ] **内核单测**（`U9`）：`python -m pytest tests/kernel -q` 全绿（覆盖 Matplotlib / Plotly 折线 `marker='none'` 覆盖全局标记、`marker_color` 独立着色含 `cross`/`x` 纯线标记、`make_lines_formatter`、`ScatterStyle` 拒绝 `'none'`）。
-- [ ] **GUI 后端单测**（`U2`～`U5`、`U9`、`U11`）：`tests/gui/test_gui_figure_windows.py`、`test_gui_session.py`、`test_gui_forms.py`、`test_gui_wiring.py` 逐文件全绿（覆盖全画布与留白区双击、工具条模式防误触、建窗记录默认尺寸、`show_many`/`hide_many`/`close_many` 单次通知、`delete_datasets` 原子占用拒绝、`delete_groups` 单次通知）。
+- [ ] **GUI 后端单测**（`U2`～`U5`、`U9`、`U11`、`U12`）：`tests/gui/test_gui_figure_windows.py`、`test_gui_session.py`、`test_gui_forms.py`、`test_gui_wiring.py` 逐文件全绿（覆盖全画布与留白区双击、工具条模式防误触、建窗记录默认尺寸、图窗右键 `edit_section`/`hide`/`export` 转发与大类定位、`show_many`/`hide_many`/`close_many` 单次通知、`delete_datasets` 原子占用拒绝、`delete_groups` 单次通知）。
 - [ ] **静态与文档检查**：`pyright src/plotlib src/plotlib_gui src/plotlib_prep tests` 0 错误；`sphinx-build -W --keep-going -b html docs/api docs/api/_build/html` 0 警告；在往来帖注明 U9 的公开 API 变化供前端同步 `docs/api/`。
 - [ ] **记录归档**：追加 `docs/kernel/kernel_log/`、`docs/gui/gui_log/`、`docs/collab/threads/2026-12-06.md` 与本目录 `2026-12-06_GUI_refine_claude_reply.md`。
 
 ### 2. 前端验收与交付
 
-- [ ] **GUI 前端单测**（`U1`、`U3`～`U11`）：`tests/gui/test_gui_panels.py`、`test_gui_main_window.py`、`test_gui_i18n.py`、`test_gui_preview.py` 等逐文件全绿（补齐三端目录多选/右键保选、编组列表右键批量勾选与 `Space` 切换、折线无标记联动置灰与标记颜色草稿、单图编辑 `620×520` 布局与主次刻度拆栏、图窗 `zoom_by`/`reset_size`/`Ctrl+滚轮`/视图菜单缩放与上下限测试；真实桌面需抽验 Plotly `QWebEngineView` 内 `Ctrl+=`/`Ctrl+-`/`Ctrl+0` 与 `Ctrl+滚轮` 不触发 Chromium 失真缩放）。
+- [ ] **GUI 前端单测**（`U1`、`U3`～`U12`）：`tests/gui/test_gui_panels.py`、`test_gui_main_window.py`、`test_gui_i18n.py`、`test_gui_preview.py` 等逐文件全绿（补齐三端目录多选/右键保选、编组列表右键批量勾选与 `Space` 切换、折线无标记联动置灰与标记颜色草稿、单图编辑 `620×520` 布局与主次刻度拆栏及 `select_section`、图窗 `zoom_by`/`reset_size`/`Ctrl+滚轮`/视图菜单缩放与右键菜单测试；真实桌面需抽验 Plotly `QWebEngineView` 内 `Ctrl+=`/`Ctrl+-`/`Ctrl+0`、`Ctrl+滚轮` 不触发 Chromium 失真缩放，以及右键弹出原生菜单而非 Chromium 英文菜单）。
 - [ ] **类型与多语言检查**：`pyright src/plotlib src/plotlib_gui src/plotlib_prep tests` 0 错误；`zh-CN.json` 与 `en.json` 键集合完全一致且按键排序。
 - [ ] **视觉截图核对**：运行 `python -m gui_preview.gallery` 及 `python -m gui_preview._preview_all_windows`（加 `--compact` 与 `--language en`），确认以下 2× 截图无截断、无灰底割裂、无错位：
   1. 图窗标题栏 `[B1]  9th` 活跃/非活跃态与去按钮工具条；

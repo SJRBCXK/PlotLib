@@ -18,7 +18,7 @@ from plotlib_gui.main_window import MainWindow
 from plotlib_gui.panels.collect import CollectWizard
 from plotlib_gui.panels.data_views import DataPreview
 from plotlib_gui.panels.reorder import GroupWorkbenchDialog, ReorderDialog
-from plotlib_gui.view_types import CollectValues, GroupConfigValues
+from plotlib_gui.view_types import CollectValues, GroupConfigValues, SampleItem
 from plotlib_gui.views import group_planner
 
 
@@ -53,6 +53,31 @@ def test_preprocessing_actions_target_the_right_dataset(app):
     actions = [action for child in window.menuBar().findChildren(QMenu) for action in child.actions()]
     next(action for action in actions if action.text() == ui_text("collect.action")).trigger()
     assert calls == ["collect"]
+
+
+def test_catalog_preselection_keeps_ids_and_respects_dialog_order(app):
+    """派生按调用方顺序排样，编组只改变勾选并保留已有成员顺序。"""
+    samples: list[SampleItem] = [{"id": 8, "name": "B"}, {"id": 3, "name": "A"}, {"id": 11, "name": "C"}]
+    selection = [11, 8, 11, 404]
+    reorder = ReorderDialog()
+    reorder.set_dataset(14, "Runs")
+    reorder.set_samples(samples)
+    reorder.preselect_samples(selection)
+    assert reorder._ordered_samples() == [11, 8, 3]
+    assert reorder._checked_samples() == [11, 8]
+    assert reorder._manual_samples() == [11, 8]
+    assert reorder._sample_list.currentItem().data(Qt.ItemDataRole.UserRole) == 11
+
+    workbench = GroupWorkbenchDialog()
+    workbench.set_dataset(14, "Runs")
+    workbench.set_samples(samples)
+    workbench.set_groups({"Existing": {"num": [8, 3]}})
+    workbench.select_group(None)
+    workbench.preselect_samples(selection)
+    assert workbench._ordered_samples() == [8, 3, 11]
+    assert workbench._checked_samples() == [8, 11]
+    assert workbench._manual_samples() == [8, 11]
+    assert not workbench.has_changes()
 
 
 def test_reorder_preserves_parent_ids_and_draft_until_success(app):
@@ -135,7 +160,7 @@ def test_workbench_manual_append_keeps_name_and_linestyle_aligned_after_draft_de
     assert appended_name is not None and appended_name.text() == "3rd"
 
     received: list[tuple[int, GroupConfigValues]] = []
-    dialog.save_requested.connect(lambda dataset_id, groups: received.append((dataset_id, groups)))
+    dialog.save_scheme_requested.connect(lambda dataset_id, _scheme, groups: received.append((dataset_id, groups)))
     dialog._submit.click()
     assert received == [(14, {
         "2nd": {"num": [0], "linestyle": "dash"},
@@ -169,7 +194,7 @@ def test_workbench_custom_dash_keeps_each_group_draft_and_saves_pairs(app):
     assert not dash._pairs[0][1].text()
     dash._pairs[0][1].setText("4")
     saves = []
-    dialog.save_requested.connect(lambda dataset, config: saves.append((dataset, config)))
+    dialog.save_scheme_requested.connect(lambda dataset, _scheme, config: saves.append((dataset, config)))
     dialog._submit.click()
     assert saves == [(2, {
         "A": {"num": [0], "linestyle": (3, 4, 1, 2)},
@@ -181,6 +206,38 @@ def test_workbench_custom_dash_keeps_each_group_draft_and_saves_pairs(app):
     dash.mode.set_value(None)
     dialog._submit.click()
     assert saves[-1][1]["B"] == {"num": [1]}
+
+
+def test_group_workbench_save_carries_the_bound_or_new_scheme(app, make_dataset):
+    """首次保存传空方案名，绑定已有方案后保存同一数据集的目标方案。"""
+    dialog = GroupWorkbenchDialog()
+    dataset = make_dataset(["V"], {"S0": [[1.0]]})
+    dialog.set_dataset(14, "Runs")
+    dialog.set_samples([{"id": 0, "name": "S0"}])
+    dialog.set_group_planner(group_planner(dataset))
+    dialog.set_scheme(None)
+    assert dialog._source.text() == f"Runs · {ui_text('group_scheme.new')}"
+    dialog.set_groups({})
+    dialog._apply_grouping.click()
+    saves = []
+    dialog.save_scheme_requested.connect(lambda *args: saves.append(args))
+    dialog._submit.click()
+    assert len(saves) == 1 and saves[0][:2] == (14, None)
+    config = saves[0][2]
+    assert list(config.values())[0]["num"] == [0]
+
+    dialog.set_scheme("原方案")
+    dialog.set_groups(config)
+    item = dialog._groups.item(0, 0)
+    assert item is not None
+    item.setText("Control")
+    dialog.set_scheme("改名后的方案")
+    assert dialog._source.text() == "Runs · 改名后的方案"
+    dialog.set_dataset(14, "Renamed Runs")
+    assert dialog._source.text() == "Renamed Runs · 改名后的方案"
+    dialog._submit.click()
+    assert saves[-1][:2] == (14, "改名后的方案")
+    assert list(saves[-1][2]) == ["Control"]
 
 
 def test_group_workbench_edits_the_complete_ordered_draft(app, make_dataset, monkeypatch):
@@ -226,7 +283,7 @@ def test_group_workbench_edits_the_complete_ordered_draft(app, make_dataset, mon
     dialog._move_up.click()
 
     saves = []
-    dialog.save_requested.connect(lambda dataset_id, config: saves.append((dataset_id, config)))
+    dialog.save_scheme_requested.connect(lambda dataset_id, _scheme, config: saves.append((dataset_id, config)))
     dialog._submit.click()
     assert len(saves) == 1 and saves[0][0] == 14
     config = saves[0][1]

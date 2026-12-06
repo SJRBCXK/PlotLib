@@ -49,12 +49,12 @@ from plotlib_gui.view_types import (BarFormValues, BatchEditConflictValues, Batc
                                     GroupConfigValues, PageMismatchValues, PreviewColumnItem)
 from plotlib_gui.views import (
     batch_edit_view, channel_items, dataset_items, dataset_options, edit_issue_values, figure_edit_view, figure_titles,
-    group_items, group_planner, preview_column_items, result_items, sample_items, WindowKey,
+    group_planner, group_scheme_items, preview_column_items, result_items, sample_items, WindowKey,
 )
 
 type PlotForm = CurvePlotForm | BarPlotForm
 
-_DATASET_ACTIONS = ('data_preview', 'new_group')            # 要先选中一个数据集
+_DATASET_ACTIONS = ('data_preview',)                        # 要先选中一个数据集
 _PLOT_ACTIONS = ('plot_line', 'plot_scatter', 'plot_bar')   # 有数据集就能打开（表单里再选）
 # 图窗右键「定位编辑」可直达的大类（单图编辑窗口的页签），按图的种类给；翻页结果要先选页，不给
 _CURVE_SECTIONS = ('page', 'axes', 'appearance', 'members', 'curves')
@@ -104,7 +104,8 @@ class Wiring(QObject):
         self._plot_forms: dict[type[PlotForm], PlotForm] = {}   # 每种表单最多开一个
         self._workbench: GroupWorkbenchDialog | None = None    # 唯一的编组工作台
         self._workbench_id: int | None = None                  # 它绑定的数据集
-        self._workbench_base: dict[str, dict] = {}             # 工作台载入时的分组配置，保存时交给 Session 核对
+        self._workbench_scheme: str | None = None              # 它绑定的分组方案；开着时为 None 表示首次保存才建方案
+        self._workbench_base: dict[str, dict] = {}             # 工作台载入时这套方案的分组配置，保存时交给 Session 核对
         self._reorder_dialogs: dict[ReorderDialog, int] = {}        # 开着的重排窗口 → 父数据集（同一数据集可开多个）
         self._preview: DataPreview | None = None
         self._preview_id: int | None = None
@@ -131,18 +132,25 @@ class Wiring(QObject):
         window.dataset_list.current_changed.connect(self._show_dataset)
         # 目录的双击和右键菜单带着那一行的编号，只按这个编号做；菜单栏和顶栏的入口按目录的当前选择
         window.dataset_list.preview_requested.connect(self._open_preview)
-        window.dataset_list.new_group_requested.connect(self._open_workbench)
         window.dataset_list.delete_requested.connect(self._delete_dataset)
         window.dataset_list.delete_many_requested.connect(self._delete_datasets)
         window.dataset_list.reorder_requested.connect(self._open_reorder)
+        # 「样品」文件夹的动作：参数是所属数据集和按目录顺序去重的样品号
+        window.dataset_list.samples_preview_requested.connect(self._preview_samples)
+        window.dataset_list.samples_group_requested.connect(self._group_samples)
+        window.dataset_list.samples_derive_requested.connect(self._derive_samples)
         window.collect_requested.connect(self._open_collect)
         window.data_preview_requested.connect(lambda: self._open_preview(window.dataset_list.current_id()))
-        window.new_group_requested.connect(self._new_group_for_current)
-        window.group_list.edit_requested.connect(self._open_workbench)
-        window.group_list.values_requested.connect(self._open_group_values)
-        window.group_list.values_many_requested.connect(self._open_group_values)
-        window.group_list.delete_requested.connect(self._delete_group)
-        window.group_list.delete_many_requested.connect(self._delete_groups)
+        groups = window.group_list      # 两级目录「方案 → 组」：组动作都带方案名
+        groups.add_scheme_requested.connect(self._add_scheme)
+        groups.copy_scheme_requested.connect(self._copy_scheme)
+        groups.rename_scheme_requested.connect(self._rename_scheme)
+        groups.delete_schemes_requested.connect(self._delete_schemes)
+        groups.edit_scheme_requested.connect(self._edit_scheme)
+        groups.new_group_in_scheme_requested.connect(self._open_workbench)
+        groups.edit_group_in_scheme_requested.connect(self._open_workbench)
+        groups.scheme_group_values_requested.connect(self._open_group_values)
+        groups.delete_scheme_groups_requested.connect(self._delete_groups)
         window.plot_form_requested.connect(self._open_plot_form)
         window.result_tree.open_requested.connect(self._open_figure)
         window.result_tree.open_many_requested.connect(self._open_figures)
@@ -183,8 +191,7 @@ class Wiring(QObject):
             if self._workbench_id in self._session.datasets:
                 self._workbench.set_dataset(self._workbench_id, self._dataset_label(self._workbench_id))
             else:
-                self._workbench.set_dataset(None, "")
-                self._workbench.reject()
+                self._close_workbench()
         self._show_dataset(window.dataset_list.current_id())
         for name in _PLOT_ACTIONS:
             window.set_action_enabled(name, bool(self._session.datasets))
@@ -200,20 +207,23 @@ class Wiring(QObject):
             self._fill_preview(self._preview, self._preview_id)
 
     def _refresh_group_list(self, dataset_id: int | None) -> None:
-        # 工作台没有改动时跟着别处的修改重读；有改动时不动草稿，保存时由底稿拦下
-        if (self._workbench is not None and dataset_id is not None and dataset_id == self._workbench_id
-                and not self._workbench.has_changes()):
-            self._load_workbench_groups()
+        # 工作台绑定的方案被删了就关窗（还没建方案的草稿不算）；没有改动时跟着别处的修改重读，有改动时不动草稿，保存时由底稿拦下
+        entry = self._session.datasets.get(dataset_id) if dataset_id is not None else None
+        if self._workbench is not None and entry is not None and dataset_id == self._workbench_id:
+            if self._workbench_scheme is not None and self._workbench_scheme not in entry.schemes:
+                self._close_workbench()
+            elif not self._workbench.has_changes():
+                self._load_workbench_groups()
         if dataset_id == self._window.dataset_list.current_id():
             self._show_dataset(dataset_id)
 
     def _refresh_form_groups(self, dataset_id: int | None) -> None:
-        entry = self._session.datasets.get(dataset_id) if dataset_id is not None else None
-        if entry is None:
+        if dataset_id not in self._session.datasets:
             return
+        schemes = group_scheme_items(self._session, dataset_id)
         for form in self._plot_forms.values():
             if form.values()['dataset'] == dataset_id:
-                form.set_groups(group_items(entry.groups))
+                form.set_group_schemes(schemes)
 
     def _refresh_results(self, _batch_id: int | None = None) -> None:
         figures = self._figures
@@ -231,12 +241,12 @@ class Wiring(QObject):
         window = self._window
         entry = self._session.datasets.get(dataset_id) if dataset_id is not None else None
         if entry is None:
-            window.group_list.set_groups(None, [])
+            window.group_list.set_schemes(None, [])
             window.status_strip.set_summary(ui_text('status.no_dataset'))
         else:
-            window.group_list.set_groups(entry.id, group_items(entry.groups))
+            window.group_list.set_schemes(entry.id, group_scheme_items(self._session, entry.id))
             dataset = entry.dataset
-            window.group_list.set_samples(sample_items(dataset))      # 固定摘要显示「编号 · 样品名」
+            window.group_list.set_samples(sample_items(dataset))      # 组摘要用实际编号查找样品名。
             window.status_strip.set_summary(ui_count('status.dataset_summary', dataset.num_samples,
                                                      name=entry.name, channels=len(set(dataset.channel_idx))))
         for name in _DATASET_ACTIONS:
@@ -313,90 +323,184 @@ class Wiring(QObject):
     # 改方向：分组
     # ------------------------------------------------------------------
 
-    def _new_group_for_current(self) -> None:
-        dataset_id = self._window.dataset_list.current_id()
-        if dataset_id is not None:
-            self._open_workbench(dataset_id)
+    def _edit_scheme(self, dataset_id: int, scheme: str) -> None:
+        """「编辑方案」：打开这套方案，选中第一组；空方案停在新建组。"""
+        entry = self._session.datasets.get(dataset_id)
+        if entry is not None and scheme in entry.schemes:
+            self._open_workbench(dataset_id, scheme, next(iter(entry.schemes[scheme].names), None))
 
-    def _open_workbench(self, dataset_id: int, name: str | None = None) -> None:
-        """打开唯一的编组工作台，定位到 *name*（None 为新建）。
+    def _open_workbench(self, dataset_id: int, scheme: str | None, name: str | None = None) -> None:
+        """打开或复用编组工作台，按数据集及方案绑定草稿。
 
-        同一数据集只提起窗口、换选中的组，整份草稿保留；换数据集前有未保存的修改先问一次，选「继续编辑」就不换。
+        *name* 指定要定位的组，``None`` 进入新建分组。*scheme* 为 ``None`` 时以空配置作为底稿，首次成功保存才建方案。
+
+        同一数据集和方案只定位目标组并保留整份草稿。切换绑定时，若用户选择继续编辑，工作台保留原绑定和草稿。
         """
         entry = self._session.datasets.get(dataset_id)
-        if entry is None:
+        if entry is None or (scheme is not None and scheme not in entry.schemes):     # 目录过期：数据集或方案没了
             return
         workbench = self._workbench
         if workbench is None:
             workbench = GroupWorkbenchDialog(self._window)
             workbench.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-            workbench.save_requested.connect(self._save_groups)
+            workbench.save_scheme_requested.connect(self._save_scheme)
             workbench.finished.connect(self._forget_workbench)
             self._workbench = workbench
-        if dataset_id != self._workbench_id:
+        if (dataset_id, scheme) != (self._workbench_id, self._workbench_scheme):
             if not workbench.confirm_discard():
                 _bring_up(workbench)
                 return
-            dataset = entry.dataset
-            workbench.set_dataset(dataset_id, self._dataset_label(dataset_id))
-            workbench.set_samples(sample_items(dataset))
-            workbench.set_natural_order(GroupBuilder(dataset).natural_order())
-            workbench.set_group_planner(group_planner(dataset))     # 工作台调用时传草稿里的组名
-            workbench.set_preview_source(*_preview_source(dataset))
-            self._workbench_id = dataset_id
+            if dataset_id != self._workbench_id:
+                dataset = entry.dataset
+                workbench.set_dataset(dataset_id, self._dataset_label(dataset_id))
+                workbench.set_samples(sample_items(dataset))
+                workbench.set_natural_order(GroupBuilder(dataset).natural_order())
+                workbench.set_group_planner(group_planner(dataset))     # 工作台调用时传草稿里的组名
+                workbench.set_preview_source(*_preview_source(dataset))
+            workbench.set_scheme(scheme)        # 先绑数据集再绑方案：换数据集时工作台会清掉旧绑定
+            self._workbench_id, self._workbench_scheme = dataset_id, scheme
             self._load_workbench_groups()
         workbench.select_group(name)
         _bring_up(workbench)
 
     def _load_workbench_groups(self) -> None:
-        """按 Session 里已保存的分组重新载入工作台，并记下底稿。"""
+        """载入所绑定方案的有序配置，并保存底稿供下一次保存校验。"""
         if self._workbench is None or self._workbench_id is None:
             return
-        self._workbench_base = self._session.entry(self._workbench_id).groups.to_config()
+        scheme = self._workbench_scheme
+        schemes = self._session.entry(self._workbench_id).schemes
+        self._workbench_base = schemes[scheme].to_config() if scheme is not None else {}
         self._workbench.set_groups(cast(GroupConfigValues, copy.deepcopy(self._workbench_base)))
+
+    def _close_workbench(self) -> None:
+        """绑定的数据集或方案没了：先清空失效的草稿再关窗，不再询问。"""
+        if self._workbench is not None:
+            self._workbench.set_dataset(None, "")
+            self._workbench.reject()
 
     def _forget_workbench(self, _result: int = 0) -> None:
         self._workbench = None
         self._workbench_id = None
+        self._workbench_scheme = None
         self._workbench_base = {}
 
-    def _save_groups(self, dataset_id: int, config: GroupConfigValues) -> None:
-        """整份保存工作台的分组。成功后按保存结果回读，工作台留着、选中的组不变；失败时草稿和底稿都不动。"""
+    def _save_scheme(self, dataset_id: int, scheme: str | None, config: object) -> None:
+        """一次保存工作台提交的完整配置。
+
+        方案名为 ``None`` 时，在同一次会话操作中创建方案并写入分组。成功后工作台回读已保存的配置，
+        保留仍存在的选中组，新方案也会在目录中定位。校验失败时保留草稿和底稿供用户修正。
+        """
+        groups = dict(cast(GroupConfigValues, config))
         try:
-            self._session.replace_groups(dataset_id, dict(config), base=self._workbench_base)
+            if scheme is None:
+                saved = self._session.add_scheme(dataset_id, config=groups, scheme_name=_scheme_name)
+            else:
+                self._session.replace_groups(dataset_id, groups, base=self._workbench_base, scheme=scheme)
+                saved = scheme
         except Exception as exc:
             self._report_failure('error.group_failed', exc)
             return
         # Session 先发了分组通知，那时草稿还算有改动、没有重读；这里按保存结果回读并更新底稿
-        if dataset_id == self._workbench_id:
+        if self._workbench is not None and (dataset_id, scheme) == (self._workbench_id, self._workbench_scheme):
+            self._workbench_scheme = saved
+            self._workbench.set_scheme(saved)
             self._load_workbench_groups()
+        if scheme is None:
+            self._select_scheme(dataset_id, saved)
         self._report_success(ui_text('status.groups_saved', dataset=self._dataset_label(dataset_id)))
 
-    def _open_group_values(self, dataset_id: int, names: str | list[str]) -> None:
-        """按一组或多选的几组的样品打开数据预览，通道全选；几组时按组序、组内顺序合并，重复的样品只算一次。"""
-        groups = self._session.entry(dataset_id).groups
-        samples = list(dict.fromkeys(sample for name in ([names] if isinstance(names, str) else names)
-                                     for sample in groups.sample_ids(name)))
+    def _add_scheme(self, dataset_id: int) -> None:
+        """新建一套空方案，目录定位到它。"""
+        try:
+            name = self._session.add_scheme(dataset_id, scheme_name=_scheme_name)
+        except Exception as exc:
+            self._report_failure('error.group_failed', exc)
+            return
+        self._select_scheme(dataset_id, name)
+        self._report_success(ui_text('status.scheme_added', name=name))
+
+    def _copy_scheme(self, dataset_id: int, source: str) -> None:
+        """复制一套方案，目录定位到复制出的新方案。"""
+        try:
+            name = self._session.add_scheme(dataset_id, copy_from=source, scheme_name=_scheme_name)
+        except Exception as exc:
+            self._report_failure('error.group_failed', exc)
+            return
+        self._select_scheme(dataset_id, name)
+        self._report_success(ui_text('status.scheme_copied', source=source, name=name))
+
+    def _rename_scheme(self, dataset_id: int, old: str, new: str) -> None:
+        """给方案改名，目录定位到新名字；工作台绑着这套方案时跟着用新名，草稿保留。"""
+        name = new.strip()      # 和 Session 的规则一致：去掉首尾空白
+        follow = self._workbench is not None and (self._workbench_id, self._workbench_scheme) == (dataset_id, old)
+        if follow:      # Session 提交后先发通知，绑定要先换成新名，免得被当成方案删掉而关窗
+            self._workbench_scheme = name
+        try:
+            self._session.rename_scheme(dataset_id, old, new)
+        except Exception as exc:
+            if follow:
+                self._workbench_scheme = old
+            self._report_failure('error.group_failed', exc)
+            return
+        if follow and self._workbench is not None:
+            self._workbench.set_scheme(name)
+        self._select_scheme(dataset_id, name)
+        self._report_success(ui_text('status.scheme_renamed', old=old, name=name))
+
+    def _delete_schemes(self, dataset_id: int, names: list[str]) -> None:
+        """一次删除几套方案（前端已确认过）。工作台绑着被删的方案时由分组通知关窗。"""
+        try:
+            self._session.delete_schemes(dataset_id, names)
+        except Exception as exc:
+            self._report_failure('error.group_failed', exc)
+            return
+        self._report_success(ui_count('status.schemes_deleted', len(set(names))))
+
+    def _select_scheme(self, dataset_id: int, name: str) -> None:
+        """组目录正显示这个数据集时，定位到方案 *name*。"""
+        if dataset_id == self._window.dataset_list.current_id():
+            self._window.group_list.select_scheme(name)
+
+    def _open_group_values(self, dataset_id: int, scheme: str, names: list[str]) -> None:
+        """按一套方案里一组或几组的样品打开数据预览，通道全选；几组时按组序、组内顺序合并，重复的样品只算一次。"""
+        entry = self._session.datasets.get(dataset_id)
+        groups = entry.schemes.get(scheme) if entry is not None else None
+        if groups is None:
+            return
+        samples = dict.fromkeys(sample for name in names for sample in groups.sample_ids(name))
+        self._preview_samples(dataset_id, list(samples))
+
+    def _preview_samples(self, dataset_id: int, samples: list[int]) -> None:
+        """打开数据集 *dataset_id* 的数据预览，预选这些样品，通道全选。"""
         self._open_preview(dataset_id)
         if self._preview is not None:
             self._preview.set_selected_samples(samples)
+
+    def _group_samples(self, dataset_id: int, samples: list[int]) -> None:
+        """打开编组工作台并按目录传来的实际样品号预勾选。
+
+        优先使用该数据集在组页中选中的方案，其次使用第一套方案。尚无方案时打开待保存草稿。
+        """
+        entry = self._session.datasets.get(dataset_id)
+        if entry is None:
+            return
+        window = self._window
+        scheme = window.group_list.current_scheme() if dataset_id == window.dataset_list.current_id() else None
+        if scheme is None:
+            scheme = next(iter(entry.schemes), None)
+        self._open_workbench(dataset_id, scheme)
+        # 换方案时用户可能选了「继续编辑」，工作台没换过来就不动它的勾选
+        if self._workbench is not None and (self._workbench_id, self._workbench_scheme) == (dataset_id, scheme):
+            self._workbench.preselect_samples(samples)
 
     def _dataset_label(self, dataset_id: int) -> str:
         """窗口标题里用的数据集名，同名时带上来源区分（同绘图表单的下拉）。"""
         return next(option["name"] for option in dataset_options(self._session) if option["id"] == dataset_id)
 
-    def _delete_group(self, dataset_id: int, name: str) -> None:
+    def _delete_groups(self, dataset_id: int, scheme: str, names: list[str]) -> None:
+        """一次删除一套方案里的一组或几组（前端已确认过），只通知一次。"""
         try:
-            self._session.delete_group(dataset_id, name)
-        except Exception as exc:
-            self._report_failure('error.group_failed', exc)
-            return
-        self._report_success(ui_text('status.group_deleted', name=name))
-
-    def _delete_groups(self, dataset_id: int, names: list[str]) -> None:
-        """一次删除组目录里多选的分组（前端已确认过），只通知一次。"""
-        try:
-            self._session.delete_groups(dataset_id, names)
+            self._session.delete_groups(dataset_id, names, scheme=scheme)
         except Exception as exc:
             self._report_failure('error.group_failed', exc)
             return
@@ -407,8 +511,8 @@ class Wiring(QObject):
     # 两个对话框发出请求后保持打开；动作成功才由这里 accept()，失败时窗口和草稿留着，用户原位改了再提交
     # ------------------------------------------------------------------
 
-    def _open_reorder(self, dataset_id: int) -> None:
-        """打开重排对话框，绑定父数据集。
+    def _open_reorder(self, dataset_id: int) -> ReorderDialog:
+        """打开重排对话框，绑定父数据集，返回这个对话框。
 
         自然顺序、编组函数和数值预览都按打开时的父数据集准备好交给对话框，面板不直接调库。
         """
@@ -425,6 +529,12 @@ class Wiring(QObject):
         dialog.finished.connect(lambda _result: self._reorder_dialogs.pop(dialog, None))
         self._reorder_dialogs[dialog] = dataset_id
         _bring_up(dialog)
+        return dialog
+
+    def _derive_samples(self, dataset_id: int, samples: list[int]) -> None:
+        """用目录里选中的样品新建子数据集：打开重排对话框，所选样品按顺序排前并勾上。"""
+        if dataset_id in self._session.datasets:
+            self._open_reorder(dataset_id).preselect_samples(samples)
 
     def _reorder(self, dialog: ReorderDialog, parent_id: int, samples: list[int], groups: GroupConfigValues) -> None:
         """登记派生数据集（连同分组，一个动作），成功后关掉对话框、新数据集设为当前。"""
@@ -434,6 +544,7 @@ class Wiring(QObject):
                 parent_id, samples, groups,
                 name=ui_text('derive.dataset_name', name=parent.name),
                 description=ui_text('derive.source_description'),
+                scheme_name=_scheme_name,
             )
         except Exception as exc:
             self._report_failure('error.reorder_failed', exc)
@@ -542,16 +653,16 @@ class Wiring(QObject):
         return form
 
     def _feed_plot_form(self, form: PlotForm, dataset_id: int | None) -> None:
-        """把表单所选数据集的通道、分组（柱状图还有样品）交给表单。"""
+        """把表单所选数据集的通道、分组方案（柱状图还有样品）交给表单。"""
         entry = self._session.datasets.get(dataset_id) if dataset_id is not None else None
         if entry is None:
             form.set_channels([])
-            form.set_groups([])
+            form.set_group_schemes([])
             if isinstance(form, BarPlotForm):
                 form.set_samples([])
             return
         form.set_channels(channel_items(entry.dataset))
-        form.set_groups(group_items(entry.groups))
+        form.set_group_schemes(group_scheme_items(self._session, entry.id))
         if isinstance(form, BarPlotForm):
             form.set_samples(sample_items(entry.dataset))
 
@@ -930,6 +1041,11 @@ def _describe(exc: Exception) -> str:
     if isinstance(exc, KeyError) and not isinstance(exc, (DesktopError, PlotlibError)) and exc.args:
         return str(exc.args[0])
     return str(exc) or type(exc).__name__
+
+
+def _scheme_name(n: int) -> str:
+    """当前界面语言的第 *n* 套默认分组方案名，交给 Session 新建方案时用。"""
+    return ui_text('group_scheme.default_name', n=n)
 
 
 def _preview_source(dataset: DataSet) -> tuple[list[PreviewColumnItem], int, CellReader]:

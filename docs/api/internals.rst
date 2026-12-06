@@ -51,9 +51,33 @@
    * - ``i18n``、``theme``
      - 加载语言、Qt 样式、字体和图标资源。
 
-重排与批量编组按预览行序构造分组字典，通过 Qt 的 ``object`` 信号参数传给接线层，再交给会话。
+``views.dataset_items`` 为每个数据集投影稳定的数据集编号、父编号和样品列表。数据集目录从这些条目构造
+「样品」和「子数据集」两个界面节点，展开时生成样品行。预览、编组和派生信号携带所属数据集编号与按目录排序的实际样品号。
+派生来源由 ``DerivedSource`` 记录，父数据集删除后，目录将仍存在的派生条目显示在顶层。
+
+``DatasetEntry.schemes`` 按建立顺序保存数据集内的具名分组方案。编组工作台按数据集和方案绑定草稿，
+交回整套有序配置。新方案的首次保存由 ``Session.add_scheme`` 一次完成，现有方案的保存由 ``Session.replace_groups``
+先比较载入时的底稿，再整体替换。重排工具按预览行顺序提交父样品号及可选分组配置，会话在登记派生数据集时换算成员编号。
 原始文件收集向导只收集参数，由接线层负责生成 CSV 和导入数据集。
 
+以下示例沿用 :doc:`quickstart` 的示例 CSV，``sample_csv`` 指向该文件，运行时无需启动桌面窗口。
+
+.. testcode:: desktop_session
+
+   from plotlib_gui.session import Session
+   from plotlib_gui.views import dataset_items
+
+   session = Session()
+   parent = session.load(sample_csv, columns_per_sample=4)
+   scheme = session.add_scheme(parent, config={"对照组": {"num": [0]}})
+   child = session.derive_dataset(parent, [1, 0], groups={"对照组": {"num": [0]}})
+   assert session.entry(parent).schemes[scheme].sample_ids("对照组") == [0]
+   assert session.entry(child).schemes["分组方案 1"].sample_ids("对照组") == [1]
+   assert [item["parent"] for item in dataset_items(session)] == [None, parent]
+   session.delete_dataset(parent)
+   assert [item["id"] for item in dataset_items(session)] == [child]
+
+按分组绘图时，``BatchRecipe`` 保存所用方案名和配置快照。批次编辑只读取这份快照，因此方案改名或删除后仍能重画。
 编辑窗口保留表单草稿并提交读取时的批次版本。单图编辑由会话重画并替换目标图，批次编辑先绘制候选结果，
 按图重放原有修改。存在跳过项时，用户确认后会话安装该候选，取消或版本过期时释放候选资源。
 绘图结果提交成功后，接线层更新目录、刷新图窗及编辑表单。Plotly 独立翻页按真实图键恢复当前页，

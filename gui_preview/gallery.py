@@ -37,6 +37,7 @@ from plotlib_gui.view_types import (
     FigureKey,
     GroupConfigValues,
     GroupItem,
+    GroupSchemeItem,
     PreviewColumnItem,
     ResultItem,
     ResultWindowKey,
@@ -79,12 +80,25 @@ _DEMO_GROUPS: dict[int, list[GroupItem]] = {
     dataset_id: [{"name": name, **options} for name, options in config.items()]
     for dataset_id, config in _DEMO_GROUP_CONFIGS.items()
 }
+_DEMO_SCHEMES: dict[int, list[GroupSchemeItem]] = {
+    1: [{"name": "Reference", "groups": _DEMO_GROUPS[1]},
+        {"name": "Experiment", "groups": _DEMO_GROUPS[1][1:]}],
+    7: [{"name": "Reference", "groups": _DEMO_GROUPS[7]}],
+}
 _DEMO_SAMPLE_IDS = {1: [0, 3, 4, 8, 11], 5: [0, 4, 8], 7: [2, 6]}
+
+
+def _demo_sample_items(dataset_id: int) -> list[SampleItem]:
+    """提供带实际编号及长名称的样品数据，供目录验证徽标和截断提示。"""
+    return [{"id": sample, "name": "AI_100uA_1h-rev-negative-scan-repeat-001" if sample == 0 else f"S{sample}"}
+            for sample in _DEMO_SAMPLE_IDS[dataset_id]]
 
 
 def populate_dataset_preview(window: MainWindow):
     """填充示例数据集目录，并用状态栏展示导入动作。"""
-    entries = {entry["id"]: entry for entry in _DEMO_DATASETS}
+    entries: dict[int, DatasetItem] = {
+        entry["id"]: {**entry, "samples": _demo_sample_items(entry["id"])} for entry in _DEMO_DATASETS
+    }
     window.dataset_list.set_datasets(list(entries.values()))
     window.dataset_list.set_current(1)
     window.status_strip.set_summary(ui_text("demo.datasets"))
@@ -116,15 +130,13 @@ def populate_data_preview(window: MainWindow, *, show_on_start: bool = True):
             return 20 + row % 800
         return (sample + 1) * 0.15 + sin(row / 8 + channel) * 0.07
 
-    def open_preview(dataset_id: int):
+    def open_preview(dataset_id: int, selected: list[int] | None = None):
         nonlocal dialog
         if dialog is None:
             dialog = DataPreview(window)
         dataset = next(entry for entry in _DEMO_DATASETS if entry["id"] == dataset_id)
         dialog.set_dataset(dataset_id, dataset["name"])
-        samples = {sample: f"S{sample}" for sample in _DEMO_SAMPLE_IDS[dataset_id]}
-        if 0 in samples:
-            samples[0] = "AI_100uA_1h-rev-negative-scan-repeat-001"
+        samples = {sample["id"]: sample["name"] for sample in _demo_sample_items(dataset_id)}
         columns: list[PreviewColumnItem] = [
             {
                 "sample": sample, "channel": channel["id"], "sample_name": name,
@@ -134,6 +146,7 @@ def populate_data_preview(window: MainWindow, *, show_on_start: bool = True):
         ]
         dialog.set_columns(columns)
         dialog.set_source(50_000 if dataset_id == 1 else 8_000, read_demo)
+        dialog.set_selected_samples(samples if selected is None else selected)
         dialog.show()
         dialog.raise_()
         dialog.activateWindow()
@@ -146,103 +159,119 @@ def populate_data_preview(window: MainWindow, *, show_on_start: bool = True):
     window.set_action_enabled("data_preview", True)
     window.data_preview_requested.connect(open_current_preview)
     window.dataset_list.preview_requested.connect(open_preview)
+    window.dataset_list.samples_preview_requested.connect(open_preview)
     if show_on_start:
         QTimer.singleShot(0, open_current_preview)
 
 
 def populate_group_preview(window: MainWindow, state: str):
-    """在窗口中挂接示例分组及可交互的编组工作台。"""
+    """用具名方案演示组目录与工作台，待创建草稿只在保存时登记。"""
     populate_dataset_preview(window)
     populate_data_preview(window, show_on_start=False)
-    configs = dict(_DEMO_GROUP_CONFIGS)
+    configs: dict[int, dict[str, GroupConfigValues]] = {
+        dataset_id: {"Reference": config} for dataset_id, config in _DEMO_GROUP_CONFIGS.items()
+    }
     if state == "group-workbench":
-        configs[1] = {
+        configs[1]["Reference"] = {
             "扫描序列": {"num": [8, 3, 4, 0], "linestyle": "solid", "marker": NO_MARKER},
             "Dash example": {"num": [11, 3], "linestyle": (5, 2, 1, 2)},
-            **configs[1],
+            **configs[1]["Reference"],
         }
+    panel = window.group_list
     workbench: GroupWorkbenchDialog | None = None
-    bound_id: int | None = None
+    binding: tuple[int, str | None] | None = None
 
     def refresh(dataset_id: int | None):
-        config = configs.get(dataset_id, {}) if dataset_id is not None else {}
-        groups: list[GroupItem] = [{"name": name, **options} for name, options in config.items()]
-        window.group_list.set_groups(dataset_id, groups)
-        samples = _DEMO_SAMPLE_IDS.get(dataset_id, []) if dataset_id is not None else []
-        window.group_list.set_samples([{"id": sample, "name": f"Run {sample} · Film"} for sample in samples])
-        window.set_action_enabled("new_group", dataset_id is not None)
-
-    def open_group_values(dataset_id: int, name: str):
-        open_group_values_many(dataset_id, [name])
-
-    def open_group_values_many(dataset_id: int, names: list[str]):
-        samples = dict.fromkeys(sample for name in names for sample in configs[dataset_id][name]["num"])
-        window.dataset_list.preview_requested.emit(dataset_id)
-        if (dialog := window.findChild(DataPreview)) is not None:
-            dialog.set_selected_samples(samples)
-
-    def open_new_from_menu():
-        dataset_id = window.dataset_list.current_id()
+        schemes: list[GroupSchemeItem] = []
         if dataset_id is not None:
-            open_workbench(dataset_id)
+            schemes = [
+                {"name": name, "groups": [{"name": group, **options} for group, options in config.items()]}
+                for name, config in configs.get(dataset_id, {}).items()
+            ]
+        panel.set_schemes(dataset_id, schemes)
+        samples = _DEMO_SAMPLE_IDS[dataset_id] if dataset_id is not None else []
+        panel.set_samples([{"id": sample, "name": f"Run {sample} · Film"} for sample in samples])
 
-    def save_groups(dataset_id: int, config: GroupConfigValues):
-        configs[dataset_id] = config
-        if workbench is not None and dataset_id == bound_id:
-            workbench.set_groups(config)
+    def open_group_values(dataset_id: int, scheme: str, names: list[str]):
+        config = configs[dataset_id][scheme]
+        samples = dict.fromkeys(sample for name in names for sample in config[name]["num"])
+        window.dataset_list.samples_preview_requested.emit(dataset_id, list(samples))
+
+    def add_scheme(dataset_id: int, config: GroupConfigValues) -> str:
+        schemes = configs.setdefault(dataset_id, {})
+        name = next(candidate for n in range(1, len(schemes) + 2)
+                    if (candidate := ui_text("group_scheme.default_name", n=n)) not in schemes)
+        schemes[name] = config
         refresh(window.dataset_list.current_id())
+        panel.select_scheme(name)
+        return name
 
-    def open_workbench(dataset_id: int, name: str | None = None):
-        nonlocal workbench, bound_id
+    def save_groups(dataset_id: int, scheme: str | None, config: GroupConfigValues):
+        nonlocal binding
+        if scheme is None:
+            name = add_scheme(dataset_id, config)
+        else:
+            name = scheme
+            configs[dataset_id][name] = config
+            refresh(window.dataset_list.current_id())
+        if workbench is not None and binding == (dataset_id, scheme):
+            binding = (dataset_id, name)
+            workbench.set_scheme(name)
+            workbench.set_groups(config)
+
+    def open_workbench(dataset_id: int, scheme: str | None, name: str | None = None):
+        nonlocal workbench, binding
         if workbench is None:
             workbench = GroupWorkbenchDialog(window)
-            workbench.save_requested.connect(save_groups)
-        if dataset_id != bound_id and workbench.confirm_discard():
-            bound_id = dataset_id
-            labels = {0: "Run10 · Reference", 3: "Run2 · Film A", 4: "Run6 · Film B",
-                      8: "Run1 · Control", 11: "Run4 · Treated"}
-            samples = {sample: labels.get(sample, f"S{sample}") for sample in _DEMO_SAMPLE_IDS[dataset_id]}
-            dataset = _sample_dataset(samples)
-            label = next(item["name"] for item in _DEMO_DATASETS if item["id"] == dataset_id)
-            workbench.set_dataset(dataset_id, label)
-            workbench.set_samples([{"id": sample, "name": label} for sample, label in samples.items()])
-            workbench.set_natural_order(GroupBuilder(dataset).natural_order())
-            workbench.set_group_planner(group_planner(dataset))
-            workbench.set_preview_source(
-                [{"sample": sample, "channel": channel, "title": f"{label} · {unit}", "sample_name": label, "unit": unit}
-                 for sample, label in samples.items() for channel, unit in ((0, "Voltage (V)"), (3, "Frequency (Hz)"))],
-                80, lambda row, sample, channel: sin(row / 12) + sample / 50 + channel,
-            )
-            workbench.set_groups(configs.get(dataset_id, {}))
-        if dataset_id == bound_id:
+            workbench.save_scheme_requested.connect(save_groups)
+        if (dataset_id, scheme) != binding and workbench.confirm_discard():
+            if binding is None or dataset_id != binding[0]:
+                labels = {0: "Run10 · Reference", 3: "Run2 · Film A", 4: "Run6 · Film B",
+                          8: "Run1 · Control", 11: "Run4 · Treated"}
+                samples = {sample: labels.get(sample, f"S{sample}") for sample in _DEMO_SAMPLE_IDS[dataset_id]}
+                dataset = _sample_dataset(samples)
+                label = next(item["name"] for item in _DEMO_DATASETS if item["id"] == dataset_id)
+                workbench.set_dataset(dataset_id, label)
+                workbench.set_samples([{"id": sample, "name": label} for sample, label in samples.items()])
+                workbench.set_natural_order(GroupBuilder(dataset).natural_order())
+                workbench.set_group_planner(group_planner(dataset))
+                workbench.set_preview_source(
+                    [{"sample": sample, "channel": channel, "title": f"{label} · {unit}", "sample_name": label, "unit": unit}
+                     for sample, label in samples.items() for channel, unit in ((0, "Voltage (V)"), (3, "Frequency (Hz)"))],
+                    80, lambda row, sample, channel: sin(row / 12) + sample / 50 + channel,
+                )
+            binding = (dataset_id, scheme)
+            workbench.set_scheme(scheme)
+            workbench.set_groups(configs[dataset_id][scheme] if scheme is not None else {})
+        if binding == (dataset_id, scheme):
             workbench.select_group(name)
         workbench.show()
         workbench.raise_()
 
-    window.dataset_list.current_changed.connect(refresh)
-    window.dataset_list.new_group_requested.connect(open_workbench)
-    window.group_list.edit_requested.connect(open_workbench)
-    window.group_list.values_requested.connect(open_group_values)
-    window.group_list.values_many_requested.connect(open_group_values_many)
-    window.group_list.delete_many_requested.connect(
-        lambda dataset_id, names: save_groups(dataset_id, {
-            name: group for name, group in configs[dataset_id].items() if name not in names
+    def remove_groups(dataset_id: int, scheme: str, names: list[str]):
+        save_groups(dataset_id, scheme, {
+            name: group for name, group in configs[dataset_id][scheme].items() if name not in names
         })
+
+    window.dataset_list.current_changed.connect(refresh)
+    panel.new_group_in_scheme_requested.connect(open_workbench)
+    panel.edit_scheme_requested.connect(
+        lambda dataset_id, scheme: open_workbench(dataset_id, scheme, next(iter(configs[dataset_id][scheme]), None))
     )
-    window.group_list.delete_requested.connect(
-        lambda dataset_id, name: window.status_strip.show_message(ui_text("demo.delete_group", dataset=dataset_id, group=name))
-    )
-    window.new_group_requested.connect(open_new_from_menu)
-    window.catalog_tabs.setCurrentWidget(window.group_list)
+    panel.edit_group_in_scheme_requested.connect(open_workbench)
+    panel.scheme_group_values_requested.connect(open_group_values)
+    panel.delete_scheme_groups_requested.connect(remove_groups)
+    panel.add_scheme_requested.connect(lambda dataset_id: add_scheme(dataset_id, {}))
+    window.catalog_tabs.setCurrentWidget(panel)
     refresh(window.dataset_list.current_id())
     if state == "group-workbench":
-        QTimer.singleShot(0, lambda: open_workbench(1, "扫描序列"))
+        QTimer.singleShot(0, lambda: open_workbench(1, "Reference", "扫描序列"))
 
 
 def populate_curve_preview(
     window: MainWindow, kind: str | None = None, *,
     on_plot: Callable[[CurveFormValues], None] | None = None, preview_appearance: bool = False,
-    preview_accumulate: bool = False,
+    preview_accumulate: bool = False, preview_grouping: bool = False,
 ):
     """以示例图层和数据集回填曲线表单，供预览布局及设置切换。"""
     def open_curve(default_kind: str):
@@ -254,7 +283,7 @@ def populate_curve_preview(
 
         def refresh(dataset_id: int | None):
             dialog.set_channels(_DEMO_CHANNELS.get(dataset_id, []) if dataset_id is not None else [])
-            dialog.set_groups(_DEMO_GROUPS.get(dataset_id, []) if dataset_id is not None else [])
+            dialog.set_group_schemes(_DEMO_SCHEMES.get(dataset_id, []) if dataset_id is not None else [])
 
         dataset_id = window.dataset_list.current_id()
         refresh(dataset_id)
@@ -264,6 +293,8 @@ def populate_curve_preview(
         second.update(x=0, y=4, side="right")
         options = dialog.values()
         options.update(dataset=dataset_id, by="sample", legend_title="{name}", layers=[first, second])
+        if preview_grouping:
+            options.update(by="group", group_scheme="Experiment", layers=[first])
         if preview_accumulate:
             options.update(backend="plotly", accumulate=True)
         if default_kind == "scatter":
@@ -307,6 +338,7 @@ def populate_curve_preview(
 
 def populate_bar_preview(
     window: MainWindow, *, show_on_start: bool = False, on_plot: Callable[[BarFormValues], None] | None = None,
+    preview_grouping: bool = False,
 ):
     """用有序通道和一项系列覆盖预览柱状图设置。"""
     def open_bars(kind: str):
@@ -318,7 +350,7 @@ def populate_bar_preview(
 
         def refresh(dataset_id: int | None):
             dialog.set_channels(_DEMO_CHANNELS.get(dataset_id, []) if dataset_id is not None else [])
-            dialog.set_groups(_DEMO_GROUPS.get(dataset_id, []) if dataset_id is not None else [])
+            dialog.set_group_schemes(_DEMO_SCHEMES.get(dataset_id, []) if dataset_id is not None else [])
             samples = _DEMO_SAMPLE_IDS.get(dataset_id, []) if dataset_id is not None else []
             dialog.set_samples([{"id": sample, "name": f"S{sample}"} for sample in samples])
 
@@ -329,6 +361,8 @@ def populate_bar_preview(
         })] if channels else []
         options = dialog.values()
         options.update(dataset=dataset_id, channels=channels, reduce="mean", errors="sem", styles=styles)
+        if preview_grouping:
+            options.update(x="group", group_scheme="Experiment")
         dialog.set_values(options)
         refresh(dataset_id)
         dialog.dataset_changed.connect(refresh)
@@ -623,10 +657,21 @@ def _preview_edit(window: MainWindow, state: str, section: str | None = None):
         layer = default_layer("line")
         layer.update(id="layer-7", x=0, y=1)
         form = dialog.values()
-        form.update(dataset=1, by="sample", layers=[layer])
+        form.update(dataset=1, by="group", layers=[layer])
         dialog.set_batch_view({"batch_id": 2, "revision": 3, "kind": "curve", "form": form, "can_undo": True,
                                "data": {"dataset": _DEMO_DATASETS[0], "samples": samples,
-                                        "channels": _DEMO_CHANNELS[1], "groups": _DEMO_GROUPS[1]}})
+                                        "channels": _DEMO_CHANNELS[1], "groups": _DEMO_GROUPS[1],
+                                        "group_scheme": "Reference"}})
+        dialog.show()
+        return
+    if state == "edit-bar-batch":
+        dialog = BarPlotForm(window)
+        form = dialog.values()
+        form.update(dataset=1, channels=[1], x="group", series="channel")
+        dialog.set_batch_view({"batch_id": 2, "revision": 3, "kind": "bar", "form": form, "can_undo": True,
+                               "data": {"dataset": _DEMO_DATASETS[0], "samples": samples,
+                                        "channels": _DEMO_CHANNELS[1], "groups": _DEMO_GROUPS[1][1:],
+                                        "group_scheme": "Experiment"}})
         dialog.show()
         return
     view: FigureEditViewValues = {
@@ -677,7 +722,7 @@ def build_preview(state: str) -> MainWindow:
     if state == "empty":
         return window
 
-    if state in ("edit-batch", "edit-figure", "edit-bar-figure", "edit-conflict", "edit-pages"):
+    if state in ("edit-batch", "edit-bar-batch", "edit-figure", "edit-bar-figure", "edit-conflict", "edit-pages"):
         QTimer.singleShot(0, lambda: _preview_edit(window, state))
         return window
 
@@ -690,10 +735,19 @@ def build_preview(state: str) -> MainWindow:
         QTimer.singleShot(0, lambda: _preview_collection(window))
         return window
 
-    if state in ("dataset", "import"):
+    if state in ("dataset", "dataset-tree", "import"):
         populate_dataset_preview(window)
-        if state == "dataset":
+        if state in ("dataset", "dataset-tree"):
             populate_data_preview(window, show_on_start=False)
+        if state == "dataset-tree":
+            samples = window.dataset_list._items[1].child(0)
+            if samples is not None:
+                samples.setExpanded(True)
+                window.dataset_list._tree.clearSelection()
+                for index in (1, 3):
+                    child = samples.child(index)
+                    if child is not None:
+                        child.setSelected(True)
         return window
 
     if state == "data-preview":
@@ -705,10 +759,21 @@ def build_preview(state: str) -> MainWindow:
         populate_group_preview(window, state)
         return window
 
-    if state in ("curve-line", "curve-scatter", "curve-plotly"):
+    if state == "group-schemes":
+        populate_dataset_preview(window)
+        window.catalog_tabs.setCurrentWidget(window.group_list)
+        window.group_list.set_schemes(1, [
+            {"name": "Reference", "groups": [{"name": "Control", "num": [0, 4], "linestyle": "solid"}]},
+            {"name": "Experiment", "groups": [{"name": "Control", "num": [3]}, {"name": "Stress", "num": [8, 11]}]},
+        ])
+        window.group_list.select_scheme("Experiment")
+        return window
+
+    if state in ("curve-line", "curve-scatter", "curve-plotly", "curve-schemes"):
         populate_dataset_preview(window)
         populate_curve_preview(
             window, "scatter" if state == "curve-scatter" else "line", preview_accumulate=state == "curve-plotly",
+            preview_grouping=state == "curve-schemes",
         )
         return window
 
@@ -717,9 +782,9 @@ def build_preview(state: str) -> MainWindow:
         populate_curve_preview(window, "line", preview_appearance=True)
         return window
 
-    if state == "bar":
+    if state in ("bar", "bar-schemes"):
         populate_dataset_preview(window)
-        populate_bar_preview(window, show_on_start=True)
+        populate_bar_preview(window, show_on_start=True, preview_grouping=state == "bar-schemes")
         return window
 
     if state in ("results", "results-cascade", "results-hidden", "windows", "export", "export-plotly"):
@@ -747,10 +812,11 @@ def main():
     parser.add_argument(
         "--state",
         choices=(
-            "empty", "busy", "success", "error", "windows", "dataset", "import", "groups",
-            "group-workbench",
-            "curve-line", "curve-scatter", "curve-plotly", "results", "results-cascade", "results-hidden", "bar", "appearance", "data-preview",
-            "edit-batch", "edit-figure", "edit-bar-figure", "edit-conflict", "edit-pages",
+            "empty", "busy", "success", "error", "windows", "dataset", "dataset-tree", "import", "groups",
+            "group-workbench", "group-schemes",
+            "curve-line", "curve-scatter", "curve-plotly", "curve-schemes", "results", "results-cascade", "results-hidden",
+            "bar", "bar-schemes", "appearance", "data-preview",
+            "edit-batch", "edit-bar-batch", "edit-figure", "edit-bar-figure", "edit-conflict", "edit-pages",
             "export", "export-plotly", "error-details", "reorder", "derive", "collect",
         ),
         default="empty",

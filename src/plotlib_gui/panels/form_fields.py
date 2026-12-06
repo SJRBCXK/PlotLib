@@ -3,7 +3,7 @@
 表单用稳定的选项值回填和读取控件。颜色及图案小样为显示服务。
 """
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 
 from PySide6.QtCore import QLocale, QObject, QRect, QRegularExpression, QSignalBlocker, QSize, Qt, Signal
@@ -23,7 +23,7 @@ from PySide6.QtWidgets import QColorDialog, QComboBox, QLineEdit, QMenu, QPushBu
 from plotlib.style import NO_MARKER
 from plotlib_gui.i18n import ui_text
 from plotlib_gui.theme.qt_theme import plain_tooltip, render_hidpi_icon
-from plotlib_gui.view_types import ColorValue
+from plotlib_gui.view_types import BatchEditDataValues, ColorValue, GroupItem, GroupSchemeItem
 
 
 # Choice and number fields
@@ -70,6 +70,67 @@ class ChoiceField(QComboBox):
                 if isinstance(model, QStandardItemModel):
                     model.item(index).setEnabled(False)
             self.setCurrentIndex(index)
+
+
+class GroupSchemeChoices:
+    """为分图方式或柱图维度提供带方案身份的分组选项。"""
+
+    _PREFIX = "group:"
+
+    def __init__(self, dimensions: Sequence[tuple[str, str]]):
+        self._dimensions = dimensions
+        self.clear()
+
+    def clear(self):
+        """切换数据集时清除上一个数据集的选项和分组。"""
+        self._schemes: dict[str, list[GroupItem]] = {}
+
+    def set_schemes(self, schemes: Sequence[GroupSchemeItem]):
+        """按目录顺序提供可明确选择的分组方案。"""
+        self._schemes = {scheme["name"]: scheme["groups"] for scheme in schemes}
+
+    def set_batch(self, data: BatchEditDataValues, scheme: str | None) -> str:
+        """用批次快照替换实时目录，返回锁定方案的提示。"""
+        self._schemes = {scheme: data["groups"]} if scheme is not None else {}
+        return (ui_text("group_scheme.batch_locked", name=scheme) if scheme is not None
+                else ui_text("group_scheme.batch_unused"))
+
+    def groups(self, scheme: str | None) -> list[GroupItem]:
+        """返回指定方案的组。"""
+        return self._schemes.get(scheme, []) if scheme is not None else []
+
+    @classmethod
+    def option(cls, dimension: str, scheme: str | None) -> str:
+        """生成内部选项值，区分维度值与任意方案名。"""
+        return cls._PREFIX + scheme if dimension == "group" and scheme is not None else dimension
+
+    @classmethod
+    def selection(cls, field: ChoiceField) -> tuple[str, str | None]:
+        """把当前选项拆成绘图维度和可省的方案名。"""
+        value = field.currentData() or ""
+        if value.startswith(cls._PREFIX):
+            return "group", value[len(cls._PREFIX):]
+        return value, None
+
+    def refill(self, field: ChoiceField, value: str | None = None):
+        """静默更新下拉，已删除的方案以禁用项留在原草稿中。"""
+        option: str = (field.currentData() or "") if value is None else value
+        choices: list[tuple[str, object]] = []
+        for label, dimension in self._dimensions:
+            if dimension == "group":
+                choices.extend((ui_text("group_scheme.option", name=name), self.option(dimension, name))
+                               for name in self._schemes)
+            else:
+                choices.append((ui_text(label), dimension))
+        missing = None
+        if option == "group":
+            missing = ui_text("group_scheme.choose" if self._schemes else "group_scheme.empty")
+        elif option.startswith(self._PREFIX):
+            missing = ui_text("group_scheme.unavailable", name=option[len(self._PREFIX):])
+        field.set_choices(choices, option, missing)
+        field.setToolTip(plain_tooltip(field.currentText()))
+        for index in range(field.count()):
+            field.setItemData(index, plain_tooltip(field.itemText(index)), Qt.ItemDataRole.ToolTipRole)
 
 
 class NumberField(QLineEdit):

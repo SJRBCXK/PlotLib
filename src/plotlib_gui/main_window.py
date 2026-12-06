@@ -37,7 +37,6 @@ class MainWindow(QMainWindow):
     collect_requested = Signal()
     open_data_requested = Signal(str, int)
     data_preview_requested = Signal()
-    new_group_requested = Signal()
     plot_form_requested = Signal(str)
 
     def __init__(self):
@@ -55,7 +54,6 @@ class MainWindow(QMainWindow):
         self.status_strip.error_details_requested.connect(self._show_error_details)
         self.dataset_list = DataSetList()
         self.group_list = GroupList()
-        self.group_list.new_group_requested.connect(self.dataset_list.new_group_requested.emit)
         self.result_tree = ResultTree()
         self.import_dialog = ImportDialog(self)
         self.import_requested.connect(self.import_dialog.open)
@@ -64,6 +62,7 @@ class MainWindow(QMainWindow):
         self.mdi_area.subWindowActivated.connect(self._active_window_changed)
         self.build_workspace()
         self.dataset_list.manage_groups_requested.connect(self._show_groups)
+        self.dataset_list.create_group_requested.connect(self._start_group_creation)
         self.setStatusBar(self.status_strip)
         self.setWindowTitle("PlotLib")
         apply_theme(self)
@@ -75,14 +74,26 @@ class MainWindow(QMainWindow):
         """同时更新菜单及其共用快捷按钮的可用状态。"""
         self._actions[name].setEnabled(enabled)
 
-    def _show_groups(self, dataset_id: int):
-        if self.dataset_list.current_id() == dataset_id:
+    def _show_groups(self, dataset_id: int | None = None):
+        """从主菜单进入组目录，或先定位到数据集页供选择。"""
+        selected = self.dataset_list.current_id()
+        if selected is None and dataset_id is None:
+            self.catalog_tabs.setCurrentWidget(self._dataset_page)
+        elif selected is not None and (dataset_id is None or dataset_id == selected):
             self.catalog_tabs.setCurrentWidget(self.group_list)
 
     def _show_error_details(self, text: str):
         dialog = ErrorDialog(self)
         dialog.set_text(text)
         dialog.open()
+
+    def _start_group_creation(self, dataset_id: int | None = None):
+        """直接为当前或右键指定的数据集打开编组工作台。"""
+        selected = self.dataset_list.current_id()
+        if selected is None:
+            self.catalog_tabs.setCurrentWidget(self._dataset_page)
+        elif dataset_id is None or dataset_id == selected:
+            self.group_list.start_new_group(selected)
 
     def build_menu_bar(self):
         """建立应用菜单，并将动作接到界面信号或内部窗口命令。"""
@@ -112,7 +123,9 @@ class MainWindow(QMainWindow):
         self._add_action(data_menu, "data_preview", ui_text("common.data_preview"), self.data_preview_requested.emit)
 
         group_menu = menu_bar.addMenu(ui_text("workspace.menu.groups"))
-        self._add_action(group_menu, "new_group", ui_text("workspace.new_group_action"), self.new_group_requested.emit)
+        self._add_action(group_menu, "manage_groups", ui_text("catalog.manage_groups"), self._show_groups, enabled=True)
+        self._add_action(group_menu, "new_group", ui_text("workspace.new_group_action"),
+                         self._start_group_creation, enabled=True)
 
         plot_menu = menu_bar.addMenu(ui_text("workspace.menu.plot"))
         self._add_action(
@@ -243,7 +256,8 @@ class MainWindow(QMainWindow):
 
         self.catalog_tabs = tabs = QTabWidget()
         tabs.setObjectName("settingsTabs")
-        tabs.addTab(self.build_dataset_page(), ui_text("common.dataset"))
+        self._dataset_page = self.build_dataset_page()
+        tabs.addTab(self._dataset_page, ui_text("common.dataset"))
         self.group_list.setObjectName("groupPage")
         self.group_list.setProperty("role", "catalogPage")
         tabs.addTab(self.group_list, ui_text("workspace.groups_tab"))

@@ -33,7 +33,7 @@ from plotlib.plot_spec import FigureRef
 from .errors import DesktopKeyError, DesktopTypeError, DesktopValueError
 from .records import (Batch, BatchProposal, BatchRecipe, DatasetEntry, DerivedSource, EditIssue, FigureEditOutcome,
                       FileSource, PageMismatch)
-from .requests import BarRequest, CurveRequest, PlotRequest
+from .requests import BarRequest, CurveRequest, PlotRequest, uses_groups
 from .translate import compose_pages, draw_request
 
 # ============================================================================
@@ -42,6 +42,11 @@ from .translate import compose_pages, draw_request
 
 type Topic = Literal['datasets', 'groups', 'batches', 'request']
 type Listener = Callable[[Topic, int | None], None]
+
+
+def default_scheme_name(n: int) -> str:
+    """第 *n* 套分组方案的默认名。桌面接线层改传当前语言的文案，Session 自己不认界面语言。"""
+    return f'分组方案 {n}'
 
 
 class Session:
@@ -89,14 +94,14 @@ class Session:
     # ------------------------------------------------------------------
 
     def load(self, path: str | os.PathLike, columns_per_sample: int) -> int:
-        """读一个数据文件，新增一个数据集条目（分组为空），返回它的编号。"""
-        # ① 先算好：读文件、建空分组、拼出条目。任何一步报错（文件读不了、列数不对），Session 都还没动
+        """读一个数据文件，新增一个数据集条目（没有分组方案），返回它的编号。"""
+        # ① 先算好：读文件、拼出条目。任何一步报错（文件读不了、列数不对），Session 都还没动
         dataset = Dataloader(columns_per_sample=columns_per_sample).load_data(path)
         dataset_id = self._next_dataset_id
         entry = DatasetEntry(id=dataset_id,
                              name=Path(path).name,
                              dataset=dataset,
-                             groups=Group(dataset, {}),
+                             schemes={},
                              source=FileSource(path=str(path), columns_per_sample=columns_per_sample))
         # ② 再提交：全部成功，才写进 Session（编号也在这时才用掉）
         self.datasets[dataset_id] = entry
@@ -107,9 +112,10 @@ class Session:
 
     def derive_dataset(self, parent_id: int, samples: Sequence[int],
                        groups: Mapping[str, Mapping] | None = None, *,
-                       name: str | None = None, description: str = '重排') -> int:
+                       name: str | None = None, description: str = '重排',
+                       scheme_name: Callable[[int], str] = default_scheme_name) -> int:
         """
-        按给定的样品顺序登记派生数据集，并可一并建立分组。
+        按给定的样品顺序登记派生数据集，并可一并建立一套分组方案。
 
         每个样品保留全部通道。派生样品号从 0 按新顺序分配，列的 ``father_idx`` 指向父数据集中的列。
 
@@ -122,11 +128,13 @@ class Session:
         groups : mapping or None, optional
             新分组配置。每组的 ``num`` 填本次选中的父样品号，可用单个整数、整数列表、元组、
             ``range`` 或 NumPy 整数数组。会话在配置副本中换算成员编号，保留组序、成员次序和样式。
-            省略此参数或传入空映射时，新数据集的分组为空。
+            非空时存成新数据集的第一套分组方案；省略此参数或传入空映射时，新数据集没有分组方案。
         name : str or None, optional
             派生数据集的显示名称。省略时沿用父数据集名称加「（重排）」。
         description : str, default '重排'
             来源说明。桌面接线层传入当前语言的文案。
+        scheme_name : callable, default default_scheme_name
+            由编号 ``n`` 生成分组方案名，这里用 ``n=1``。桌面接线层传入当前语言的文案。
 
         Returns
         -------
@@ -144,14 +152,17 @@ class Session:
 
         Notes
         -----
-        样品和分组均校验成功后才登记，失败时会话保持原状。
+        样品和分组均校验成功后才登记，失败时会话保持原状。派生结果另存为独立数据集，父数据集删除后仍可使用。
 
         Examples
         --------
-        选取父样品 2、0 后，父样品 0 在派生数据集中的新编号为 1。
+        在仓库根目录运行。按父样品 1、0 的顺序派生后，父样品 0 在派生数据集中的新编号为 1。
 
-        >>> derived_id = session.derive_dataset(parent_id, [2, 0], groups={"对照组": {"num": 0}})
-        >>> session.entry(derived_id).groups.sample_ids("对照组")
+        >>> from plotlib_gui.session import Session
+        >>> session = Session()
+        >>> parent_id = session.load("docs/api/examples/two-samples.csv", columns_per_sample=4)
+        >>> derived_id = session.derive_dataset(parent_id, [1, 0], groups={"对照组": {"num": [0]}})
+        >>> session.entry(derived_id).schemes["分组方案 1"].sample_ids("对照组")
         [1]
         """
         parent = self.entry(parent_id)
@@ -183,7 +194,7 @@ class Session:
         entry = DatasetEntry(id=dataset_id,
                              name=f'{parent.name}（重排）' if name is None else name,
                              dataset=derived,
-                             groups=derived_groups,
+                             schemes={scheme_name(1): derived_groups} if derived_groups.names else {},
                              source=DerivedSource(parent_id=parent_id, description=description))
         # ② 再提交
         self.datasets[dataset_id] = entry
@@ -200,14 +211,35 @@ class Session:
 
         曲线图里没有标识的图层先分配 ``L1``、``L2``……（单图修改按标识找曲线），
         存进批次和「上次提交的设置」的是补好标识的设置。
+
+        按分组绘图时，批次保存 ``request.group_scheme`` 对应的配置快照和方案名。未用分组时快照为空，方案名为 ``None``。
+
+        Parameters
+        ----------
+        request : CurveRequest or BarRequest
+            本次绘图的完整设置，包括数据集编号。按分组绘图时，须指定该数据集内的方案名。
+
+        Returns
+        -------
+        int
+            新绘图批次的编号。
+
+        Raises
+        ------
+        KeyError
+            数据集或分组方案不存在。
+        ValueError
+            按分组画却没指明方案；设置不合法（库报错原样抛出）。失败时什么都不变、不通知、不留图。
         """
         # ① 先算好：取条目、快照分组、补图层标识、画图、拼出配方。库不接受这份设置时在这里报错，Session 都还没动
         entry = self.entry(request.dataset_id)
-        groups_config = entry.groups.to_config()
+        scheme, groups = self._plot_groups(entry, request)
+        groups_config = groups.to_config()
         request, next_layer = _with_layer_ids(request, 1)
-        figures, pages = draw_request(entry.dataset, entry.groups, request)
+        figures, pages = draw_request(entry.dataset, groups, request)
         batch_id = self._next_batch_id
-        recipe = BatchRecipe(groups_config=groups_config, requests=(request,), next_layer=next_layer)
+        recipe = BatchRecipe(groups_config=groups_config, requests=(request,), next_layer=next_layer,
+                             group_scheme=scheme)
         # ② 再提交：批次放进 Session，编号用掉，记下「上次成功提交的设置」
         self.batches[batch_id] = Batch(id=batch_id, created=datetime.now(), recipe=recipe,
                                        figures=figures, pages=pages)
@@ -319,13 +351,18 @@ class Session:
         Raises
         ------
         ValueError
-            版本过期；换了图的种类、数据集或后端（这些要新建批次）；设置不合法、或某张图仍在但单图修改在新批次上
-            不合法（库报错）。失败时什么都不变、不通知，候选的图都已释放。
+            版本过期；换了图的种类、数据集或后端，换了分组方案，或把没用分组的批次改成按分组（这些要新建批次）；
+            设置不合法、或某张图仍在但单图修改在新批次上不合法（库报错）。失败时什么都不变、不通知，候选的图都已释放。
         KeyError
             没有这个批次，或它的数据集已删除。
+
+        Notes
+        -----
+        *request* 的 ``group_scheme`` 为 None 或批次画图时的方案名都行；按分组画时用批次的快照，和方案现在的样子无关。
         """
         batch = self._current(batch_id, revision)
         _check_batch_fixed(batch.recipe.request, request)
+        _check_batch_scheme(batch.recipe, request)
         request, next_layer = _with_layer_ids(request, batch.recipe.next_layer)
         return self._propose(batch, replace(batch.recipe, requests=(*batch.recipe.requests, request),
                                             next_layer=next_layer))
@@ -488,6 +525,10 @@ class Session:
         ValueError
             有数据集还被批次引用。只有一个冲突时报 ``error.session.dataset_in_use`` （同单个删除），
             几个冲突时报 ``error.session.datasets_in_use``，列出冲突的数据集和引用它们的批次。
+
+        Notes
+        -----
+        未列入删除请求的派生数据集继续保留，其来源仍记录原父编号。
         """
         # ① 先算好：去重，确认都存在、都没有批次引用
         ids = list(dict.fromkeys(dataset_ids))
@@ -510,58 +551,192 @@ class Session:
         # ③ 再通知：只删一个时带它的编号，几个时为 None
         self._notify('datasets', _single(ids))
 
-    def replace_groups(self, dataset_id: int, config: Mapping[str, Mapping], *, base: Mapping[str, Mapping]) -> None:
+    def add_scheme(self, dataset_id: int, *, config: Mapping[str, Mapping] | None = None,
+                   copy_from: str | None = None, scheme_name: Callable[[int], str] = default_scheme_name) -> str:
         """
-        用一份完整配置整体替换数据集的分组，供编组工作台一次保存增、删、改名、改成员、改样式和调组序。
+        新建一套分组方案，排在已有方案之后，返回它的名字。
+
+        从 ``scheme_name(1)`` 开始，选当前数据集内第一个尚未使用的方案名。
 
         Parameters
         ----------
         dataset_id : int
-        config : mapping
-            ``{组名: {'num': [...], 样式与自定义字段...}}``，组序即字典顺序。工作台要传回每组的完整配置，
-            它不认识的字段也原样带回，这里不做合并。
-        base : mapping
-            工作台载入时的分组配置（``Group.to_config()`` 的结果）。
+            所属数据集编号。
+        config : mapping or None, optional
+            完整的有序分组配置，格式同 `replace_groups`。省略且未指定 *copy_from* 时新建空方案。
+        copy_from : str or None, optional
+            复制这套已有方案的分组配置，之后两套互不影响。不能和 *config* 同时给。
+        scheme_name : callable, default default_scheme_name
+            由编号生成方案名。桌面接线层传入当前语言的文案。
 
-        Raises
-        ------
-        ValueError
-            当前分组与 *base* 不一致（含组序），即工作台打开期间分组在别处改过；或配置无效（库报错原样抛出）。
-            失败时分组不变、不通知。
-        """
-        entry = self.entry(dataset_id)
-        # ① 先算好：底稿按有序列表比较（字典相等不看键序），再用副本整份建一个新 Group，库在这里校验
-        if list(entry.groups.to_config().items()) != list(base.items()):
-            raise DesktopValueError('error.session.groups_changed')
-        groups = Group(entry.dataset, copy.deepcopy({name: dict(options) for name, options in config.items()}))
-        # ② 再提交：换成新条目（和改名一样），旧批次存的是配置快照，不受影响
-        self.datasets[dataset_id] = replace(entry, groups=groups)
-        # ③ 再通知
-        self._notify('groups', dataset_id)
-
-    def delete_group(self, dataset_id: int, name: str) -> None:
-        """删除一个分组。"""
-        self.delete_groups(dataset_id, [name])
-
-    def delete_groups(self, dataset_id: int, names: Iterable[str]) -> None:
-        """
-        一次删除一个数据集里的几个分组，只通知一次。剩下的分组保持原来的组序、样式和自定义字段。
-
-        Parameters
-        ----------
-        dataset_id : int
-        names : iterable of str
-            要删的组名；重复的只算一次，为空时什么也不做。
+        Returns
+        -------
+        str
+            新方案的名字。
 
         Raises
         ------
         KeyError
-            数据集不存在。
+            数据集不存在，或 *copy_from* 指的方案不存在。
+        ValueError
+            配置的取值无效。失败时不登记方案，也不发通知。
+        TypeError
+            同时指定 *config* 和 *copy_from*，或分组配置的字段类型无效。
+
+        Examples
+        --------
+        在仓库根目录运行。为导入的数据集添加并复制一套分组方案。
+
+        >>> from plotlib_gui.session import Session
+        >>> session = Session()
+        >>> dataset_id = session.load("docs/api/examples/two-samples.csv", columns_per_sample=4)
+        >>> session.add_scheme(dataset_id, config={"对照组": {"num": [0, 1]}})
+        '分组方案 1'
+        >>> session.add_scheme(dataset_id, copy_from="分组方案 1")
+        '分组方案 2'
+        """
+        entry = self.entry(dataset_id)
+        if config is not None and copy_from is not None:
+            raise TypeError('add_scheme 的 config 和 copy_from 只能给一个')
+        # ① 先算好：用配置的副本建 Group（库在这里校验），再取第一个没被占用的名字
+        if copy_from is not None:
+            config = entry.schemes[self._scheme(entry, copy_from)].to_config()
+        groups = Group(entry.dataset, copy.deepcopy({name: dict(options) for name, options in (config or {}).items()}))
+        n = 1
+        while scheme_name(n) in entry.schemes:
+            n += 1
+        name = scheme_name(n)
+        # ② 再提交：换成新字典，旧条目里的字典不变
+        self.datasets[dataset_id] = replace(entry, schemes={**entry.schemes, name: groups})
+        # ③ 再通知
+        self._notify('groups', dataset_id)
+        return name
+
+    def rename_scheme(self, dataset_id: int, old: str, new: str) -> None:
+        """
+        给一套分组方案改名，方案的位置不变。
+
+        Parameters
+        ----------
+        dataset_id : int
+            所属数据集编号。
+        old : str
+            现在的方案名。
+        new : str
+            新名字，去掉首尾空白后使用；和原名相同时什么也不做。
+
+        Raises
+        ------
+        KeyError
+            数据集或方案不存在。
+        ValueError
+            新名字为空，或和另一套方案重名。失败时不改名、不通知。
+        """
+        entry = self.entry(dataset_id)
+        # ① 先算好
+        old = self._scheme(entry, old)
+        new = new.strip()
+        if not new:
+            raise DesktopValueError('error.session.scheme_name_empty')
+        if new == old:
+            return
+        if new in entry.schemes:
+            raise DesktopValueError('error.session.scheme_exists', dataset_id=dataset_id, scheme=new)
+        schemes = {new if name == old else name: groups for name, groups in entry.schemes.items()}
+        # ② 再提交
+        self.datasets[dataset_id] = replace(entry, schemes=schemes)
+        # ③ 再通知
+        self._notify('groups', dataset_id)
+
+    def delete_schemes(self, dataset_id: int, names: Iterable[str]) -> None:
+        """
+        一次删除几套分组方案，只通知一次，可以删光。已画好的批次存的是配置快照，不受影响。
+
+        Parameters
+        ----------
+        dataset_id : int
+            所属数据集编号。
+        names : iterable of str
+            要删的方案名；重复的只算一次，为空时什么也不做。
+
+        Raises
+        ------
+        KeyError
+            数据集不存在，或有方案不存在。这时一套也不删、不通知。
+        """
+        entry = self.entry(dataset_id)
+        # ① 先算好：去重，确认每套都在
+        names = list(dict.fromkeys(names))
+        for name in names:
+            self._scheme(entry, name)
+        if not names:
+            return
+        # ② 再提交
+        self.datasets[dataset_id] = replace(entry, schemes={name: groups for name, groups in entry.schemes.items()
+                                                            if name not in names})
+        # ③ 再通知
+        self._notify('groups', dataset_id)
+
+    def replace_groups(self, dataset_id: int, config: Mapping[str, Mapping], *, base: Mapping[str, Mapping],
+                       scheme: str) -> None:
+        """
+        用一份完整配置整体替换一套分组方案，供编组工作台一次保存增、删、改名、改成员、改样式和调组序。
+
+        Parameters
+        ----------
+        dataset_id : int
+            所属数据集编号。
+        config : mapping
+            从组名到完整组配置的映射，键顺序就是组顺序。各组须包含 ``num``，样式和自定义字段也由调用方一并传入。
+        base : mapping
+            工作台载入时这套方案的分组配置（``Group.to_config()`` 的结果）。
+        scheme : str
+            现有方案的名字。首次保存新方案时，用 `add_scheme` 直接传入完整配置。
+
+        Raises
+        ------
+        KeyError
+            数据集或方案不存在。
+        ValueError
+            当前分组与 *base* 不一致（含组序），即工作台打开期间分组在别处改过；或配置无效（库报错原样抛出）。
+            失败时分组不变、不通知。
+        TypeError
+            分组配置的字段类型无效。
+        """
+        entry = self.entry(dataset_id)
+        # ① 先算好：底稿按有序列表比较（字典相等不看键序），再用副本整份建一个新 Group，库在这里校验
+        self._scheme(entry, scheme)
+        if list(entry.schemes[scheme].to_config().items()) != list(base.items()):
+            raise DesktopValueError('error.session.groups_changed')
+        groups = Group(entry.dataset, copy.deepcopy({name: dict(options) for name, options in config.items()}))
+        # ② 再提交：换成新条目（和改名一样），方案顺序不变；旧批次存的是配置快照，不受影响
+        self.datasets[dataset_id] = replace(entry, schemes={**entry.schemes, scheme: groups})
+        # ③ 再通知
+        self._notify('groups', dataset_id)
+
+    def delete_groups(self, dataset_id: int, names: Iterable[str], *, scheme: str) -> None:
+        """
+        一次删除一套方案里的几个分组，只通知一次。剩下的分组保持原来的组序、样式和自定义字段。
+
+        Parameters
+        ----------
+        dataset_id : int
+            所属数据集编号。
+        names : iterable of str
+            要删的组名；重复的只算一次，为空时什么也不做。
+        scheme : str
+            分组所在的方案名。
+
+        Raises
+        ------
+        KeyError
+            数据集或方案不存在。
         ValueError
             有组名不存在（库报错原样抛出）。这时一个分组也不删、不通知。
         """
         # ① 先算好：去重，确认每个组都在（读接口在组不存在时报库的 group.not_found）
-        groups = self.entry(dataset_id).groups
+        entry = self.entry(dataset_id)
+        groups = entry.schemes[self._scheme(entry, scheme)]
         names = list(dict.fromkeys(names))
         for name in names:
             groups.options(name)
@@ -572,6 +747,22 @@ class Session:
             groups.delete(name)
         # ③ 再通知
         self._notify('groups', dataset_id)
+
+    def _plot_groups(self, entry: DatasetEntry, request: PlotRequest) -> tuple[str | None, Group]:
+        """画图用的分组方案名和分组。不用分组时是 None 和空分组；按分组画却没指明方案时报错。"""
+        if not uses_groups(request):
+            return None, Group(entry.dataset, {})
+        if request.group_scheme is None:
+            raise DesktopValueError('error.session.scheme_required')
+        scheme = self._scheme(entry, request.group_scheme)
+        return scheme, entry.schemes[scheme]
+
+    @staticmethod
+    def _scheme(entry: DatasetEntry, scheme: str) -> str:
+        """确认方案在，返回方案名。"""
+        if scheme not in entry.schemes:
+            raise DesktopKeyError('error.session.scheme_missing', dataset_id=entry.id, scheme=scheme)
+        return scheme
 
     def _batch(self, batch_id: int) -> Batch:
         try:
@@ -622,6 +813,13 @@ def _check_batch_fixed(current: PlotRequest, request: PlotRequest) -> None:
     if (type(request) is not type(current) or request.dataset_id != current.dataset_id
             or request.backend != current.backend):
         raise DesktopValueError('error.session.batch_fixed')
+
+
+def _check_batch_scheme(recipe: BatchRecipe, request: PlotRequest) -> None:
+    """批次锁定画图时的分组方案：按分组画时不能换方案；没用分组的批次不能改成按分组。这些要新建批次。"""
+    if uses_groups(request) and (recipe.group_scheme is None
+                                 or request.group_scheme not in (None, recipe.group_scheme)):
+        raise DesktopValueError('error.session.batch_scheme_fixed')
 
 
 def _release(figures: MatplotlibFigures | PlotlyFigures) -> None:

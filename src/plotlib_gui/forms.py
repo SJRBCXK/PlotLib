@@ -60,6 +60,7 @@ def curve_request(values: CurveFormValues) -> CurveRequest:
         'backend': values['backend'],
         'legend_title': values['legend_title'],
         'by': values['by'],
+        'group_scheme': values.get('group_scheme'),          # 可省：旧表单值没有这个键，按 None 处理
         'merge_groups': values['merge_groups'],
         'accumulate': values.get('accumulate', False),      # 可省：旧表单值没有这个键，按关闭处理
         'layers': tuple(_layer(layer) for layer in values['layers']),
@@ -78,6 +79,7 @@ def curve_values(request: CurveRequest) -> CurveFormValues:
         'backend': request.backend,
         'legend_title': request.legend_title,
         'by': request.by,
+        'group_scheme': request.group_scheme,
         'merge_groups': request.merge_groups,
         'accumulate': request.accumulate,
         'layers': [_layer_values(layer) for layer in request.layers],
@@ -138,6 +140,7 @@ def bar_request(values: BarFormValues) -> BarRequest:
         'channels': tuple(values['channels']),
         'x': values['x'],
         'series': values['series'],
+        'group_scheme': values.get('group_scheme'),     # 可省：旧表单值没有这个键，按 None 处理
         'reduce': values['reduce'],
         'errors': values['errors'],
         'mode': values['mode'],
@@ -161,6 +164,7 @@ def bar_values(request: BarRequest) -> BarFormValues:
         'channels': list(request.channels),
         'x': request.x,
         'series': request.series,
+        'group_scheme': request.group_scheme,
         'reduce': request.reduce,
         'errors': request.errors,
         'mode': request.mode,

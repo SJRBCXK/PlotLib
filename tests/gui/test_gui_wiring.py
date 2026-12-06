@@ -19,7 +19,7 @@ from PySide6.QtCore import QEvent, QObject, Qt, QTimer
 from PySide6.QtGui import QTextDocument
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QLabel, QLineEdit, QListWidget, QPlainTextEdit, QPushButton, QTableView, QTreeWidget,
+    QApplication, QComboBox, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QTableView, QTreeWidget,
 )
 
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
@@ -57,7 +57,12 @@ def app():
 
 
 @pytest.fixture
-def workbench(app):
+def workbench(monkeypatch, app):
+    """
+    主窗口接上新 Session。编组工作台的「放弃修改？」默认答「放弃」：离屏没人点，真实弹窗会一直等着。
+    *monkeypatch* 排在 *app* 前面，收尾关窗时替身仍然有效；要核对询问的测试自己再换替身。
+    """
+    monkeypatch.setattr(GroupWorkbenchDialog, 'confirm_discard', lambda self: True)
     session = Session()
     window = MainWindow()
     Wiring(session, window)     # 不留引用：Wiring 挂在主窗口下，靠窗口活着
@@ -119,6 +124,16 @@ def click_dataset(window, dataset_id):
     QApplication.processEvents()
 
 
+S1 = '分组方案 1'      # add_groups 和接线（简体中文）建的第一套分组方案
+
+
+def scheme_tree(window):
+    """组目录两级树显示的内容：``[(方案名, [组名, ...]), ...]``。"""
+    tree = window.group_list.findChild(QTreeWidget, "groupSchemeTree")
+    roots = [tree.topLevelItem(i) for i in range(tree.topLevelItemCount())]
+    return [(root.text(0), [root.child(j).text(0) for j in range(root.childCount())]) for root in roots]
+
+
 def the_workbench(window):
     """唯一的编组工作台。"""
     [dialog] = open_dialogs(window, GroupWorkbenchDialog)
@@ -154,6 +169,7 @@ def test_import_and_group_flow_refreshes_panels(workbench, tmp_path):
     """导入 → 目录出现并选中、菜单可用；新建 / 编辑 / 删除分组 → 分组页跟着变。"""
     session, window = workbench
     assert not window._actions['plot_line'].isEnabled()
+    assert window._actions['new_group'].isEnabled()     # 和「管理分组」一样：没有数据集时跳到数据集页
 
     window.open_data_requested.emit(data_file(tmp_path, "a.csv"), 4)
     [dataset_id] = session.datasets
@@ -161,18 +177,18 @@ def test_import_and_group_flow_refreshes_panels(workbench, tmp_path):
     for action in ('data_preview', 'new_group', 'plot_line', 'plot_bar'):
         assert window._actions[action].isEnabled(), action
 
-    group_view = window.group_list.findChild(QListWidget)
-    window._actions['new_group'].trigger()
+    window._actions['new_group'].trigger()             # 直接打开工作台；还没有方案，首次保存时才建
     add_group_in_workbench(window, "对照组", (0, 1))
-    assert session.entry(dataset_id).groups.sample_ids("对照组") == [0, 1]
-    assert [group_view.item(i).text() for i in range(group_view.count())] == ["对照组"]
-    window.group_list.edit_requested.emit(dataset_id, "对照组")
+    assert session.entry(dataset_id).schemes[S1].sample_ids("对照组") == [0, 1]
+    assert scheme_tree(window) == [(S1, ["对照组"])]
+    window.group_list.edit_group_in_scheme_requested.emit(dataset_id, S1, "对照组")
     set_members_in_workbench(window, (0,))
-    assert session.entry(dataset_id).groups.sample_ids("对照组") == [0]
+    assert session.entry(dataset_id).schemes[S1].sample_ids("对照组") == [0]
+    assert list(session.entry(dataset_id).schemes) == [S1]
 
-    window.group_list.delete_requested.emit(dataset_id, "对照组")
-    assert session.entry(dataset_id).groups.names == []
-    assert group_view.count() == 0
+    window.group_list.delete_scheme_groups_requested.emit(dataset_id, S1, ["对照组"])
+    assert session.entry(dataset_id).schemes[S1].names == []
+    assert scheme_tree(window) == [(S1, [])]
 
     window.data_preview_requested.emit()
     [preview] = open_dialogs(window, DataPreview)
@@ -216,9 +232,11 @@ def test_group_workbench_keeps_its_dataset(workbench, tmp_path):
         add_groups(session, dataset_id, {"对照组": {"num": [0]}})
 
     scenarios = [
-        (lambda: window.dataset_list.new_group_requested.emit(a), lambda: add_group_in_workbench(window, "实验组", (2,)),
+        (lambda: window.group_list.new_group_in_scheme_requested.emit(a, S1),
+         lambda: add_group_in_workbench(window, "实验组", (2,)),
          lambda groups: groups.sample_ids("实验组") == [2]),
-        (lambda: window.group_list.edit_requested.emit(a, "对照组"), lambda: set_members_in_workbench(window, (0, 1)),
+        (lambda: window.group_list.edit_group_in_scheme_requested.emit(a, S1, "对照组"),
+         lambda: set_members_in_workbench(window, (0, 1)),
          lambda groups: groups.sample_ids("对照组") == [0, 1]),
     ]
     for open_editor, submit, changed in scenarios:
@@ -227,8 +245,8 @@ def test_group_workbench_keeps_its_dataset(workbench, tmp_path):
         click_dataset(window, b)
         assert window.dataset_list.current_id() == b        # 点击没被编辑器拦住
         submit()
-        assert changed(session.entry(a).groups)
-        assert session.entry(b).groups.to_config() == {"对照组": {"num": [0]}}
+        assert changed(session.entry(a).schemes[S1])
+        assert session.entry(b).schemes[S1].to_config() == {"对照组": {"num": [0]}}
 
 
 def test_group_workbench_is_single_and_guards_drafts(workbench, tmp_path, monkeypatch):
@@ -249,37 +267,38 @@ def test_group_workbench_is_single_and_guards_drafts(workbench, tmp_path, monkey
     a = session.load(data_file(tmp_path, "a.csv"), 4)
     b = session.load(data_file(tmp_path, "b.csv"), 4)
     add_groups(session, a, {"1st": {"num": [0]}, "2nd": {"num": [1], "note": "自定义"}})
+    session.add_scheme(b)
 
-    window.group_list.values_requested.emit(a, "2nd")
+    window.group_list.scheme_group_values_requested.emit(a, S1, ["2nd"])
     [preview] = open_dialogs(window, DataPreview)
     assert preview._sample.selected() == {1}
 
     # 同一数据集换组：同一个窗口，草稿还在
-    window.group_list.edit_requested.emit(a, "1st")
+    window.group_list.edit_group_in_scheme_requested.emit(a, S1, "1st")
     dialog = the_workbench(window)
     set_members_in_workbench(window, (0, 2), save=False)
-    window.group_list.edit_requested.emit(a, "2nd")
+    window.group_list.edit_group_in_scheme_requested.emit(a, S1, "2nd")
     assert the_workbench(window) is dialog and dialog._current_group().name == "2nd" and dialog.has_changes()
 
     # 换数据集：选「继续编辑」不换
     replies.append(False)
-    window.dataset_list.new_group_requested.emit(b)
+    window.group_list.new_group_in_scheme_requested.emit(b, S1)
     assert dialog._dataset == a and dialog.has_changes() and replies == []
 
     # 有改动时别处删组：草稿不重读；保存被底稿拦下，报错，分组和草稿都不变
-    window.group_list.delete_requested.emit(a, "2nd")
+    window.group_list.delete_scheme_groups_requested.emit(a, S1, ["2nd"])
     assert [group.name for group in dialog._draft] == ["1st", "2nd"]
     dialog._submit.click()
     [error] = open_dialogs(window, ErrorDialog)
     assert error_text(error).startswith(ui_text('error.group_failed', error=""))
     error.close()
-    assert session.entry(a).groups.names == ["1st"] and dialog.has_changes()
+    assert session.entry(a).schemes[S1].names == ["1st"] and dialog.has_changes()
 
     # 放弃修改换到 B，再回到 A；干净的工作台跟着别处的修改重读
     replies.append(True)
-    window.dataset_list.new_group_requested.emit(b)
+    window.group_list.new_group_in_scheme_requested.emit(b, S1)
     assert the_workbench(window) is dialog and dialog._dataset == b and replies == []
-    window.group_list.edit_requested.emit(a, "1st")
+    window.group_list.edit_group_in_scheme_requested.emit(a, S1, "1st")
     add_groups(session, a, {"3rd": {"num": [2]}})
     assert [group.name for group in dialog._draft] == ["1st", "3rd"] and not dialog.has_changes()
 
@@ -287,13 +306,13 @@ def test_group_workbench_is_single_and_guards_drafts(workbench, tmp_path, monkey
     dialog.select_group("3rd")
     dialog._set_group_style("linestyle", "dash")
     dialog._submit.click()
-    assert list(session.entry(a).groups.to_config().items()) == [
+    assert list(session.entry(a).schemes[S1].to_config().items()) == [
         ("1st", {"num": [0]}), ("3rd", {"num": [2], "linestyle": "dash"})]
     assert the_workbench(window) is dialog and not dialog.has_changes() and dialog._current_group().name == "3rd"
     assert messages[-1] == ('success', ui_text('status.groups_saved', dataset="a.csv"))
     dialog._move_group(-1)
     dialog._submit.click()
-    assert session.entry(a).groups.names == ["3rd", "1st"]
+    assert session.entry(a).schemes[S1].names == ["3rd", "1st"]
 
     # 改名只改标题、草稿不动；删除绑定的数据集时关窗
     set_members_in_workbench(window, (1,), save=False)
@@ -301,6 +320,144 @@ def test_group_workbench_is_single_and_guards_drafts(workbench, tmp_path, monkey
     assert dialog.has_changes() and any('改名.csv' in label.toolTip() for label in dialog.findChildren(ElidedLabel))
     session.delete_dataset(a)
     assert open_dialogs(window, GroupWorkbenchDialog) == []
+
+
+def test_group_scheme_actions_and_workbench_binding(workbench, tmp_path, monkeypatch):
+    """
+    组目录的方案动作：新建、复制后定位到新方案，改名后定位到新名字，删除后目录跟着变；失败时报错、目录不变。
+    编组工作台按「数据集 + 方案」绑定：同一数据集换方案时有改动才问，选「继续编辑」就不换；「编辑方案」选中第一组；
+    绑定的方案改名时跟着用新名、草稿保留，保存进改名后的方案；绑定的方案删掉时关窗，不再询问。
+    """
+    session, window = workbench
+    messages = []
+    show_message = window.status_strip.show_message
+    monkeypatch.setattr(window.status_strip, 'show_message',
+                        lambda text, level='info', details='': (messages.append((level, text)),
+                                                                show_message(text, level, details)))
+    replies = []        # confirm_discard 的回答；有改动却没准备回答时 pop 报错，测出多余的询问
+    monkeypatch.setattr(GroupWorkbenchDialog, 'confirm_discard',
+                        lambda self: replies.pop(0) if self.has_changes() else True)
+    window.open_data_requested.emit(data_file(tmp_path, "a.csv"), 4)
+    [a] = session.datasets
+    group_list = window.group_list
+    s2 = '分组方案 2'
+
+    # 新建、复制：定位到新方案
+    group_list.add_scheme_requested.emit(a)
+    assert scheme_tree(window) == [(S1, [])] and group_list.current_scheme() == S1
+    assert messages[-1] == ('success', ui_text('status.scheme_added', name=S1))
+    group_list.new_group_in_scheme_requested.emit(a, S1)
+    dialog = the_workbench(window)
+    add_group_in_workbench(window, "A", (0, 1))
+    group_list.copy_scheme_requested.emit(a, S1)
+    assert scheme_tree(window) == [(S1, ["A"]), (s2, ["A"])] and group_list.current_scheme() == s2
+    assert messages[-1] == ('success', ui_text('status.scheme_copied', source=S1, name=s2))
+
+    # 同一数据集换方案：有改动才问，选「继续编辑」就不换
+    group_list.edit_group_in_scheme_requested.emit(a, s2, "A")
+    assert the_workbench(window) is dialog and dialog._scheme == s2
+    set_members_in_workbench(window, (2,), save=False)
+    replies.append(False)
+    group_list.edit_scheme_requested.emit(a, S1)
+    assert dialog._scheme == s2 and dialog.has_changes() and replies == []
+
+    # 改名：目录定位到新名字；工作台跟着用新名、草稿保留，保存进改名后的方案
+    group_list.rename_scheme_requested.emit(a, s2, " 对照方案 ")
+    assert scheme_tree(window) == [(S1, ["A"]), ("对照方案", ["A"])] and group_list.current_scheme() == "对照方案"
+    assert messages[-1] == ('success', ui_text('status.scheme_renamed', old=s2, name="对照方案"))
+    assert the_workbench(window) is dialog and dialog._scheme == "对照方案" and dialog.has_changes()
+    dialog._submit.click()
+    assert session.entry(a).schemes["对照方案"].sample_ids("A") == [2]
+    assert session.entry(a).schemes[S1].sample_ids("A") == [0, 1]
+
+    # 编辑方案：没有改动时直接换，选中第一组
+    group_list.edit_scheme_requested.emit(a, S1)
+    assert dialog._scheme == S1 and dialog._current_group().name == "A"
+
+    # 失败：重名、方案不存在，报错，目录不变
+    for act in (lambda: group_list.rename_scheme_requested.emit(a, S1, "对照方案"),
+                lambda: group_list.copy_scheme_requested.emit(a, "无"),
+                lambda: group_list.delete_schemes_requested.emit(a, [S1, "无"])):
+        before = scheme_tree(window)
+        act()
+        [error] = open_dialogs(window, ErrorDialog)
+        assert error_text(error).startswith(ui_text('error.group_failed', error=""))
+        error.close()
+        assert scheme_tree(window) == before
+
+    # 删掉绑定的方案：有改动也直接关窗，不再询问
+    set_members_in_workbench(window, (3,), save=False)
+    group_list.delete_schemes_requested.emit(a, [S1])
+    assert scheme_tree(window) == [("对照方案", ["A"])]
+    assert open_dialogs(window, GroupWorkbenchDialog) == []
+    assert messages[-1] == ('success', ui_count('status.schemes_deleted', 1))
+
+
+def test_new_group_without_schemes_creates_scheme_on_first_save(workbench, tmp_path):
+    """
+    还没有分组方案的数据集点「新建分组」：直接打开工作台、不先建方案，取消什么都不留；首次保存不合法时报错，
+    也不留空方案。再点一次、编组并保存时一次建好首套方案，工作台改绑它、目录定位到它，之后再存改同一套。
+    """
+    session, window = workbench
+    window.open_data_requested.emit(data_file(tmp_path, "a.csv"), 4)
+    [a] = session.datasets
+
+    window._actions['new_group'].trigger()
+    dialog = the_workbench(window)
+    assert (dialog._dataset, dialog._scheme) == (a, None) and session.entry(a).schemes == {}
+    dialog.reject()                                     # 取消：草稿没改动，直接关
+    assert open_dialogs(window, GroupWorkbenchDialog) == [] and session.entry(a).schemes == {}
+    assert scheme_tree(window) == []
+
+    window._actions['new_group'].trigger()
+    the_workbench(window).save_scheme_requested.emit(a, None, {"bad": {"num": [99]}})
+    [error] = open_dialogs(window, ErrorDialog)
+    assert error_text(error).startswith(ui_text('error.group_failed', error=""))
+    error.close()
+    assert session.entry(a).schemes == {}
+
+    add_group_in_workbench(window, "对照组", (0, 1))
+    dialog = the_workbench(window)
+    assert scheme_tree(window) == [(S1, ["对照组"])] and window.group_list.current_scheme() == S1
+    assert dialog._scheme == S1 and not dialog.has_changes()
+    set_members_in_workbench(window, (0,))
+    assert list(session.entry(a).schemes) == [S1] and session.entry(a).schemes[S1].sample_ids("对照组") == [0]
+
+
+def test_sample_actions_open_preview_reorder_and_workbench(workbench, tmp_path):
+    """验证目录的三条样品动作都使用传入的数据集和实际样品号。
+
+    预览预选样品，派生按目录顺序预勾选并排在前面，编组按当前方案、首套方案、待创建草稿的顺序定位。
+    """
+    session, window = workbench
+    for name in "ab":
+        window.open_data_requested.emit(data_file(tmp_path, f"{name}.csv"), 4)
+    a, b = session.datasets
+    catalog = window.dataset_list
+
+    catalog.samples_preview_requested.emit(a, [2, 0])
+    [preview] = open_dialogs(window, DataPreview)
+    assert preview._sample.selected() == {0, 2}
+
+    catalog.samples_derive_requested.emit(a, [2, 0])
+    [reorder] = [d for d in open_dialogs(window, ReorderDialog) if not isinstance(d, GroupWorkbenchDialog)]
+    assert reorder._ordered_samples() == [2, 0, 1] and reorder._checked_samples() == [2, 0]
+    reorder.submit_requested.emit(a, reorder._checked_samples(), {})
+    assert session.entry(max(session.datasets)).source == DerivedSource(parent_id=a, description='重排')
+
+    catalog.samples_group_requested.emit(a, [1, 2])          # 还没有方案：首次保存才建
+    dialog = the_workbench(window)
+    assert (dialog._dataset, dialog._scheme, dialog._checked_samples()) == (a, None, [1, 2])
+    assert session.entry(a).schemes == {}
+
+    first, second = session.add_scheme(a), session.add_scheme(a)
+    click_dataset(window, a)
+    catalog.samples_group_requested.emit(a, [0])              # 组页没选方案：第一套
+    assert (dialog._dataset, dialog._scheme, dialog._checked_samples()) == (a, first, [0])
+    window.group_list.select_scheme(second)
+    catalog.samples_group_requested.emit(a, [0, 2])           # 组页选中的那套
+    assert (dialog._dataset, dialog._scheme, dialog._checked_samples()) == (a, second, [0, 2])
+    assert session.entry(b).schemes == {}
 
 
 def test_dataset_menu_acts_on_its_row(workbench, tmp_path, monkeypatch):
@@ -335,8 +492,10 @@ def test_dataset_menu_acts_on_its_row(workbench, tmp_path, monkeypatch):
     add_groups(session, a, {"1st": {"num": [0]}, "3rd": {"num": [1]}})
     menu = window.dataset_list._dataset_menu(a)
     action = next(action for action in menu.actions() if action.text() == ui_text("workspace.new_group_action"))
-    action.trigger()
+    action.trigger()                                    # 右键「新建分组」：选中这一行，直接打开首套方案的工作台
+    assert window.dataset_list.current_id() == a and scheme_tree(window) == [(S1, ["1st", "3rd"])]
     dialog = the_workbench(window)
+    assert (dialog._dataset, dialog._scheme) == (a, S1)
     action.trigger()
     assert open_dialogs(window, GroupWorkbenchDialog) == [dialog]
     dialog._check_samples((0, 1, 2))
@@ -348,7 +507,7 @@ def test_dataset_menu_acts_on_its_row(workbench, tmp_path, monkeypatch):
     first.setText("3rd")
     assert not dialog._submit.isEnabled()
     first.setText("4th")
-    dialog.save_requested.emit(a, {"bad": {"num": [99]}})
+    dialog.save_scheme_requested.emit(a, S1, {"bad": {"num": [99]}})
     assert open_dialogs(window, GroupWorkbenchDialog) == [dialog]
     [group_error] = open_dialogs(window, ErrorDialog)
     group_error.close()
@@ -356,10 +515,13 @@ def test_dataset_menu_acts_on_its_row(workbench, tmp_path, monkeypatch):
     assert saved_draft is not None and saved_draft.text() == "4th"
     dialog._submit.click()
     assert open_dialogs(window, GroupWorkbenchDialog) == [dialog] and not dialog.has_changes()   # 保存后留在工作台
-    assert session.entry(a).groups.to_config() == {
+    assert session.entry(a).schemes[S1].to_config() == {
         "1st": {"num": [0]}, "3rd": {"num": [1]}, "4th": {"num": [0, 1]}, "5th": {"num": [2]},
     }
-    assert session.entry(b).groups.names == [] and len(session.datasets) == 2
+    assert session.entry(b).schemes == {} and len(session.datasets) == 2
+    window.catalog_tabs.setCurrentIndex(0)              # 右键「新建分组」把当前行换成了 A：在数据集页点回 B
+    click_dataset(window, b)
+    assert window.dataset_list.current_id() == b
 
     window.dataset_list.preview_requested.emit(a)
     batch_id = session.plot(CurveRequest(dataset_id=a))
@@ -398,7 +560,7 @@ def test_plot_forms_submit_and_refill(workbench, tmp_path):
 
     def adjust_curve(form):
         values = form.values()
-        values.update(by='group', backend='plotly')
+        values.update(by='group', group_scheme=S1, backend='plotly')     # 按分组要选明方案
         form.set_values(values)
 
     scenarios = [
@@ -548,19 +710,19 @@ def test_action_failures_are_reported_and_change_nothing(workbench, tmp_path):
         form.plot_requested.emit({**form.values(), 'dataset': None})
 
     def edit_with_bad_color():
-        window.group_list.edit_requested.emit(dataset_id, "对照组")
-        the_workbench(window).save_requested.emit(dataset_id, {"对照组": {"num": [0], "color": "不是颜色"}})
+        window.group_list.edit_group_in_scheme_requested.emit(dataset_id, S1, "对照组")
+        the_workbench(window).save_scheme_requested.emit(dataset_id, S1, {"对照组": {"num": [0], "color": "不是颜色"}})
 
     failures = [
         ('error.import_failed', lambda: window.open_data_requested.emit(str(tmp_path / "missing.csv"), 4)),
         ('error.import_failed', lambda: window.open_data_requested.emit(good, 3)),
         ('error.plot_failed', plot_without_dataset),
-        ('error.group_failed', lambda: window.group_list.delete_requested.emit(dataset_id, "没有这组")),
+        ('error.group_failed', lambda: window.group_list.delete_scheme_groups_requested.emit(dataset_id, S1, ["没有这组"])),
         ('error.group_failed', edit_with_bad_color),
         ('error.delete_failed', lambda: window.result_tree.delete_batch_requested.emit(99)),
     ]
     for message_key, act in failures:
-        before = (dict(session.datasets), dict(session.batches), session.entry(dataset_id).groups.to_config())
+        before = (dict(session.datasets), dict(session.batches), session.entry(dataset_id).schemes[S1].to_config())
         errors_before = len(open_dialogs(window, ErrorDialog))
         act()
         expected = ui_text(message_key, error="")
@@ -568,7 +730,7 @@ def test_action_failures_are_reported_and_change_nothing(workbench, tmp_path):
         assert len(errors) == errors_before + 1, message_key
         assert error_text(errors[-1]).startswith(expected), message_key
         assert status_error(window) == error_text(errors[-1]), message_key     # 「查看详情」和自动弹窗一样，带调用栈
-        after = (dict(session.datasets), dict(session.batches), session.entry(dataset_id).groups.to_config())
+        after = (dict(session.datasets), dict(session.batches), session.entry(dataset_id).schemes[S1].to_config())
         assert after == before, message_key
 
 
@@ -735,11 +897,11 @@ def test_catalog_bulk_deletes_and_group_values(workbench, tmp_path, monkeypatch)
     a, b, c = session.datasets
     add_groups(session, a, {'A': {'num': [0]}, 'B': {'num': [2, 0]}, 'C': {'num': [1]}})
 
-    window.group_list.values_many_requested.emit(a, ['B', 'A'])
+    window.group_list.scheme_group_values_requested.emit(a, S1, ['B', 'A'])
     [preview] = open_dialogs(window, DataPreview)
     assert preview._sample.selected() == {0, 2}
-    window.group_list.delete_many_requested.emit(a, ['A', 'C'])
-    assert session.entry(a).groups.names == ['B']
+    window.group_list.delete_scheme_groups_requested.emit(a, S1, ['A', 'C'])
+    assert session.entry(a).schemes[S1].names == ['B']
     assert messages[-1] == ('success', ui_count('status.groups_deleted', 2))
 
     b1 = session.plot(CurveRequest(dataset_id=b, by='sample'))
@@ -860,8 +1022,9 @@ def test_reorder_dialog_derives_dataset(workbench, tmp_path, monkeypatch):
     assert derived.name == 'a.csv (reordered)'
     assert derived.source == DerivedSource(parent_id=1, description='Reordered')
     assert [sample['name'] for sample in sample_items(derived.dataset)] == ['S1', 'S2', 'S10']
-    assert derived.groups.to_config() == {'1st': {'num': [0, 1], 'linestyle': 'solid'},
-                                          '2nd': {'num': [2], 'linestyle': 'dash'}}
+    assert list(derived.schemes) == ['Grouping scheme 1']                               # 方案名跟界面语言
+    assert derived.schemes['Grouping scheme 1'].to_config() == {'1st': {'num': [0, 1], 'linestyle': 'solid'},
+                                                                '2nd': {'num': [2], 'linestyle': 'dash'}}
     assert open_dialogs(window, ReorderDialog) == []
     assert window.dataset_list.current_id() == 2
     assert shown[-1] == ui_text('status.reordered', name=derived.name)
@@ -871,15 +1034,16 @@ def test_reorder_dialog_derives_dataset(workbench, tmp_path, monkeypatch):
     window.dataset_list.reorder_requested.emit(1)
     [reorder] = open_dialogs(window, ReorderDialog)
     reorder.submit_requested.emit(1, [0, 1, 2], unsorted)
-    window.dataset_list.new_group_requested.emit(1)
-    the_workbench(window).save_requested.emit(1, unsorted)
-    assert session.entry(max(session.datasets)).groups.names == ['2nd', '10th', '1st']    # 重排窗口
-    assert session.entry(1).groups.names == ['2nd', '10th', '1st']                       # 编组工作台
+    scheme = session.add_scheme(1, scheme_name=lambda n: f'Grouping scheme {n}')
+    window.group_list.new_group_in_scheme_requested.emit(1, scheme)
+    the_workbench(window).save_scheme_requested.emit(1, scheme, unsorted)
+    assert session.entry(max(session.datasets)).schemes[scheme].names == ['2nd', '10th', '1st']    # 重排窗口
+    assert session.entry(1).schemes[scheme].names == ['2nd', '10th', '1st']                       # 编组工作台
 
     # 父数据集改名时更新打开窗口的来源名称，删除时关闭这些窗口。
     window.dataset_list.reorder_requested.emit(1)
     window.dataset_list.reorder_requested.emit(1)
-    window.dataset_list.new_group_requested.emit(1)
+    window.group_list.new_group_in_scheme_requested.emit(1, scheme)
     dialogs = open_dialogs(window, ReorderDialog)          # GroupWorkbenchDialog 是 ReorderDialog 的子类，也在里面
     assert len(dialogs) == 3
     session.rename_dataset(1, '改名.csv')

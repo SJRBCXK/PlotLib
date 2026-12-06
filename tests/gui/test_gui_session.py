@@ -23,6 +23,7 @@ from plotlib_gui.session import Session
 from plotlib_gui.translate import draw_request
 
 UNITS = ["t(s)", "V(V)", "I(A)"]       # 通道 0、1、2
+S1 = '分组方案 1'      # add_groups 建的第一套分组方案
 
 
 @pytest.fixture
@@ -184,7 +185,7 @@ def test_session_actions_commit_then_notify(tmp_path):
 
     # 成功的动作：通知时状态已经改好（第三项记下收到通知那一刻的批次数）
     assert session.load(path, columns_per_sample=4) == 1
-    assert session.entry(1).name == 'a.csv' and session.entry(1).groups.names == []
+    assert session.entry(1).name == 'a.csv' and session.entry(1).schemes == {}
     request = CurveRequest(dataset_id=1)
     assert session.plot(request) == 1
     assert session.batches[1].recipe.request == request and session.last_curve == request   # 图层补了标识
@@ -199,7 +200,7 @@ def test_session_actions_commit_then_notify(tmp_path):
     failures = [
         (lambda: session.load(tmp_path / 'missing.csv', columns_per_sample=4), Exception),   # 文件不存在
         (lambda: session.plot(CurveRequest(dataset_id=9)), KeyError),                         # 没有这个数据集
-        (lambda: session.plot(CurveRequest(dataset_id=1, by='group')), ValueError),           # 库报错：没有分组
+        (lambda: session.plot(CurveRequest(dataset_id=1, by='group')), ValueError),           # 按分组画却没指明方案
         (lambda: session.plot(BarRequest(dataset_id=1, x='group')), ValueError),
     ]
     for action, error in failures:
@@ -457,7 +458,7 @@ def test_batch_edit_rejects_changes_it_cannot_make(tmp_path):
         lambda: session.propose_batch(batch_id, 0, replace(first, dataset_id=2)),
         lambda: session.propose_batch(batch_id, 0, replace(first, backend='plotly')),
         lambda: session.propose_batch(batch_id, 0, BarRequest(dataset_id=1, reduce='mean')),
-        lambda: session.propose_batch(batch_id, 0, replace(first, by='group')),        # 没有分组：库报错
+        lambda: session.propose_batch(batch_id, 0, replace(first, by='group')),        # 没用分组的批次不能改成按分组
         lambda: session.propose_batch(batch_id, 1, replace(first, legend_title='T')),  # 版本过期
         lambda: session.propose_batch_undo(batch_id, 0),                               # 只有一份设置
         lambda: session.propose_batch_restore(batch_id, 0),
@@ -471,7 +472,7 @@ def test_batch_edit_rejects_changes_it_cannot_make(tmp_path):
 
 def test_derive_dataset_reorders_and_renumbers(tmp_path):
     """重排登记成派生数据集：按给定顺序取整个样品、重新编号 0、1……，数据和单位跟着样品走，
-    列的来源指回父数据集，分组为空；只通知一次。出错时报错、Session 不变、不通知、不占编号。"""
+    列的来源指回父数据集，没有分组方案；只通知一次。出错时报错、Session 不变、不通知、不占编号。"""
     session = Session()
     heard = []
     session.subscribe(lambda topic, item_id: heard.append((topic, item_id)))
@@ -485,7 +486,7 @@ def test_derive_dataset_reorders_and_renumbers(tmp_path):
     assert heard == [('datasets', 2)]
     assert entry.name == 'a.csv（重排）'
     assert entry.source == DerivedSource(parent_id=1, description='重排')
-    assert entry.groups.names == []
+    assert entry.schemes == {}
     assert sorted(set(derived.sample_idx)) == [0, 1]                         # 重新编号
     assert [sample_name(derived, sample) for sample in (0, 1)] == ['S3', 'S0']   # 按给定顺序
     for new, old in [(0, 3), (1, 0)]:
@@ -512,7 +513,8 @@ def test_derive_dataset_reorders_and_renumbers(tmp_path):
 
 
 def test_derive_dataset_with_groups(tmp_path):
-    """重排时一并编组：分组按父数据集的样品号写，Session 按位置换成新编号，组序、组内顺序和样式不变；
+    """重排时一并编组：分组存成派生数据集的第一套方案「分组方案 1」（名字可由调用方给）；分组按父数据集的样品号写，
+    Session 按位置换成新编号，组序、组内顺序和样式不变；空分组不建方案。
     分组不合法时整个动作失败，不留没有分组的派生数据集，也不改调用方的字典。"""
     session = Session()
     heard = []
@@ -522,7 +524,8 @@ def test_derive_dataset_with_groups(tmp_path):
 
     groups = {'1st': {'num': [0, 3], 'linestyle': 'dash'}, '2nd': {'num': [1]}}
     assert session.derive_dataset(1, [3, 1, 0], groups=groups) == 2          # 新编号：3→0、1→1、0→2
-    derived = session.entry(2).groups
+    assert list(session.entry(2).schemes) == ['分组方案 1']
+    derived = session.entry(2).schemes['分组方案 1']
     assert derived.names == ['1st', '2nd']
     assert derived.sample_ids('1st') == [2, 0]
     assert derived.sample_ids('2nd') == [1]
@@ -532,13 +535,15 @@ def test_derive_dataset_with_groups(tmp_path):
 
     heard.clear()
     assert session.derive_dataset(1, [0], groups={}) == 3                   # 空分组：和不传一样
-    assert session.entry(3).groups.names == [] and heard == [('datasets', 3)]
+    assert session.entry(3).schemes == {} and heard == [('datasets', 3)]
+    dataset_id = session.derive_dataset(1, [0], groups={'A': {'num': 0}}, scheme_name=lambda n: f'Grouping scheme {n}')
+    assert list(session.entry(dataset_id).schemes) == ['Grouping scheme 1']
 
     # Group 认的其他 num 写法也按父样品号换算（3→0、1→1、0→2）
     other_forms = [(3, [0]), (np.int64(0), [2]), (range(2), [2, 1]), (np.array([1, 3]), [1, 0]), ((3, 0), [0, 2])]
     for num, expected in other_forms:
         dataset_id = session.derive_dataset(1, [3, 1, 0], groups={'A': {'num': num}})
-        assert session.entry(dataset_id).groups.sample_ids('A') == expected, num
+        assert session.entry(dataset_id).schemes['分组方案 1'].sample_ids('A') == expected, num
 
     before = (dict(session.datasets), len(heard))
     next_id = max(session.datasets) + 1
@@ -559,13 +564,13 @@ def test_batch_redraws_with_groups_at_plot_time(tmp_path):
     """画 A → 改分组、导入 B → 按 A 的配方重画：用的还是画 A 时的数据和分组（前端提出的验收）。"""
     session = Session()
     a = session.load(write_file(tmp_path, 'a.csv', 4), columns_per_sample=4)
-    session.entry(a).groups.add({'A': {'num': [0, 1], 'linestyle': 'dash'}})
-    batch_id = session.plot(CurveRequest(dataset_id=a, by='group'))
+    scheme = session.add_scheme(a, config={'A': {'num': [0, 1], 'linestyle': 'dash'}})
+    batch_id = session.plot(CurveRequest(dataset_id=a, by='group', group_scheme=scheme))
     drawn_then = summary(session.batches[batch_id].figures)
 
     # 画完以后改分组（原地修改）、再导入一个不同的数据集
-    session.entry(a).groups.set({'A': {'num': [2, 3], 'linestyle': 'dot'}})
-    session.entry(a).groups.add({'B': {'num': [0]}})
+    session.entry(a).schemes[scheme].set({'A': {'num': [2, 3], 'linestyle': 'dot'}})
+    session.entry(a).schemes[scheme].add({'B': {'num': [0]}})
     session.load(write_file(tmp_path, 'b.csv', 2), columns_per_sample=4)
 
     recipe = session.batches[batch_id].recipe
@@ -573,6 +578,66 @@ def test_batch_redraws_with_groups_at_plot_time(tmp_path):
     entry = session.entry(recipe.dataset_id)
     redrawn, _ = draw_request(entry.dataset, Group(entry.dataset, recipe.groups_config), recipe.request)
     assert summary(redrawn) == drawn_then
+
+
+def test_plot_snapshots_the_chosen_scheme_and_batch_keeps_it(tmp_path):
+    """
+    画图按 ``group_scheme`` 取分组方案，批次只快照这一套并记下方案名；按分组画却没指明方案时报错，不用分组时快照为空。
+    批次编辑不能换方案，没用分组的批次也不能改成按分组；用了分组的批次照常改设置，方案改名或删掉后仍按快照重画。
+    """
+    from dataclasses import replace
+
+    session = Session()
+    heard = []
+    session.subscribe(lambda topic, item_id: heard.append((topic, item_id)))
+    a = session.load(write_file(tmp_path, 'a.csv', 4), columns_per_sample=4)
+    first = session.add_scheme(a, config={'A': {'num': [0, 1]}})
+    second = session.add_scheme(a, config={'B': {'num': [2]}, 'C': {'num': [3]}})
+
+    def drawn(batch_id):
+        recipe = session.batches[batch_id].recipe
+        return recipe.group_scheme, recipe.groups_config, list(session.batches[batch_id].figures)
+
+    chosen = session.plot(CurveRequest(dataset_id=a, by='group', group_scheme=second))
+    assert drawn(chosen) == (second, {'B': {'num': [2]}, 'C': {'num': [3]}}, ['B', 'C'])
+    by_sample = session.plot(CurveRequest(dataset_id=a, group_scheme=second))
+    assert drawn(by_sample)[:2] == (None, {})
+    bars = session.plot(BarRequest(dataset_id=a, x='group', reduce='mean', group_scheme=second))
+    assert drawn(bars)[:2] == (second, {'B': {'num': [2]}, 'C': {'num': [3]}})
+    plain_bars = session.plot(BarRequest(dataset_id=a, reduce='mean', group_scheme=second))
+    assert drawn(plain_bars)[:2] == (None, {})
+
+    def refused(action, error, key, **values):
+        before = (dict(session.batches), {i: (b.recipe, b.revision) for i, b in session.batches.items()},
+                  list(heard), plt.get_fignums())
+        with pytest.raises(error) as caught:
+            action()
+        assert (caught.value.key, {name: caught.value.values[name] for name in values}) == (key, values)
+        assert (dict(session.batches), {i: (b.recipe, b.revision) for i, b in session.batches.items()},
+                list(heard), plt.get_fignums()) == before
+
+    refused(lambda: session.plot(CurveRequest(dataset_id=a, by='group', group_scheme='无')), KeyError,
+            'error.session.scheme_missing', scheme='无')
+    for unnamed in (CurveRequest(dataset_id=a, by='group'), BarRequest(dataset_id=a, series='group', x='channel')):
+        refused(lambda: session.plot(unnamed), ValueError, 'error.session.scheme_required')
+    group_request = session.batches[chosen].recipe.request
+    refused(lambda: session.propose_batch(chosen, 0, replace(group_request, group_scheme=first)), ValueError,
+            'error.session.batch_scheme_fixed')
+    for batch_id in (by_sample, plain_bars):
+        request = session.batches[batch_id].recipe.request
+        grouped = replace(request, by='group') if isinstance(request, CurveRequest) else replace(request, x='group')
+        refused(lambda: session.propose_batch(batch_id, 0, grouped), ValueError, 'error.session.batch_scheme_fixed')
+
+    # 没用分组的批次照常改别的设置；表单留着的方案名不起作用
+    session.propose_batch(by_sample, 0, replace(session.batches[by_sample].recipe.request, legend_title='T'))
+    assert drawn(by_sample)[:2] == (None, {})
+
+    # 方案改名、删掉后，用了分组的批次仍按快照改设置：换成按样品再换回按分组，图还是 B、C
+    session.rename_scheme(a, second, '改过的名字')
+    session.delete_schemes(a, ['改过的名字'])
+    session.propose_batch(chosen, 0, replace(group_request, by='sample', group_scheme=None))
+    session.propose_batch(chosen, 1, replace(group_request, legend_title='T', group_scheme=second))
+    assert drawn(chosen) == (second, {'B': {'num': [2]}, 'C': {'num': [3]}}, ['B', 'C'])
 
 
 def test_session_dataset_group_batch_actions(tmp_path):
@@ -585,19 +650,19 @@ def test_session_dataset_group_batch_actions(tmp_path):
 
     def unchanged(action, error):
         """失败的动作：异常原样抛出，分组、条目、批次、通知都不变。"""
-        before = (session.entry(a).groups.to_config(), dict(session.datasets), dict(session.batches), list(heard))
+        before = (session.entry(a).schemes[S1].to_config(), dict(session.datasets), dict(session.batches), list(heard))
         with pytest.raises(error):
             action()
-        assert (session.entry(a).groups.to_config(), dict(session.datasets), dict(session.batches), list(heard)) == before
+        assert (session.entry(a).schemes[S1].to_config(), dict(session.datasets), dict(session.batches), list(heard)) == before
 
     # 分组：删除（新建、修改由编组工作台整份保存，见 test_replace_groups_checks_base_then_swaps）
     add_groups(session, a, {'A': {'num': [0, 1]}, 'B': {'num': [2]}})
     heard.clear()
-    unchanged(lambda: session.delete_group(a, 'Z'), ValueError)                       # 没有这个分组
-    session.delete_group(a, 'A')
-    assert session.entry(a).groups.names == ['B']
+    unchanged(lambda: session.delete_groups(a, ['Z'], scheme=S1), ValueError)          # 没有这个分组
+    session.delete_groups(a, ['A'], scheme=S1)
+    assert session.entry(a).schemes[S1].names == ['B']
     assert heard == [('groups', a)]
-    session.delete_group(a, 'B')
+    session.delete_groups(a, ['B'], scheme=S1)
     heard.clear()
 
     # 数据集改名：换成新条目，数据和分组还是原来的对象
@@ -638,13 +703,13 @@ def test_bulk_deletes_check_all_then_notify_once(tmp_path):
     heard.clear()
 
     def refused(action, error, key, **values):
-        before = (session.entry(a).groups.to_config(), dict(session.datasets), dict(session.batches), list(heard))
+        before = (session.entry(a).schemes[S1].to_config(), dict(session.datasets), dict(session.batches), list(heard))
         with pytest.raises(error) as caught:
             action()
         assert (caught.value.key, {name: caught.value.values[name] for name in values}) == (key, values)
-        assert (session.entry(a).groups.to_config(), dict(session.datasets), dict(session.batches), list(heard)) == before
+        assert (session.entry(a).schemes[S1].to_config(), dict(session.datasets), dict(session.batches), list(heard)) == before
 
-    refused(lambda: session.delete_groups(a, ['A', 'Z']), ValueError, 'group.not_found', group='Z')
+    refused(lambda: session.delete_groups(a, ['A', 'Z'], scheme=S1), ValueError, 'group.not_found', group='Z')
     refused(lambda: session.delete_batches([b1, 99]), KeyError, 'error.session.batch_missing', batch_id=99)
     refused(lambda: session.delete_datasets([a, 99]), KeyError, 'error.session.dataset_missing', dataset_id=99)
     refused(lambda: session.delete_datasets([a, b]), ValueError, 'error.session.dataset_in_use',
@@ -652,13 +717,13 @@ def test_bulk_deletes_check_all_then_notify_once(tmp_path):
     refused(lambda: session.delete_datasets([c, a, b]), ValueError, 'error.session.datasets_in_use',
             datasets=[b, c], batches=[b1, b2])
 
-    for nothing in (lambda: session.delete_groups(a, []), lambda: session.delete_batches([]),
+    for nothing in (lambda: session.delete_groups(a, [], scheme=S1), lambda: session.delete_batches([]),
                     lambda: session.delete_datasets([])):
         nothing()
     assert heard == []
 
-    session.delete_groups(a, ['C', 'A', 'C'])
-    assert session.entry(a).groups.to_config() == {'B': {'num': [1], 'note': '对照'}}
+    session.delete_groups(a, ['C', 'A', 'C'], scheme=S1)
+    assert session.entry(a).schemes[S1].to_config() == {'B': {'num': [1], 'note': '对照'}}
     session.delete_batches([b2, b1, b2])
     assert session.batches == {} and plt.get_fignums() == figures_before      # 图都已释放
     session.delete_datasets([c, a, b])
@@ -673,11 +738,11 @@ def test_replace_groups_checks_base_then_swaps(tmp_path):
     session.subscribe(lambda topic, item_id: heard.append((topic, item_id)))
     a = session.load(write_file(tmp_path, 'a.csv', 4), columns_per_sample=4)
     add_groups(session, a, {'A': {'num': [0, 1], 'note': '对照'}, 'B': {'num': [2]}})
-    base = session.entry(a).groups.to_config()
+    base = session.entry(a).schemes[S1].to_config()
     heard.clear()
 
     def saved():
-        return list(session.entry(a).groups.to_config().items())     # 带组序
+        return list(session.entry(a).schemes[S1].to_config().items())     # 带组序
 
     # 失败：分组、通知都不变
     reordered = dict(reversed(base.items()))                         # 内容相同、组序不同，也算已在别处修改
@@ -690,13 +755,13 @@ def test_replace_groups_checks_base_then_swaps(tmp_path):
     for config, stale in failures:
         before = saved()
         with pytest.raises(ValueError):
-            session.replace_groups(a, config, base=stale)
+            session.replace_groups(a, config, base=stale, scheme=S1)
         assert saved() == before and heard == [], config
 
     # 成功：改名（A → 对照组，自定义字段跟着走）、改样式、调组序、样品跨组重叠、删掉 B
     config = {'新组': {'num': (3, 0), 'linestyle': 'dash'},
               '对照组': {'num': [0, 1], 'note': '对照', 'color': '#1e40af'}}
-    session.replace_groups(a, config, base=base)
+    session.replace_groups(a, config, base=base, scheme=S1)
     assert saved() == [('新组', {'num': [3, 0], 'linestyle': 'dash'}),
                        ('对照组', {'num': [0, 1], 'note': '对照', 'color': '#1e40af'})]
     assert config['新组']['num'] == (3, 0)                            # 调用方的字典不被改动
@@ -704,7 +769,99 @@ def test_replace_groups_checks_base_then_swaps(tmp_path):
 
     # 换过一次后，旧底稿就过期了
     with pytest.raises(ValueError):
-        session.replace_groups(a, base, base=base)
+        session.replace_groups(a, base, base=base, scheme=S1)
+
+
+def test_group_schemes_add_copy_rename_delete(tmp_path):
+    """
+    分组方案：读入的数据集没有方案；新建按「分组方案 N」取最小的未用编号，可带配置一次建好；复制得到互不影响的一套；
+    改名去掉首尾空白、保持方案顺序；批量删除先查全部，可以删光。每次成功只通知一次，
+    失败时方案和通知都不变，带配置新建失败也不留下空方案。
+    """
+    session = Session()
+    heard = []
+    session.subscribe(lambda topic, item_id: heard.append((topic, item_id)))
+    a = session.load(write_file(tmp_path, 'a.csv', 4), columns_per_sample=4)
+    assert session.entry(a).schemes == {}
+    heard.clear()
+
+    def schemes():
+        return [(name, group.to_config()) for name, group in session.entry(a).schemes.items()]     # 带方案顺序
+
+    def refused(action, error, key, **values):
+        before = (schemes(), list(heard))
+        with pytest.raises(error) as caught:
+            action()
+        assert (caught.value.key, {name: caught.value.values[name] for name in values}) == (key, values)
+        assert (schemes(), list(heard)) == before
+
+    # 新建：空方案、带配置、复制、调用方给的命名
+    assert session.add_scheme(a) == '分组方案 1'
+    assert session.add_scheme(a, config={'A': {'num': [0, 1], 'linestyle': 'dash'}}) == '分组方案 2'
+    assert session.add_scheme(a, copy_from='分组方案 2') == '分组方案 3'
+    assert session.add_scheme(a, scheme_name=lambda n: f'Grouping scheme {n}') == 'Grouping scheme 1'
+    copied, source = session.entry(a).schemes['分组方案 3'], session.entry(a).schemes['分组方案 2']
+    copied.delete('A')
+    assert source.to_config() == {'A': {'num': [0, 1], 'linestyle': 'dash'}}      # 复制品改了，原方案不动
+
+    # 改名：去掉首尾空白，位置不变；改成原名什么也不做；之后新建补上空出来的编号
+    session.rename_scheme(a, '分组方案 1', '  对照  ')
+    session.rename_scheme(a, '对照', ' 对照 ')
+    assert session.add_scheme(a) == '分组方案 1'
+    assert [name for name, _ in schemes()] == ['对照', '分组方案 2', '分组方案 3', 'Grouping scheme 1', '分组方案 1']
+
+    refused(lambda: session.add_scheme(a, config={'A': {'num': [9]}}), ValueError, 'group.num_unknown')
+    refused(lambda: session.add_scheme(a, copy_from='无'), KeyError, 'error.session.scheme_missing', scheme='无')
+    refused(lambda: session.add_scheme(99), KeyError, 'error.session.dataset_missing', dataset_id=99)
+    refused(lambda: session.rename_scheme(a, '无', '新'), KeyError, 'error.session.scheme_missing', scheme='无')
+    refused(lambda: session.rename_scheme(a, '对照', '  '), ValueError, 'error.session.scheme_name_empty')
+    refused(lambda: session.rename_scheme(a, '对照', ' 分组方案 2 '), ValueError, 'error.session.scheme_exists',
+            scheme='分组方案 2')
+    refused(lambda: session.delete_schemes(a, ['对照', '无']), KeyError, 'error.session.scheme_missing', scheme='无')
+    session.delete_schemes(a, [])
+
+    # 批量删除：重复的只算一次；可以删光
+    session.delete_schemes(a, ['分组方案 3', '对照', '分组方案 3'])
+    assert [name for name, _ in schemes()] == ['分组方案 2', 'Grouping scheme 1', '分组方案 1']
+    session.delete_schemes(a, ['分组方案 2', 'Grouping scheme 1', '分组方案 1'])
+    assert session.entry(a).schemes == {}
+    assert heard == [('groups', a)] * 8     # 新建四次、改名一次（改成原名不算）、再新建一次、删除两次
+
+
+def test_group_actions_target_one_scheme(tmp_path):
+    """
+    整份替换和删除分组只改 ``scheme`` 指定的那套，底稿也按那套比较；方案不存在时报错、什么都不改。
+    """
+    session = Session()
+    heard = []
+    session.subscribe(lambda topic, item_id: heard.append((topic, item_id)))
+    a = session.load(write_file(tmp_path, 'a.csv', 4), columns_per_sample=4)
+    first = session.add_scheme(a, config={'A': {'num': [0]}, 'B': {'num': [1]}})
+    second = session.add_scheme(a, config={'A': {'num': [2, 3]}})
+    heard.clear()
+
+    def schemes():
+        return {name: group.to_config() for name, group in session.entry(a).schemes.items()}
+
+    def refused(action, error, key, **values):
+        before = (schemes(), list(heard))
+        with pytest.raises(error) as caught:
+            action()
+        assert (caught.value.key, {name: caught.value.values[name] for name in values}) == (key, values)
+        assert (schemes(), list(heard)) == before
+
+    session.delete_groups(a, ['A'], scheme=second)
+    assert schemes() == {first: {'A': {'num': [0]}, 'B': {'num': [1]}}, second: {}}
+    session.replace_groups(a, {'C': {'num': [3]}}, base={}, scheme=second)
+    assert schemes() == {first: {'A': {'num': [0]}, 'B': {'num': [1]}}, second: {'C': {'num': [3]}}}
+
+    refused(lambda: session.replace_groups(a, {'C': {'num': [0]}}, base=schemes()[first], scheme=second),
+            ValueError, 'error.session.groups_changed')
+    refused(lambda: session.replace_groups(a, {}, base={}, scheme='无'), KeyError,
+            'error.session.scheme_missing', scheme='无')
+    refused(lambda: session.delete_groups(a, ['A'], scheme='无'), KeyError, 'error.session.scheme_missing', scheme='无')
+    refused(lambda: session.delete_groups(a, ['C'], scheme=first), ValueError, 'group.not_found', group='C')
+    assert heard == [('groups', a)] * 2
 
 
 def test_backend_modules_do_not_load_qt():

@@ -27,7 +27,8 @@ def load(session, tmp_path, name, n_samples):
 
 
 def test_dataset_views_list_entries_and_parents(tmp_path):
-    """下拉只有编号和名字；目录的 parent：导入为 None、派生为来源编号、来源删除后仍是原编号；source 给悬停的来源。"""
+    """下拉只有编号和名字；目录的 parent：导入为 None、派生为来源编号、来源删除后仍是原编号；source 给悬停的来源；
+    samples 给「样品」文件夹，同 `sample_items`。"""
     session = Session()
     first = load(session, tmp_path, "a.csv", 2)
     second = load(session, tmp_path, "b.csv", 2)
@@ -35,15 +36,18 @@ def test_dataset_views_list_entries_and_parents(tmp_path):
     base = session.entry(first)
     for child_id, parent_id in [(10, first), (11, second)]:
         session.datasets[child_id] = DatasetEntry(id=child_id, name=f"child{child_id}", dataset=base.dataset,
-                                                  groups=base.groups, source=DerivedSource(parent_id, "归一化"))
+                                                  schemes={}, source=DerivedSource(parent_id, "归一化"))
     session.delete_dataset(second)
 
     assert dataset_options(session) == [{'id': 1, 'name': 'a.csv'}, {'id': 10, 'name': 'child10'},
                                         {'id': 11, 'name': 'child11'}]
     # 悬停提示的来源依次使用文件路径、父数据集名称或已删除父数据集的编号。
-    assert dataset_items(session) == [{'id': 1, 'name': 'a.csv', 'parent': None, 'source': str(tmp_path / "a.csv")},
-                                      {'id': 10, 'name': 'child10', 'parent': 1, 'source': 'a.csv'},
-                                      {'id': 11, 'name': 'child11', 'parent': 2, 'source': '#2'}]  # 来源已删，仍是原编号
+    samples = sample_items(base.dataset)                    # 「样品」文件夹：三项共用同一份数据
+    assert samples and dataset_items(session) == [
+        {'id': 1, 'name': 'a.csv', 'parent': None, 'source': str(tmp_path / "a.csv"), 'samples': samples},
+        {'id': 10, 'name': 'child10', 'parent': 1, 'source': 'a.csv', 'samples': samples},
+        {'id': 11, 'name': 'child11', 'parent': 2, 'source': '#2', 'samples': samples},   # 来源已删，仍是原编号
+    ]
 
 
 def test_dataset_options_tell_same_names_apart(tmp_path):
@@ -90,7 +94,7 @@ def test_group_views_pass_members_and_known_styles(tmp_path):
     add_groups(session, dataset_id, {'A': {'num': [3, 0], 'color': (255, 0, 0), 'linestyle': (3, 5),
                                          'marker': 'circle', 'hatch': 'slash', 'note': '自定义'},
                                    'B': {'num': [1]}})
-    groups = session.entry(dataset_id).groups
+    groups = session.entry(dataset_id).schemes['分组方案 1']
 
     cases = [
         ('A', {'num': [3, 0], 'color': (255, 0, 0), 'linestyle': (3, 5), 'marker': 'circle', 'hatch': 'slash'}),
@@ -99,6 +103,22 @@ def test_group_views_pass_members_and_known_styles(tmp_path):
     for name, expected in cases:
         assert group_options(groups, name) == expected, name
     assert group_items(groups) == [{'name': name, **expected} for name, expected in cases]
+
+
+def test_group_scheme_items_follow_scheme_order(tmp_path):
+    """组目录的两级条目：方案按建立顺序（改名不挪位置），组按方案里的顺序；没有方案或数据集不存在时为空列表。"""
+    from plotlib_gui.views import group_scheme_items
+
+    session = Session()
+    dataset_id = load(session, tmp_path, "a.csv", 3)
+    assert group_scheme_items(session, dataset_id) == [] and group_scheme_items(session, 99) == []
+    first = session.add_scheme(dataset_id, config={'B': {'num': [1]}, 'A': {'num': [0], 'marker': 'circle'}})
+    session.add_scheme(dataset_id)
+    session.rename_scheme(dataset_id, first, '对照')
+    assert group_scheme_items(session, dataset_id) == [
+        {'name': '对照', 'groups': [{'name': 'B', 'num': [1]}, {'name': 'A', 'num': [0], 'marker': 'circle'}]},
+        {'name': '分组方案 2', 'groups': []},
+    ]
 
 
 def test_group_planner_continues_after_given_names(tmp_path):
@@ -127,7 +147,7 @@ def test_result_items_titles_and_window_states(tmp_path):
     session.plot(CurveRequest(dataset_id=dataset_id))                                  # 批次 2：全部样品一张
     session.plot(BarRequest(dataset_id=dataset_id, reduce='mean'))                     # 批次 3：柱状图
     session.plot(CurveRequest(dataset_id=dataset_id, by='sample', backend='plotly'))   # 批次 4：Plotly 多页
-    session.plot(CurveRequest(dataset_id=dataset_id, by='group'))                      # 批次 5：按分组
+    session.plot(CurveRequest(dataset_id=dataset_id, by='group', group_scheme='分组方案 1'))   # 批次 5：按分组
     windows: dict[WindowKey, WindowState] = {(1, 0): 'visible', (1, 1): 'hidden', (4, None): 'visible'}
 
     cases = [
@@ -226,7 +246,7 @@ def test_batch_edit_view_and_issues(tmp_path):
     session = Session()
     dataset_id = load(session, tmp_path, "a.csv", 3)
     add_groups(session, dataset_id, {'A': {'num': [0, 1]}})
-    batch_id = session.plot(CurveRequest(dataset_id=dataset_id, by='group'))
+    batch_id = session.plot(CurveRequest(dataset_id=dataset_id, by='group', group_scheme='分组方案 1'))
     add_groups(session, dataset_id, {'B': {'num': [2]}})                            # 画完以后加的组不出现
     request = session.batches[batch_id].recipe.request
     assert isinstance(request, CurveRequest)
@@ -236,14 +256,19 @@ def test_batch_edit_view_and_issues(tmp_path):
     assert view['form']['layers'][0].get('id') == 'L1'
     dataset = session.entry(dataset_id).dataset
     assert view['data'] == {'dataset': {'id': dataset_id, 'name': 'a.csv'}, 'samples': sample_items(dataset),
-                            'channels': channel_items(dataset), 'groups': [{'name': 'A', 'num': [0, 1]}]}
+                            'channels': channel_items(dataset), 'groups': [{'name': 'A', 'num': [0, 1]}],
+                            'group_scheme': '分组方案 1'}
     assert (view['batch_id'], view['revision'], view['can_undo']) == (batch_id, 0, False)
 
     session.propose_batch(batch_id, 0, replace(request, legend_title='T'))
     assert batch_edit_view(session, batch_id)['can_undo'] is True
+    session.rename_scheme(dataset_id, '分组方案 1', '改名')                                 # 显示的仍是画图时的名字
+    assert batch_edit_view(session, batch_id)['data'].get('group_scheme') == '分组方案 1'
 
     bars = session.plot(BarRequest(dataset_id=dataset_id, reduce='mean'))
-    assert batch_edit_view(session, bars)['kind'] == 'bar'
+    bar_view = batch_edit_view(session, bars)
+    assert bar_view['kind'] == 'bar' and bar_view['data']['groups'] == []
+    assert 'group_scheme' in bar_view['data'] and bar_view['data'].get('group_scheme') is None   # 没用分组
 
     issues = [EditIssue(ref=FigureRef('group', 'A'), target=('figure',), fields=(), reason='figure_missing'),
               EditIssue(ref=FigureRef('sample', 2), target=('curve', 2, 'L1'), fields=('label',), reason='layer_missing',

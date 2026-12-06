@@ -33,7 +33,10 @@ class FileSource:
 
 @dataclass(frozen=True)
 class DerivedSource:
-    """记录派生数据集的父条目编号及处理说明。"""
+    """记录派生数据集的父条目编号及处理说明。
+
+    父条目删除后，派生数据仍由自己的条目持有。目录用保留的父编号提示来源。
+    """
 
     parent_id: int
     description: str        # 如「归一化」「分组计算：rev_camp」
@@ -44,17 +47,18 @@ type DatasetSource = FileSource | DerivedSource
 
 @dataclass(frozen=True)
 class DatasetEntry:
-    """Session 里的一个数据集：编号、名字、数据、它自己的分组、来源。
+    """会话中的数据集、具名分组方案及来源。
 
     ``dataset`` 从不原地修改：处理数据总是产生新的条目，所以旧批次记着的编号永远指向画图时的数据。
-    ``groups`` 由 `Group` 的接口原地修改；批次在绘图时另存一份配置快照，不受之后的修改影响。
+    ``schemes`` 将方案名映射到 ``Group``，按建立顺序排列，空字典表示尚无方案。增删方案、改名和整份保存都会替换映射。
+    只删除方案内的分组时，会话在校验所有组名后更新对应的 ``Group``。已绘图批次各自持有配置快照。
     改名等操作用 ``replace`` 换一个新条目。
     """
 
     id: int
     name: str
     dataset: DataSet
-    groups: Group
+    schemes: dict[str, Group]
     source: DatasetSource
 
 
@@ -66,8 +70,9 @@ class DatasetEntry:
 class BatchRecipe:
     """重画一批图所需的设置、分组快照和修改历史。
 
-    ``groups_config`` 是绘图那一刻 ``Group.to_config()`` 的快照（新字典）。字典本身可变，
-    冻结管不到它的内部，所以 Session 只读它、重画时用它重建 `Group`，不交给别处修改。
+    ``groups_config`` 是绘图那一刻所用分组方案 ``Group.to_config()`` 的快照（新字典），``group_scheme`` 是那套方案
+    当时的名字。首次绘图没用分组时，两者分别为空字典和 ``None``。按分组重画时，会话用快照重建 ``Group``，
+    因此后来修改、重命名或删除方案均不影响批次。会话按只读数据持有快照。
 
     批次设置栈与各图修改队列分别保存和撤销：
 
@@ -84,6 +89,7 @@ class BatchRecipe:
     requests: tuple[PlotRequest, ...]
     figure_patches: dict[FigureRef, tuple[FigurePatch, ...]] = field(default_factory=dict)
     next_layer: int = 1
+    group_scheme: str | None = None
 
     @property
     def request(self) -> PlotRequest:

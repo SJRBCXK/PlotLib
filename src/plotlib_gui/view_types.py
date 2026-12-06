@@ -22,9 +22,10 @@ class DatasetOption(TypedDict):
 
 
 class DatasetItem(DatasetOption):
-    """目录使用的数据集条目，带父数据集编号及可选来源。"""
+    """目录使用的数据集条目，含派生来源及可选样品列表。"""
     parent: int | None  # 导入条目为 None，派生条目保留来源数据集编号。
-    source: NotRequired[str]  # 悬停显示的文件路径或父数据集名称。
+    source: NotRequired[str]  # 悬停显示文件路径或父数据集名称，父项已删除时显示其编号。
+    samples: NotRequired[list[SampleItem]]  # 省略表示旧调用未提供样品，空列表表示零个样品。
 
 
 class ChannelItem(TypedDict):
@@ -51,6 +52,13 @@ class GroupOptions(TypedDict):
 class GroupItem(GroupOptions):
     """分组列表使用的具名分组配置。"""
     name: str
+
+
+class GroupSchemeItem(TypedDict):
+    """数据集内的一套具名分组方案，组按保存顺序排列。"""
+
+    name: str
+    groups: list[GroupItem]
 
 
 type GroupConfigValues = dict[str, GroupOptions]
@@ -229,6 +237,7 @@ class CurveFormValues(CurvePlotStyleValues):
     backend: str
     legend_title: str | None  # "auto" 表示自动，None 表示无标题，其余为自定义文字。
     by: str
+    group_scheme: NotRequired[str | None]  # 兼容旧表单。仅按组绘图时使用。
     merge_groups: bool
     accumulate: NotRequired[bool]  # Plotly 滑块累积；省略时按关闭处理。
     layers: list[LayerValues]
@@ -257,6 +266,7 @@ class BarFormValues(PlotStyleValues):
     channels: list[int]
     x: str
     series: str
+    group_scheme: NotRequired[str | None]  # 分组作为 X 轴或系列时使用。
     reduce: str | None  # None 表示不汇总。
     errors: str | None  # None 表示无误差棒。
     mode: str
@@ -286,6 +296,7 @@ class BatchEditDataValues(TypedDict):
     samples: list[SampleItem]
     channels: list[ChannelItem]
     groups: list[GroupItem]
+    group_scheme: NotRequired[str | None]  # 画图时的方案名。缺省为旧批次，None 表示未使用分组。
 
 
 class BatchEditTargetValues(TypedDict):

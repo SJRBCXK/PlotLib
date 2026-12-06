@@ -203,9 +203,15 @@ def load_file(path, columns_per_sample: int):
 
 
 def add_groups(session, dataset_id: int, config: dict) -> None:
-    """桌面程序测试的准备数据：把 *config* 里的分组接在已有分组后面，经 ``Session.replace_groups`` 整份保存（会发分组通知）。"""
-    current = session.entry(dataset_id).groups.to_config()
-    session.replace_groups(dataset_id, {**current, **config}, base=current)
+    """桌面程序测试的准备数据：把 *config* 里的分组接在第一套分组方案后面，经 ``Session.replace_groups`` 整份保存；
+    还没有方案时用 ``Session.add_scheme`` 建一套（都会发分组通知）。"""
+    schemes = session.entry(dataset_id).schemes
+    if not schemes:
+        session.add_scheme(dataset_id, config=config)
+        return
+    scheme, groups = next(iter(schemes.items()))
+    current = groups.to_config()
+    session.replace_groups(dataset_id, {**current, **config}, base=current, scheme=scheme)
 
 
 # ──────────────────────────────────────────────

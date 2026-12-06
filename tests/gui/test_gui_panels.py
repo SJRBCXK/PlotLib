@@ -17,7 +17,7 @@ from PySide6.QtGui import QAction, QContextMenuEvent, QIcon, QImage, QMouseEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFrame, QLabel, QListWidget, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
-    QScrollArea, QTableView, QTextEdit, QToolButton, QTreeWidget, QTreeWidgetItem, QWidget,
+    QScrollArea, QStyle, QStyleOptionButton, QTableView, QTextEdit, QToolButton, QTreeWidget, QTreeWidgetItem, QWidget,
 )
 
 from plotlib_gui import i18n
@@ -36,7 +36,7 @@ from plotlib_gui.panels.plot_style_dialog import AppearanceForm, AxisForm
 from plotlib_gui.theme.qt_theme import apply_theme, configure_fonts, plain_tooltip, qt_application_args
 from plotlib_gui.view_types import (
     AppearanceValues, BatchEditDataValues, ChannelItem, CurveEditStateValues, DatasetItem, EditIssueTarget, ExportScope, FigureEditViewValues,
-    FigureKey, GroupItem, LayerValues,
+    FigureKey, GroupItem, GroupSchemeItem, LayerValues,
     PreviewColumnItem, ResultItem,
 )
 
@@ -108,6 +108,116 @@ def test_batch_edit_forms_submit_current_revision_and_keep_plot_separate(app):
         assert undone == restored == [{"batch_id": 2, "revision": 3}]
         if isinstance(form, CurvePlotForm):
             assert form.values()["layers"][0].get("id") == "layer-7"
+
+
+def test_plot_forms_scope_group_options_and_drafts_to_the_selected_scheme(app):
+    """同名组的样式按方案存放；所选方案消失时保留提示并暂停提交。"""
+    reference: GroupSchemeItem = {"name": "Reference", "groups": [{"name": "Control", "num": [7]}]}
+    experiment: GroupSchemeItem = {"name": "Experiment", "groups": [
+        {"name": "Control", "num": [8]}, {"name": "Stress", "num": [9]},
+    ]}
+
+    def choose(field: QComboBox, name: str):
+        index = next(index for index in range(field.count()) if name in field.itemText(index))
+        field.setCurrentIndex(index)
+
+    for form in (CurvePlotForm(), BarPlotForm()):
+        form.set_datasets([{"id": 42, "name": "Dataset"}, {"id": 43, "name": "Other"}])
+        channels: list[ChannelItem] = [{"id": 0, "unit": "s"}, {"id": 1, "unit": "V"}]
+        form.set_channels(channels)
+        if isinstance(form, CurvePlotForm):
+            values = form.values()
+            values.update(dataset=42, by="group", group_scheme="Experiment")
+            form.set_values(values)
+            choice = form._by
+        else:
+            values = form.values()
+            values.update(dataset=42, channels=[1], x="channel", series="group", group_scheme="Experiment",
+                          styles=[("Control", {"edge_width": 2.5})])
+            form.set_values(values)
+            choice = form._series
+        assert form.values().get("group_scheme") == "Experiment"
+        changes = []
+        form.changed.connect(changes.append)
+        form.set_group_schemes([reference, experiment])
+        assert changes == []
+        assert form._plot.isEnabled()
+        assert form.values().get("group_scheme") == "Experiment"
+        if isinstance(form, CurvePlotForm):
+            assert form._group_status.text() == i18n.ui_count("curve.groups_count", 2)
+            assert form.values()["by"] == "group"
+        else:
+            assert form.values()["series"] == "group"
+            assert form.styles._series.count() == 2
+            assert form.values()["styles"] == [("Control", {"edge_width": 2.5})]
+        choose(choice, "Reference")
+        assert form.values().get("group_scheme") == "Reference"
+        if isinstance(form, BarPlotForm):
+            assert form.values()["styles"] == []
+            assert form.styles._series.count() == 1
+        choose(choice, "Experiment")
+        form.set_group_schemes([reference])
+        assert form.values().get("group_scheme") == "Experiment"
+        assert not choice.has_enabled_selection() and not form._plot.isEnabled()
+        form.set_group_schemes([reference, experiment])
+        assert form._plot.isEnabled()
+        if isinstance(form, BarPlotForm):
+            assert form.values()["styles"] == [("Control", {"edge_width": 2.5})]
+            form._series.set_value("channel")
+            choose(form._x, "Reference")
+            assert form.values()["x"] == "group" and form.values().get("group_scheme") == "Reference"
+        form._dataset.set_value(43)
+        assert not form.values().get("group_scheme")
+        assert all("Experiment" not in choice.itemText(index) for index in range(choice.count()))
+        form.set_group_schemes([reference])
+        assert not form.values().get("group_scheme") and not form._plot.isEnabled()
+
+
+def test_batch_group_choices_use_only_the_recorded_scheme(app):
+    """批次显示绘制时的方案，实时目录的刷新不替换快照。"""
+    data: BatchEditDataValues = {
+        "dataset": {"id": 42, "name": "Dataset"},
+        "channels": [{"id": 0, "unit": "s"}, {"id": 1, "unit": "V"}],
+        "samples": [{"id": 7, "name": "Sample 7"}],
+        "groups": [{"name": "Control", "num": [7]}],
+        "group_scheme": "At plot time",
+    }
+    for form in (CurvePlotForm(), BarPlotForm()):
+        if isinstance(form, CurvePlotForm):
+            curve = form.values()
+            curve.update(dataset=42, by="group")
+            form.set_batch_view({"batch_id": 2, "revision": 1, "kind": "curve",
+                                 "form": curve, "data": data, "can_undo": False})
+            choice = form._by
+        else:
+            bar = form.values()
+            bar.update(dataset=42, channels=[1], x="group", series="channel")
+            form.set_batch_view({"batch_id": 2, "revision": 1, "kind": "bar",
+                                 "form": bar, "data": data, "can_undo": False})
+            choice = form._x
+        form.set_group_schemes([{"name": "Live scheme", "groups": []}])
+        assert "At plot time" in choice.currentText()
+        assert "At plot time" in form._batch_scheme_status.text()
+        assert not form._batch_scheme_status.isHidden()
+        assert all("Live scheme" not in choice.itemText(index) for index in range(choice.count()))
+        assert form.values().get("group_scheme") == "At plot time"
+        assert form._plot.isEnabled()
+        ungrouped: BatchEditDataValues = {**data, "groups": [], "group_scheme": None}
+        if isinstance(form, CurvePlotForm):
+            ungrouped_curve = form.values()
+            ungrouped_curve["by"] = "sample"
+            form.set_batch_view({"batch_id": 3, "revision": 0, "kind": "curve",
+                                 "form": ungrouped_curve, "data": ungrouped, "can_undo": False})
+        else:
+            ungrouped_bar = form.values()
+            ungrouped_bar["x"] = "sample"
+            form.set_batch_view({"batch_id": 3, "revision": 0, "kind": "bar",
+                                 "form": ungrouped_bar, "data": ungrouped, "can_undo": False})
+            assert form._series.findData("group") == -1
+        assert choice.findData("group") == -1
+        assert all("At plot time" not in choice.itemText(index) for index in range(choice.count()))
+        assert not form.values().get("group_scheme")
+        assert form._plot.isEnabled()
 
 
 def test_single_figure_edits_only_submit_intentional_overrides(app):
@@ -670,7 +780,9 @@ def test_catalog_shows_dataset_source_only_in_tooltip(app):
     assert tree is not None
     first, other = tree.topLevelItem(0), tree.topLevelItem(1)
     assert first is not None and other is not None
-    child = first.child(0)
+    derived = first.child(1)
+    assert derived is not None
+    child = derived.child(0)
     assert child is not None
     assert first.text(0) == other.text(0) == name
     assert child.text(0) == "Derived"
@@ -680,6 +792,83 @@ def test_catalog_shows_dataset_source_only_in_tooltip(app):
     document.setHtml(child.toolTip(0))
     assert document.toPlainText() == f"Derived\n{name}"
     assert other.toolTip(0) == name
+
+
+def test_dataset_catalog_folders_and_sample_actions_preserve_identity(app, monkeypatch):
+    """样品行延迟生成，显示名称与无障碍标签分开，目录动作保留实际编号及所属数据集。"""
+    panel = DataSetList()
+    entries: list[DatasetItem] = [
+        {"id": 7, "name": "Runs", "parent": None, "samples": [{"id": 8, "name": "B"}, {"id": 3, "name": "A"}]},
+        {"id": 9, "name": "Runs", "parent": 7, "source": "parent.csv", "samples": [{"id": 3, "name": "Child sample"}]},
+        {"id": 12, "name": "Old entry", "parent": None},
+        {"id": 15, "name": "Empty entry", "parent": None, "samples": []},
+    ]
+    panel.set_datasets(entries)
+    tree = panel._tree
+    root = panel._items[7]
+    samples, children = root.child(0), root.child(1)
+    assert samples is not None and children is not None
+    assert samples.childCount() == 0 and not samples.isExpanded()
+    assert children.child(0) is panel._items[9]
+    assert panel._items[12].child(0).text(0) == ui_text("catalog.samples_folder")
+    document = QTextDocument()
+    for folder, label, count in ((samples, "catalog.samples_folder", 2), (children, "catalog.derived_folder", 1),
+                                 (panel._items[15].child(0), "catalog.samples_folder", 0),
+                                 (panel._items[9].child(1), "catalog.derived_folder", 0)):
+        name = ui_text(label)
+        full_label = ui_text("catalog.folder_count", name=name, count=count)
+        assert folder.text(0) == name
+        assert folder.data(0, Qt.ItemDataRole.AccessibleTextRole) == full_label
+        document.setHtml(folder.toolTip(0))
+        assert document.toPlainText() == full_label
+
+    actions = []
+    panel.current_changed.connect(lambda dataset_id: actions.append(("current", dataset_id)))
+    panel.samples_preview_requested.connect(lambda *args: actions.append(("preview", *args)))
+    panel.samples_group_requested.connect(lambda *args: actions.append(("group", *args)))
+    panel.samples_derive_requested.connect(lambda *args: actions.append(("derive", *args)))
+    panel.preview_requested.connect(lambda dataset_id: actions.append(("dataset_preview", dataset_id)))
+    panel.delete_requested.connect(lambda dataset_id: actions.append(("delete", dataset_id)))
+    monkeypatch.setattr(catalog, "_confirmed_removal", lambda _dialog: True)
+    tree.setCurrentItem(samples, 0, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+    assert panel.current_id() == 7 and actions == [("current", 7)]
+    samples.setExpanded(True)
+    first, second = samples.child(0), samples.child(1)
+    assert first.text(0) == "B" and second.text(0) == "A"
+    assert first.data(0, Qt.ItemDataRole.AccessibleTextRole) == "8 · B"
+    document.setHtml(second.toolTip(0))
+    assert document.toPlainText() == "3 · A"
+    tree.setCurrentItem(second, 0, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+    first.setSelected(True)
+    menu = panel._selection_menu(panel._selected_keys())
+    assert menu is not None
+    for action in menu.actions():
+        action.trigger()
+    assert actions[1:] == [("preview", 7, [8, 3]), ("group", 7, [8, 3]), ("derive", 7, [8, 3])]
+
+    samples.setExpanded(False)
+    panel.set_datasets(entries)
+    samples = panel._items[7].child(0)
+    assert not samples.isExpanded()
+    assert tree.currentItem() is samples.child(1) and panel.current_id() == 7
+    assert [item.text(0) for item in tree.selected_in_order()] == ["B", "A"]
+    panel._items[7].setSelected(True)
+    menu = panel._selection_menu(panel._selected_keys())
+    assert menu is not None
+    menu.actions()[0].trigger()
+    panel._delete_selection()
+    assert actions[-1] == ("dataset_preview", 7)
+
+    child_samples = panel._items[9].child(0)
+    child_samples.setExpanded(True)
+    panel._items[7].setSelected(False)
+    child_samples.child(0).setSelected(True)
+    menu = panel._selection_menu(panel._selected_keys())
+    assert menu is not None and len(menu.actions()) == 3
+    assert all(not action.isEnabled() for action in menu.actions())
+    panel.set_datasets(entries[1:])
+    assert tree.topLevelItem(0) is panel._items[9]
+    assert "parent.csv" in panel._items[9].toolTip(0)
 
 
 def test_dataset_catalog_actions_keep_their_target(app, monkeypatch):
@@ -703,7 +892,7 @@ def test_dataset_catalog_actions_keep_their_target(app, monkeypatch):
     panel.current_changed.connect(selection.append)
     panel.preview_requested.connect(lambda dataset_id: operations.append(("preview", dataset_id)))
     panel.manage_groups_requested.connect(lambda dataset_id: operations.append(("groups", dataset_id)))
-    panel.new_group_requested.connect(lambda dataset_id: operations.append(("create", dataset_id)))
+    panel.create_group_requested.connect(lambda dataset_id: operations.append(("create", dataset_id)))
     panel.delete_requested.connect(lambda dataset_id: operations.append(("delete", dataset_id)))
     QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=first_pos)
     assert panel.current_id() == 4 and not operations
@@ -744,14 +933,20 @@ def test_dataset_catalog_actions_keep_their_target(app, monkeypatch):
     monkeypatch.setattr(catalog, "QMenu", MenuProbe)
     monkeypatch.setattr(catalog, "QMessageBox", ConfirmationProbe)
     for key in ("common.data_preview", "catalog.manage_groups", "workspace.new_group_action", "catalog.delete_dataset"):
-        window.catalog_tabs.setCurrentWidget(window.dataset_list)
+        window.catalog_tabs.setCurrentWidget(window._dataset_page)
         panel.set_current(4)
         action_label = ui_text(key)
         tree.customContextMenuRequested.emit(second_pos)
+        if key == "workspace.new_group_action":
+            assert window.catalog_tabs.currentWidget() is window._dataset_page
+            assert panel.current_id() == 9
         if key == "catalog.manage_groups":
             assert window.catalog_tabs.currentWidget() is window.group_list
-            assert [button.text() for button in window.group_list.findChildren(QPushButton)] == [
+            assert panel.current_id() == 9
+            window.group_list.set_schemes(9, [])
+            assert [button.text() for button in window.group_list.findChildren(QPushButton) if not button.isHidden()] == [
                 ui_text("group_workbench.new"),
+                ui_text("group_scheme.new"),
             ]
 
     assert menu_targets == [9, 9, 9, 9]
@@ -894,7 +1089,13 @@ def test_dataset_multiselect_restores_focus_and_submits_one_batch(app, monkeypat
 
     click(7, Qt.KeyboardModifier.NoModifier)
     click(3, Qt.KeyboardModifier.ShiftModifier)
-    assert set(panel._selected_ids()) == {7, 9, 3} and panel.current_id() == 3
+    keys = panel._selected_keys()
+    assert {key[1] for key in keys if key[0] == "dataset"} == {7, 9, 3}
+    assert any(key[0] == "samples" for key in keys) and panel.current_id() == 3
+    assert panel._selection_menu(keys) is None and panel._selected_ids() == []
+    click(7, Qt.KeyboardModifier.NoModifier)
+    click(3, Qt.KeyboardModifier.ControlModifier)
+    click(9, Qt.KeyboardModifier.ControlModifier)
     click(9, Qt.KeyboardModifier.ControlModifier)
     assert panel.current_id() == 7
     panel.set_datasets(datasets)
@@ -925,28 +1126,143 @@ def test_dataset_multiselect_restores_focus_and_submits_one_batch(app, monkeypat
     assert panel.current_id() is None
 
 
+def test_group_scheme_directory_scopes_same_named_groups_and_preserves_selection(app, monkeypatch):
+    """按方案定位同名组，刷新保选，混选和跨方案组选区不能删除。"""
+    from plotlib_gui.view_types import GroupSchemeItem
+
+    panel = GroupList()
+    schemes: list[GroupSchemeItem] = [
+        {"name": "A", "groups": [{"name": "Control", "num": [1]}]},
+        {"name": "B", "groups": [{"name": "Control", "num": [8]}, {"name": "Stress", "num": [3, 8]}]},
+    ]
+    signals, prompts = [], []
+    panel.scheme_group_values_requested.connect(lambda *args: signals.append(("values", args)))
+    panel.delete_scheme_groups_requested.connect(lambda *args: signals.append(("delete_groups", args)))
+    panel.delete_schemes_requested.connect(lambda *args: signals.append(("delete_schemes", args)))
+    created = []
+    panel.new_group_in_scheme_requested.connect(lambda *args: created.append(args))
+    monkeypatch.setattr(catalog, "_confirmed_removal", lambda dialog: prompts.append(dialog.text()) or True)
+    panel.set_schemes(14, [])
+    assert not panel._new.isEnabled() and panel._new_scheme.isEnabled()
+    panel.set_schemes(14, schemes)
+    assert not panel._new.isEnabled()
+    panel._new.click()
+    panel.select_scheme("B")
+    tree = panel._scheme_tree
+    root = tree.topLevelItem(1)
+    assert root is not None and panel.current_scheme() == "B"
+    assert panel._new.isEnabled()
+    panel._new.click()
+    control, stress = root.child(0), root.child(1)
+    assert control is not None and stress is not None
+    tree.setCurrentItem(stress, 0, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+    panel._new.click()
+    assert created == [(14, "B"), (14, "B")]
+    control.setSelected(True)
+    root.setExpanded(False)
+    panel.set_schemes(14, schemes)
+    root = tree.topLevelItem(1)
+    assert root is not None and not root.isExpanded()
+    assert [item.text(0) for item in tree.selected_in_order()] == ["Control", "Stress"]
+    assert [panel._summary_members.item(row).data(catalog._SAMPLE_NUMBER_ROLE) for row in range(2)] == [8, 3]
+    menu = panel._scheme_menu()
+    assert menu is not None
+    menu.actions()[0].trigger()
+    QTest.keyClick(tree, Qt.Key.Key_Delete)
+    assert signals == [("values", (14, "B", ["Control", "Stress"])),
+                       ("delete_groups", (14, "B", ["Control", "Stress"]))]
+    other = tree.topLevelItem(0)
+    assert other is not None and (other_group := other.child(0)) is not None
+    other_group.setSelected(True)
+    QTest.keyClick(tree, Qt.Key.Key_Delete)
+    root.setSelected(True)
+    QTest.keyClick(tree, Qt.Key.Key_Delete)
+    assert len(prompts) == 1
+    panel.select_scheme("B")
+    other.setSelected(True)
+    QTest.keyClick(tree, Qt.Key.Key_Delete)
+    assert signals[-1] == ("delete_schemes", (14, ["A", "B"]))
+    panel.set_schemes(15, schemes)
+    assert panel.current_scheme() is None and tree.selectedItems() == [] and not panel._new.isEnabled()
+
+
+def test_group_scheme_button_leaves_room_for_the_label(app, monkeypatch):
+    """按主题实际提供的绘制区域检查中英文按钮文字。"""
+    for language in ("zh-CN", "en"):
+        monkeypatch.setattr(i18n, "_language", language)
+        panel = GroupList()
+        apply_theme(panel)
+        panel.resize(272, 380)
+        panel.set_schemes(14, [])
+        panel.show()
+        app.processEvents()
+        button = panel._new_scheme
+        option = QStyleOptionButton()
+        button.initStyleOption(option)
+        contents = button.style().subElementRect(QStyle.SubElement.SE_PushButtonContents, option, button)
+        metrics = button.fontMetrics()
+        assert contents.height() >= metrics.height()
+        assert contents.width() >= metrics.horizontalAdvance(button.text())
+        assert button.height() == panel._new.height()
+        panel.close()
+
+
+def test_group_preview_draws_heavier_rules_at_group_boundaries(app):
+    """成员去重后，只在开始显示下一组成员时画两像素粗线。"""
+    panel = GroupList()
+    apply_theme(panel)
+    panel.resize(272, 380)
+    panel.set_schemes(14, [{"name": "Reference", "groups": [
+        {"name": "First", "num": [0, 1]}, {"name": "Overlap", "num": [0]},
+        {"name": "Last", "num": [1, 2, 3]},
+    ]}])
+    tree = panel._scheme_tree
+    root = tree.topLevelItem(0)
+    assert root is not None
+    for i in range(root.childCount()):
+        root.child(i).setSelected(True)
+    panel.show()
+    app.processEvents()
+    members = panel._summary_members
+    assert [members.item(i).data(catalog._SAMPLE_NUMBER_ROLE) for i in range(members.count())] == [0, 1, 2, 3]
+    image = members.viewport().grab().toImage()
+    scale = image.devicePixelRatio()
+    x = int((members.viewport().width() - 4) * scale)
+    for i in range(members.count()):
+        top = members.visualItemRect(members.item(i)).top()
+        separator = [
+            image.pixelColor(x, int((top + offset + 0.5) * scale)).name() == "#64748b" for offset in range(3)
+        ]
+        assert separator == ([True, True, False] if i == 2 else [False, False, False])
+
+
 def test_group_multiselect_merges_summary_and_emits_ordered_names(app, monkeypatch):
     """组摘要按组序合并样品，刷新保选，切换数据集清除旧选区。"""
     panel = GroupList()
     groups: list[GroupItem] = [{"name": "Ref", "num": [8, 2], "linestyle": "solid"}, {"name": "Run", "num": [2, 6]}]
-    panel.set_groups(17, groups)
-    view = panel._list
-    view.setCurrentRow(1)
-    view.item(0).setSelected(True)
-    panel.set_groups(17, groups)
-    assert view.currentRow() == 1 and len(view.selectedItems()) == 2
+    schemes: list[GroupSchemeItem] = [{"name": "Scheme", "groups": groups}]
+    panel.set_schemes(17, schemes)
+    view = panel._scheme_tree
+    root = view.topLevelItem(0)
+    assert root is not None
+    view.setCurrentItem(root.child(1), 0, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+    root.child(0).setSelected(True)
+    panel.set_schemes(17, schemes)
+    root = view.topLevelItem(0)
+    assert root is not None and view.currentItem() is root.child(1) and len(view.selectedItems()) == 2
     assert [panel._summary_members.item(i).data(catalog._SAMPLE_NUMBER_ROLE) for i in range(3)] == [8, 2, 6]
     assert all(swatch.isHidden() for swatch in panel._style_swatches)
     previews, deletions, prompts = [], [], []
-    panel.values_many_requested.connect(lambda *args: previews.append(args))
-    panel.delete_many_requested.connect(lambda *args: deletions.append(args))
+    panel.scheme_group_values_requested.connect(lambda *args: previews.append(args))
+    panel.delete_scheme_groups_requested.connect(lambda *args: deletions.append(args))
     monkeypatch.setattr(catalog, "_confirmed_removal", lambda dialog: prompts.append(dialog.text()) or True)
-    menu = panel._groups_menu(17, ["Ref", "Run"])
+    menu = panel._scheme_menu()
+    assert menu is not None and menu.actions()[-1].text() == i18n.ui_count("groups.delete_many", 2)
     menu.actions()[0].trigger()
     QTest.keyClick(view, Qt.Key.Key_Delete)
-    assert previews == deletions == [(17, ["Ref", "Run"])]
+    assert previews == deletions == [(17, "Scheme", ["Ref", "Run"])]
     assert len(prompts) == 1 and "Ref" in prompts[0] and "Run" in prompts[0]
-    panel.set_groups(26, groups)
+    panel.set_schemes(26, schemes)
     assert not view.selectedItems()
 
 
@@ -1285,40 +1601,44 @@ def test_error_dialog_shows_summary_and_copies_the_unchanged_trace(app):
 
 
 def test_group_catalog_previews_and_targets_actions_for_the_selected_dataset(app, monkeypatch):
-    """摘要按组序显示成员，编辑、查看数值和删除都使用目标组。"""
+    """摘要按组序显示成员，编辑、查看数值和删除都使用目标方案及组。"""
     panel = GroupList()
     apply_theme(panel)
-    panel.set_groups(17, [{"name": "A & B", "num": [2, 5]}, {"name": "Many", "num": list(range(12))},
-                          *({"name": str(index), "num": [index]} for index in range(20))])
+    panel.set_schemes(17, [{"name": "Reference", "groups": [
+        {"name": "A & B", "num": [2, 5]}, {"name": "Many", "num": list(range(12))},
+        *({"name": str(index), "num": [index]} for index in range(20)),
+    ]}])
     panel.set_samples([{"id": 5, "name": "Run 5"}, {"id": 2, "name": "Run 2"}])
-    panel._list.setCurrentRow(0)
+    tree = panel._scheme_tree
+    root = tree.topLevelItem(0)
+    assert root is not None
+    item, many = root.child(0), root.child(1)
+    tree.setCurrentItem(item, 0, QItemSelectionModel.SelectionFlag.ClearAndSelect)
     panel.resize(260, 250)
     panel.show()
     app.processEvents()
-    scrollbar = panel._list.verticalScrollBar()
-    assert scrollbar.isVisible() and scrollbar.width() == 8
-    emitted = []
-    edits: list[tuple[int, str]] = []
-    values: list[tuple[int, str]] = []
-    creates: list[int] = []
-    panel.delete_requested.connect(lambda *args: emitted.append(args))
-    panel.edit_requested.connect(lambda dataset, name: edits.append((dataset, name)))
-    panel.values_requested.connect(lambda dataset, name: values.append((dataset, name)))
-    panel.new_group_requested.connect(creates.append)
+    assert tree.verticalScrollBar().isVisible()
+    emitted, edits, values, creates = [], [], [], []
+    panel.delete_scheme_groups_requested.connect(lambda *args: emitted.append(args))
+    panel.edit_group_in_scheme_requested.connect(lambda *args: edits.append(args))
+    panel.scheme_group_values_requested.connect(lambda *args: values.append(args))
+    panel.new_group_in_scheme_requested.connect(lambda *args: creates.append(args))
     assert [panel._summary_members.item(row).text() for row in range(2)] == ["2 · Run 2", "5 · Run 5"]
     assert panel._summary_members.height() == 52
-    QTest.keyClick(panel._list, Qt.Key.Key_Return)
-    assert edits == [(17, "A & B")]
-    menu = panel._group_menu(17, "1")
+    QTest.keyClick(tree, Qt.Key.Key_Return)
+    assert edits == [(17, "Reference", "A & B")]
+    tree.setCurrentItem(root.child(3), 0, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+    menu = panel._scheme_menu()
+    assert menu is not None
     next(action for action in menu.actions() if action.text() == ui_text("group_workbench.values")).trigger()
-    assert values == [(17, "1")]
+    assert values == [(17, "Reference", ["1"])]
     panel._new.click()
-    assert creates == [17]
+    assert creates == [(17, "Reference")]
     confirmed = False
 
     class ConfirmationProbe(QMessageBox):
         def exec(self):
-            assert "A & B" in self.text()
+            assert self.text() == ui_text("groups.delete_prompt", name="A & B")
             cancel = self.defaultButton()
             assert cancel is not None and cancel is self.escapeButton()
             assert self.buttonRole(cancel) == QMessageBox.ButtonRole.RejectRole
@@ -1327,38 +1647,48 @@ def test_group_catalog_previews_and_targets_actions_for_the_selected_dataset(app
             return self.result()
 
     monkeypatch.setattr(catalog, "QMessageBox", ConfirmationProbe)
-    item = panel._list.item(0)
-    row = panel._list.visualItemRect(item)
-    delete_rect = catalog._GroupRow.delete_rect(row)
-    assert delete_rect.size() == QSize(24, 24)
-    assert QRectF(delete_rect).center() == QPointF(row.right() + 1 - 18, QRectF(row).center().y())
-
-    delegate = panel._list.itemDelegate()
-    assert isinstance(delegate, catalog._GroupRow)
-    row = QRect(0, 0, 100, 54)
-    box = delegate.delete_rect(row)
-    image = QImage(row.size(), QImage.Format.Format_ARGB32_Premultiplied)
-    image.fill(Qt.GlobalColor.white)
-    with QPainter(image) as painter:
-        delegate._paint_delete(painter, row, selected=False, hovered=False)
-    ink = [(x, y) for x in range(box.left() + 2, box.right() - 1) for y in range(box.top() + 2, box.bottom() - 1)
-           if image.pixelColor(x, y).lightness() < 190]
-    assert min(x for x, _ in ink) + max(x for x, _ in ink) == box.left() + box.right()
-    assert min(y for _, y in ink) + max(y for _, y in ink) == box.top() + box.bottom()
-    point = delete_rect.center()
-    QTest.mouseMove(panel._list.viewport(), point)
-    assert panel._list.viewport().cursor().shape() == Qt.CursorShape.PointingHandCursor
-    QApplication.sendEvent(panel._list, QEvent(QEvent.Type.Leave))
-    assert panel._list.viewport().cursor().shape() != Qt.CursorShape.PointingHandCursor
-    QTest.mouseClick(panel._list.viewport(), Qt.MouseButton.LeftButton, pos=point)
+    tree.setCurrentItem(item, 0, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+    QTest.keyClick(tree, Qt.Key.Key_Delete)
     assert emitted == []
     confirmed = True
-    QTest.mouseClick(panel._list.viewport(), Qt.MouseButton.LeftButton, pos=point)
-    assert emitted == [(17, "A & B")]
-    panel._list.setCurrentRow(1)
+    QTest.keyClick(tree, Qt.Key.Key_Delete)
+    assert emitted == [(17, "Reference", ["A & B"])]
+    tree.setCurrentItem(many, 0, QItemSelectionModel.SelectionFlag.ClearAndSelect)
     app.processEvents()
     summary_bar = panel._summary_members.verticalScrollBar()
     assert panel._summary_members.height() == 96 and summary_bar.isVisible() and summary_bar.width() == 8
+
+
+def test_scheme_removal_uses_named_single_and_counted_multi_actions(app, monkeypatch):
+    """单删直呼方案或组名，多删菜单和确认框带数量。"""
+    panel = GroupList()
+    panel.set_schemes(17, [
+        {"name": "Reference", "groups": [{"name": "A", "num": [2]}, {"name": "B", "num": [5]}]},
+        {"name": "Other", "groups": []},
+    ])
+    tree = panel._scheme_tree
+    root, other = tree.topLevelItem(0), tree.topLevelItem(1)
+    assert root is not None and other is not None
+    panel.delete_schemes_requested.connect(lambda *_args: None)
+    panel.delete_scheme_groups_requested.connect(lambda *_args: None)
+    prompts = []
+    monkeypatch.setattr(catalog, "_confirmed_removal", lambda dialog: prompts.append(dialog.text()) or False)
+    for language in i18n.LANGUAGES:
+        monkeypatch.setattr(i18n, "_language", language)
+        for kind, first, second in (("groups", root.child(0), root.child(1)), ("group_scheme", root, other)):
+            assert first is not None and second is not None
+            tree.setCurrentItem(first, 0, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+            menu = panel._scheme_menu()
+            assert menu is not None
+            menu.actions()[-1].trigger()
+            assert prompts[-1] == ui_text(f"{kind}.delete_prompt", name=first.text(0))
+            second.setSelected(True)
+            menu = panel._scheme_menu()
+            assert menu is not None
+            title = i18n.ui_count(f"{kind}.delete_many", 2)
+            assert menu.actions()[-1].text() == title
+            menu.actions()[-1].trigger()
+            assert prompts[-1] == f"{title}\n\n{first.text(0)}\n{second.text(0)}"
 
 
 def test_menu_fields_align_with_combo_labels_and_keep_the_arrow(app):
@@ -1470,7 +1800,7 @@ def test_data_preview_multiselect_keeps_source_ids_and_resets_per_dataset(app):
 
 
 def test_workspace_shortcuts_fit_and_share_menu_state(app):
-    """快捷栏在最小窗口高度合适，并与菜单共用动作及状态。"""
+    """核对快捷栏、共享菜单状态及分组管理入口的跳转。"""
     window = MainWindow()
     window.resize(window.minimumSize())
     window.show()
@@ -1496,6 +1826,56 @@ def test_workspace_shortcuts_fit_and_share_menu_state(app):
     window.set_action_enabled("plot_line", True)
     line_button.click()
     assert plot_kinds == ["line"]
+
+    manage = window._actions["manage_groups"]
+    new_group = window._actions["new_group"]
+    window.catalog_tabs.setCurrentWidget(window.result_tree)
+    new_group.trigger()
+    assert window.catalog_tabs.currentWidget() is window._dataset_page
+    window.dataset_list.set_datasets([{"id": 7, "name": "Runs", "parent": None}])
+    window.dataset_list.set_current(7)
+    manage.trigger()
+    assert window.catalog_tabs.currentWidget() is window.group_list
+    assert window.dataset_list.current_id() == 7
+    group_button = toolbar.widgetForAction(new_group)
+    assert isinstance(group_button, QToolButton)
+    assert group_button.defaultAction() is new_group
+
+
+def test_new_group_entries_open_workbench_directly(app):
+    """快捷栏直接用当前或首套方案，右键在目标数据集缺方案时只请求草稿。"""
+    window = MainWindow()
+    window.dataset_list.set_datasets([{"id": 7, "name": "Runs A", "parent": None},
+                                      {"id": 9, "name": "Runs B", "parent": None}])
+    panel = window.group_list
+    schemes: dict[int, list[GroupSchemeItem]] = {
+        7: [{"name": "Reference", "groups": []}, {"name": "Experiment", "groups": []}],
+        9: [],
+    }
+    window.dataset_list.current_changed.connect(lambda dataset: panel.set_schemes(dataset, schemes[dataset]))
+    window.dataset_list.set_current(7)
+    panel.set_schemes(7, schemes[7])
+    opened, created = [], []
+    panel.new_group_in_scheme_requested.connect(lambda *args: opened.append(args))
+
+    panel.add_scheme_requested.connect(created.append)
+    tool = window.quick_toolbar.widgetForAction(window._actions["new_group"])
+    assert isinstance(tool, QToolButton)
+    window.catalog_tabs.setCurrentWidget(window.result_tree)
+    tool.click()
+    assert window.catalog_tabs.currentWidget() is window.result_tree
+    assert opened == [(7, "Reference")]
+    panel.select_scheme("Experiment")
+    tool.click()
+    assert opened[-1] == (7, "Experiment")
+
+    menu = window.dataset_list._dataset_menu(9)
+    next(action for action in menu.actions() if action.text() == ui_text("workspace.new_group_action")).trigger()
+    assert window.dataset_list.current_id() == 9 and window.catalog_tabs.currentWidget() is window.result_tree
+    assert created == [] and opened[-1] == (9, None)
+    assert panel._scheme_tree.topLevelItemCount() == 0
+    window._actions["manage_groups"].trigger()
+    assert window.catalog_tabs.currentWidget() is panel and len(opened) == 3
 
 
 def test_status_strip_retains_error_details_until_next_message(app):

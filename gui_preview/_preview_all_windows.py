@@ -51,16 +51,21 @@ _PREVIEWS = (
     ("success", "workspace-success", None),
     ("error", "workspace-error", None),
     ("dataset", "dataset-catalog", None),
+    ("dataset-tree", "dataset-sample-tree", None),
     ("import", "import", ImportDialog),
     ("groups", "groups", None),
+    ("group-schemes", "group-schemes", None),
     ("group-workbench", "group-workbench", GroupWorkbenchDialog),
     ("curve-line", "curve-line", CurvePlotForm),
     ("curve-scatter", "curve-scatter", CurvePlotForm),
     ("curve-plotly", "curve-plotly-accumulate", CurvePlotForm),
+    ("curve-schemes", "curve-schemes", CurvePlotForm),
     ("results", "results-and-figures", None),
     ("results-cascade", "figures-cascade", None),
     ("bar", "bar", BarPlotForm),
+    ("bar-schemes", "bar-schemes", BarPlotForm),
     ("edit-batch", "edit-batch", CurvePlotForm),
+    ("edit-bar-batch", "edit-bar-batch", BarPlotForm),
     ("edit-figure", "edit-figure", FigureEditDialog),
     ("edit-bar-figure", "edit-bar-figure", FigureEditDialog),
     ("edit-conflict", "edit-conflict", BatchEditConflictDialog),
@@ -146,20 +151,28 @@ def _capture_variants(window: MainWindow, state: str, capture: Callable[[str, QW
         for row in available:
             row.setSelected(True)
         _capture_menu(panel._datasets_menu(panel._selected_ids()), "dataset-multiselect-menu", capture)
+    elif state == "dataset-tree":
+        panel = window.dataset_list
+        if (menu := panel._selection_menu(panel._selected_keys())) is not None:
+            _capture_menu(menu, "dataset-sample-menu", capture)
     elif state == "groups":
-        group = window.group_list._selected_name()
-        if group is not None:
-            confirmation = window.group_list._delete_confirmation(group)
+        panel = window.group_list
+        tree = panel._scheme_tree
+        root = tree.topLevelItem(0)
+        if root is not None:
+            first, second = root.child(0), root.child(1)
+            assert first is not None and second is not None
+            confirmation = panel._scheme_removal_dialog("groups", [first.text(0)])
             confirmation.show()
             capture("group-delete-confirmation", confirmation)
             confirmation.reject()
             confirmation.deleteLater()
-        panel = window.group_list
-        panel._list.setCurrentRow(0, QItemSelectionModel.SelectionFlag.ClearAndSelect)
-        panel._list.item(1).setSelected(True)
-        capture("groups-multiselect-summary", window)
-        assert panel._dataset_id is not None
-        _capture_menu(panel._groups_menu(panel._dataset_id, panel._selected_names()), "groups-multiselect-menu", capture)
+            tree.setCurrentItem(first, 0, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+            second.setSelected(True)
+            capture("groups-multiselect-summary", window)
+            menu = panel._scheme_menu()
+            assert menu is not None
+            _capture_menu(menu, "groups-multiselect-menu", capture)
     elif state == "group-workbench":
         dialog = _child(window, GroupWorkbenchDialog)
         dialog.select_group("Dash example")
@@ -167,6 +180,9 @@ def _capture_variants(window: MainWindow, state: str, capture: Callable[[str, QW
         dialog.select_group(None)
         capture("group-workbench-new", dialog)
         _capture_sample_menu(dialog, "group-workbench-sample-menu", capture)
+        dialog.set_scheme(None)
+        dialog.set_groups({})
+        capture("group-workbench-new-scheme", dialog)
     elif state == "results":
         first_window, second_window = window.mdi_area.subWindowList()[:2]
         if isinstance(first_window, FigureWindow) and isinstance(second_window, FigureWindow):
@@ -321,10 +337,14 @@ def _capture_group_polish(app: QApplication, capture: Callable[[str, QWidget], N
     window.show()
     try:
         panel = window.group_list
-        panel.set_groups(1, [{"name": "Run series", "num": [0, 4, 1, 5, 2, 6, 3], "linestyle": "dash"}])
+        panel.set_schemes(1, [{"name": "Reference", "groups": [
+            {"name": "Run series", "num": [0, 4, 1, 5, 2, 6, 3], "linestyle": "dash"},
+        ]}])
         panel.set_samples([{"id": sample, "name": f"Run{sample} · AI_100uA_1h-rev-negative-repeat.csv"}
                            for sample in range(7)])
-        panel._list.setCurrentRow(0)
+        root = panel._scheme_tree.topLevelItem(0)
+        assert root is not None
+        panel._scheme_tree.setCurrentItem(root.child(0))
         app.processEvents()
         panel._summary_members.scrollToBottom()
         capture("groups-summary-scroll", window)
@@ -379,10 +399,16 @@ def _render_previews(app: QApplication, output: Path, *, compact: bool) -> list[
                 window.import_requested.emit()
             app.processEvents()
             if state == "groups":
-                _child(window, QListWidget, "groupList").setCurrentRow(0)
+                tree = window.group_list._scheme_tree
+                root = tree.topLevelItem(0)
+                assert root is not None
+                tree.setCurrentItem(root.child(0))
             widget = _child(window, dialog_type) if dialog_type is not None else window
-            if compact and state in ("appearance", "data-preview", "derive", "collect", "error-details", "group-workbench",
-                                     "edit-batch", "edit-figure", "edit-bar-figure"):
+            if compact and state in ("curve-schemes", "bar-schemes"):
+                minimum = widget.minimumSizeHint().expandedTo(widget.minimumSize())
+                widget.resize(minimum.width(), max(minimum.height(), 480))
+            elif compact and state in ("appearance", "data-preview", "derive", "collect", "error-details", "group-workbench",
+                                       "edit-batch", "edit-bar-batch", "edit-figure", "edit-bar-figure"):
                 widget.resize(widget.minimumSizeHint().expandedTo(widget.minimumSize()))
             capture(name, widget)
             _capture_variants(window, state, capture)

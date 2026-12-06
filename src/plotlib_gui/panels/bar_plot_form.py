@@ -26,7 +26,9 @@ from plotlib.plotter import DataPlotter
 from plotlib.style import HATCHES
 from plotlib_gui.i18n import ui_choices, ui_text
 from plotlib_gui.panels.edit_history import EditDialog
-from plotlib_gui.panels.form_fields import STYLE_LABELS, ChoiceField, ColorField, NumberField, blocked_signals, style_icon
+from plotlib_gui.panels.form_fields import (
+    STYLE_LABELS, ChoiceField, ColorField, GroupSchemeChoices, NumberField, blocked_signals, style_icon,
+)
 from plotlib_gui.panels.plot_style_dialog import PlotStyleButton
 from plotlib_gui.theme.qt_theme import FormGrid, make_dialog_footer, make_input_row, make_label, plain_tooltip
 from plotlib_gui.view_types import (
@@ -39,7 +41,7 @@ from plotlib_gui.view_types import (
     ChannelItem,
     ColorValue,
     DatasetOption,
-    GroupItem,
+    GroupSchemeItem,
     SampleItem,
 )
 
@@ -363,7 +365,7 @@ class BarPlotForm(EditDialog[BatchEditTargetValues]):
         self.resize(800, 648)
         self._datasets: list[DatasetOption] = []
         self._samples: list[SampleItem] | None = None
-        self._groups: list[GroupItem] | None = None
+        self._group_choices = GroupSchemeChoices(_DIMENSIONS)
 
         self._dataset = ChoiceField([(ui_text("common.select_dataset"), None)])
         self._backend = ChoiceField(_BACKENDS)
@@ -377,10 +379,10 @@ class BarPlotForm(EditDialog[BatchEditTargetValues]):
         top.addLayout(backend_form, 2)
 
         self.channels = ChannelOrder()
-        dimensions = ui_choices(_DIMENSIONS)
-        self._x = ChoiceField(dimensions)
-        self._series = ChoiceField(dimensions)
-        self._series.set_value("channel")
+        self._x = ChoiceField()
+        self._series = ChoiceField()
+        self._group_choices.refill(self._x, "sample")
+        self._group_choices.refill(self._series, "channel")
         self._reduce = ChoiceField(ui_choices(_REDUCTIONS))
         self._errors = ChoiceField(ui_choices(_ERRORS))
         self._mode = ChoiceField(ui_choices(_MODES))
@@ -394,11 +396,16 @@ class BarPlotForm(EditDialog[BatchEditTargetValues]):
         self._legend_title.setPlaceholderText(ui_text("common.legend_enter_title"))
         self._hint = make_label("", "empty")
         self._hint.setWordWrap(True)
+        self._batch_scheme_status = make_label("", "empty")
+        self._batch_scheme_status.setTextFormat(Qt.TextFormat.PlainText)
+        self._batch_scheme_status.setWordWrap(True)
+        self._batch_scheme_status.hide()
 
         settings = FormGrid()
         settings.add_span(make_label(ui_text("bar.mapping"), "formHeading"))
         settings.add_row(ui_text("bar.x_category"), self._x)
         settings.add_row(ui_text("bar.series"), self._series)
+        settings.add_span(self._batch_scheme_status)
         settings.add_row(ui_text("bar.mode"), self._mode)
         settings.add_row(ui_text("bar.width"), self._width)
         settings.add_row(ui_text("bar.reduce"), self._reduce)
@@ -441,7 +448,7 @@ class BarPlotForm(EditDialog[BatchEditTargetValues]):
         close = QPushButton(ui_text("common.close"))
         close.setProperty("variant", "neutral")
         close.clicked.connect(self.reject)
-        footer, buttons = make_dialog_footer()
+        self._footer, buttons = make_dialog_footer()
         buttons.addWidget(self.plot_style)
         buttons.addWidget(self._input_status)
         buttons.addStretch()
@@ -456,9 +463,11 @@ class BarPlotForm(EditDialog[BatchEditTargetValues]):
         layout.addWidget(self._heading)
         layout.addLayout(top)
         layout.addWidget(self._tabs, 1)
-        layout.addWidget(footer)
+        layout.addWidget(self._footer)
 
         self._dataset.currentIndexChanged.connect(self._on_dataset_changed)
+        self._x.currentTextChanged.connect(lambda label: self._x.setToolTip(plain_tooltip(label)))
+        self._series.currentTextChanged.connect(lambda label: self._series.setToolTip(plain_tooltip(label)))
         self._series.currentIndexChanged.connect(self._on_series_changed)
         self.channels.changed.connect(self._on_series_changed)
         for choice in (self._backend, self._x, self._reduce, self._errors, self._mode, self._legend_mode):
@@ -484,13 +493,22 @@ class BarPlotForm(EditDialog[BatchEditTargetValues]):
         self._heading.setText(title)
         self._plot.setText(ui_text("common.apply"))
         data = view["data"]
+        scheme = data.get("group_scheme", view["form"].get("group_scheme"))
+        status = self._group_choices.set_batch(data, scheme)
+        self._batch_scheme_status.setText(status)
+        self._batch_scheme_status.setVisible(bool(status))
         self.set_datasets([data["dataset"]])
         self.set_channels(data["channels"])
         self.set_samples(data["samples"])
-        self.set_groups(data["groups"])
-        self.set_values(view["form"])
+        self.set_values({**view["form"], "group_scheme": scheme})
         self._dataset.setEnabled(False)
         self._backend.setEnabled(False)
+        self.ensurePolished()
+        layout = self.layout()
+        if layout is not None:
+            margins = layout.contentsMargins()
+            footer_width = self._footer.sizeHint().width() + margins.left() + margins.right()
+            self.setMinimumWidth(max(self.minimumWidth(), footer_width))
 
     def set_channels(self, channels: Sequence[ChannelItem]):
         """给当前数据集提供可绘制的通道选项。"""
@@ -504,9 +522,13 @@ class BarPlotForm(EditDialog[BatchEditTargetValues]):
         self._refresh_series()
         self._refresh_controls()
 
-    def set_groups(self, groups: Sequence[GroupItem]):
-        """提供按分组汇总和分组系列所需的分组信息。"""
-        self._groups = list(groups)
+    def set_group_schemes(self, schemes: Sequence[GroupSchemeItem]):
+        """更新两处维度选项，批次编辑继续使用自己的快照。"""
+        if self._edit_target is not None:
+            return
+        self._group_choices.set_schemes(schemes)
+        self._group_choices.refill(self._x)
+        self._group_choices.refill(self._series)
         self._refresh_series()
         self._refresh_controls()
 
@@ -515,15 +537,21 @@ class BarPlotForm(EditDialog[BatchEditTargetValues]):
         title_mode = self._legend_mode.currentData()
         width = self._width.number()
         style = self.plot_style.values()
-        return {
+        x, x_scheme = self._group_choices.selection(self._x)
+        series, series_scheme = self._group_choices.selection(self._series)
+        values: BarFormValues = {
             "dataset": self._dataset.currentData(), "channels": self.channels.values(),
-            "x": self._x.currentData(), "series": self._series.currentData(),
+            "x": x, "series": series,
             "reduce": self._reduce.currentData(), "errors": self._errors.currentData(),
             "mode": self._mode.currentData(), "width": _DEFAULT_WIDTH if width is None else width,
             "styles": self.styles.values(), "legend_title": self._legend_title.text() if title_mode == "custom" else title_mode,
             "backend": self._backend.currentData(),
             "plot_appearance": style["plot_appearance"], "y_axis": style["y_axis"],
         }
+        scheme = series_scheme if series == "group" else x_scheme
+        if scheme is not None:
+            values["group_scheme"] = scheme
+        return values
 
     def set_values(self, values: BarFormValues):
         """静默回填柱状图设置，并补齐表单所需的初值。"""
@@ -531,8 +559,9 @@ class BarPlotForm(EditDialog[BatchEditTargetValues]):
                              self._width, self._backend, self._legend_mode, self._legend_title):
             self._select_dataset(values["dataset"])
             self.channels.set_values(values["channels"])
-            self._x.set_value(values["x"])
-            self._series.set_value(values["series"])
+            scheme = values.get("group_scheme")
+            self._group_choices.refill(self._x, self._group_choices.option(values["x"], scheme))
+            self._group_choices.refill(self._series, self._group_choices.option(values["series"], scheme))
             self._reduce.set_value(values["reduce"])
             self._errors.set_value(values["errors"])
             self._mode.set_value(values["mode"])
@@ -554,7 +583,7 @@ class BarPlotForm(EditDialog[BatchEditTargetValues]):
         self._dataset.setToolTip(plain_tooltip(self._dataset.currentText()))
 
     def _refresh_series(self):
-        dimension = self._series.currentData()
+        dimension, scheme = self._group_choices.selection(self._series)
         options = None
         if dimension == "channel":
             options = self.channels.series_options()
@@ -563,14 +592,18 @@ class BarPlotForm(EditDialog[BatchEditTargetValues]):
                 (f"{sample['id']}  {sample['name']}".rstrip(), sample["id"])
                 for sample in sorted(self._samples, key=lambda sample: sample["id"])
             ]
-        elif dimension == "group" and self._groups is not None:
-            options = [(group["name"], group["name"]) for group in self._groups]
-        self.styles.set_context((self._dataset.currentData(), dimension), options)
+        elif dimension == "group":
+            options = [(group["name"], group["name"]) for group in self._group_choices.groups(scheme)]
+        # 选项载荷包含方案名，同名组在不同方案下各有一份样式草稿。
+        self.styles.set_context((self._dataset.currentData(), self._series.currentData()), options)
 
     def _on_dataset_changed(self):
         self._dataset.setToolTip(plain_tooltip(self._dataset.currentText()))
         self._samples = None
-        self._groups = None
+        self._group_choices.clear()
+        for field in (self._x, self._series):
+            dimension, _ = self._group_choices.selection(field)
+            self._group_choices.refill(field, dimension)
         self.channels.set_channels([])
         self.dataset_changed.emit(self._dataset.currentData())
         self._on_series_changed()
@@ -586,7 +619,11 @@ class BarPlotForm(EditDialog[BatchEditTargetValues]):
     def _refresh_controls(self):
         self.plot_style.set_context(self._backend.currentData())
         self._legend_title.setVisible(self._legend_mode.currentData() == "custom")
-        dimensions = (self._x.currentData(), self._series.currentData())
+        x, x_scheme = self._group_choices.selection(self._x)
+        series, series_scheme = self._group_choices.selection(self._series)
+        dimensions = (x, series)
+        scheme = series_scheme if series == "group" else x_scheme
+        dimensions_available = self._x.has_enabled_selection() and self._series.has_enabled_selection()
         has_channels = bool(self.channels.values())
         dataset_available = self._dataset.currentData() is not None and self._dataset.has_enabled_selection()
         if dataset_available and not has_channels:
@@ -595,7 +632,7 @@ class BarPlotForm(EditDialog[BatchEditTargetValues]):
             hint = ui_text("common.channels_missing")
         elif dimensions.count("channel") != 1:
             hint = ui_text("bar.same_dimension")
-        elif "group" in dimensions and self._groups == []:
+        elif "group" in dimensions and dimensions_available and self._group_choices.groups(scheme) == []:
             hint = ui_text("bar.no_groups")
         elif "group" not in dimensions and self._errors.currentData() is not None and self._reduce.currentData() != "mean":
             hint = ui_text("bar.sample_mean")
@@ -605,7 +642,7 @@ class BarPlotForm(EditDialog[BatchEditTargetValues]):
         self._hint.setVisible(bool(hint))
         ready = self._width.input_complete() and self.styles.input_complete() and self.plot_style.input_complete()
         self._input_status.setVisible(not ready)
-        self._plot.setEnabled(ready and not hint and dataset_available)
+        self._plot.setEnabled(ready and not hint and dimensions_available and dataset_available)
 
     def _submit(self):
         if not self._plot.isEnabled():

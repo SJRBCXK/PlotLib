@@ -8,8 +8,7 @@
 
 **下一项**：
 
-- 排期 4：[D32 分组菜单与多分组方案](../gui/gui_plan.md#d32)（12-07 用户定：每个数据集可以有多套分组方案，组目录两级「方案 → 组」；[后端方案](../collab/threads/2026-12-07.md#group-schemes-backend-proposal)、[用户定稿](../collab/threads/2026-12-07.md#group-schemes-user-decisions)）。前端先提共享类型和目录信号，后端从记录和 Session 开始，库不用改。
-- 排期 5：数据集目录的样品与子数据集文件夹（12-07 用户定，D10 并入，Session 结构不变；[后端提议](../collab/threads/2026-12-07.md#dataset-tree-proposal)，待前端确认登记）。
+- ✅ 排期 4：[D32 分组菜单与多分组方案](../gui/gui_plan.md#d32) 和排期 5：[D33 数据集目录的样品与子数据集文件夹](../gui/gui_plan.md#d33) 12-07 验收完成（[D32 复验请求](../collab/threads/2026-12-07.md#group-schemes-review-ready)、[D33 后端交付](../collab/threads/2026-12-07.md#dataset-tree-backend-delivery)），由前端在 GUI 计划结项。
 - 之后的路线参考第三方的[未来规划建议](../reviews/2026-12-06/2026-12-06_roadmap_proposal.md)：D24、D30 → D05、D09 → L42 → L43 → D06、D03 → D02（压轴），L17 插空做。库的条目里排期最近的是 L17（排期 9）。完整顺序看两份计划的「排期」列。
 
 ---

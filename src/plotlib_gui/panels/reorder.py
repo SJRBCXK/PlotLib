@@ -378,6 +378,17 @@ class ReorderDialog(QDialog):
         self._natural = order.copy()
         self._refresh()
 
+    def preselect_samples(self, ids: Sequence[int]):
+        """按传入的实际样品号顺序排在前面并勾选，忽略重复和未知编号。
+
+        其余样品取消勾选并保留相对顺序，用户仍可调整重排顺序和选区。
+        """
+        checked = dict.fromkeys(sample for sample in ids if sample in self._names)
+        order = [*checked, *(sample for sample in self._ordered_samples() if sample not in checked)]
+        self._before_sort = None
+        self._set_order(order)
+        self._check_samples(checked, select=True)
+
     def set_group_planner(self, planner: GroupPlanner):
         """注入按父样品号切分的配置生成回调。"""
         self._planner = planner
@@ -451,11 +462,20 @@ class ReorderDialog(QDialog):
         checked = any(item.checkState() != Qt.CheckState.Checked for item in items)
         self._set_check_state(items, checked)
 
-    def _check_samples(self, ids: Iterable[int]):
+    def _check_samples(self, ids: Iterable[int], *, select: bool = False):
         wanted = set(ids)
         with QSignalBlocker(self._sample_list):
+            first = None
             for item in self._sample_items():
-                item.setCheckState(Qt.CheckState.Checked if self._sample_id(item) in wanted else Qt.CheckState.Unchecked)
+                checked = self._sample_id(item) in wanted
+                item.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+                if select:
+                    item.setSelected(checked)
+                    if checked and first is None:
+                        first = item
+            if first is not None:
+                self._sample_list.setCurrentItem(first, QItemSelectionModel.SelectionFlag.NoUpdate)
+                self._sample_list.scrollToItem(first)
         self._refresh()
 
     def _order_changed(self):
@@ -708,14 +728,18 @@ class _GroupNameDelegate(QStyledItemDelegate):
 
 
 class GroupWorkbenchDialog(ReorderDialog):
-    """编辑当前数据集的整份有序分组，交给接线层一次保存。"""
+    """维护指定数据集及分组方案的有序草稿，交给接线层一次保存。
 
-    save_requested = Signal(int, object)
+    方案名为 ``None`` 时编辑待创建的草稿。应用已保存配置或切换绑定时，由接线层重新加载草稿。
+    """
+
+    save_scheme_requested = Signal(int, object, object)  # 数据集编号、方案名或 None、完整配置
     _is_workbench = True
 
     def __init__(self, parent: QWidget | None = None):
         self._saved: GroupConfigValues = {}
         self._dash_group: _DraftGroup | None = None
+        self._scheme: str | None = None
         super().__init__(parent)
         self.setMinimumSize(955, 660)
         self.resize(1080, 690)
@@ -811,7 +835,21 @@ class GroupWorkbenchDialog(ReorderDialog):
         """切换绑定时清空旧分组。同一编号只更新标题。"""
         if dataset_id != self._dataset:
             self._saved.clear()
+            self._scheme = None
         super().set_dataset(dataset_id, name)
+        self._update_source()
+
+    def set_scheme(self, name: str | None):
+        """在绑定数据集后指定方案。None 表示保存时新建方案。"""
+        self._scheme = name
+        self._update_source()
+
+    def _update_source(self):
+        if self._dataset is None:
+            self._source.set_full_text("")
+            return
+        scheme = self._scheme if self._scheme is not None else ui_text("group_scheme.new")
+        self._source.set_full_text(ui_text("group_workbench.source", dataset=self._dataset_name, scheme=scheme))
 
     def set_groups(self, config: GroupConfigValues):
         """以保存结果重新建立底稿，优先保留当前选中的组。"""
@@ -834,6 +872,10 @@ class GroupWorkbenchDialog(ReorderDialog):
             self._check_ungrouped()
             self._sample_list.setFocus()
         self._fill_group_styles()
+
+    def preselect_samples(self, ids: Sequence[int]):
+        """替换样品勾选并定位列表中的首个勾选项，保留样品和组内顺序。"""
+        self._check_samples(ids, select=True)
 
     def has_changes(self) -> bool:
         """比较组序、成员序、已知样式和配置键。"""
@@ -1101,4 +1143,4 @@ class GroupWorkbenchDialog(ReorderDialog):
         self._commit_group_name()
         if self._dataset is not None and self._submit.isEnabled():
             config = {group.name: deepcopy(group.options) for group in self._draft}
-            self.save_requested.emit(self._dataset, config)
+            self.save_scheme_requested.emit(self._dataset, self._scheme, config)

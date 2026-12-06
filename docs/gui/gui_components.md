@@ -108,11 +108,11 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 - **菜单**：
   - 文件：打开工程…（`*.plb`）、保存工程、工程另存为…、导出当前图…、退出（工程和导出在 G4 之后接通）；
   - 数据：导入数据…（打开 3.2 的导入对话框）、数据预览（第二批，3.16）；
-  - 分组：批量编组…；
+  - 分组：管理分组、新建分组；
   - 绘图：折线图…、散点图…、柱状图…：各打开对应的绘图设置窗口（3.6、3.13），折线图和散点图打开的是同一个曲线图设置，只是新图层的默认画法不同；
     设置窗口里的「绘制」按钮才真正提交；
   - 视图：层叠窗口、平铺窗口、关闭全部窗口。层叠按绘图区可用大小排布可见图窗，优先露出标题栏，保留最小化停靠区和活动图窗。后排图窗可点击标题栏激活。
-- **快捷栏**：菜单下方一行，与目录页签等高，提供导入数据、数据预览、批量编组、折线图、散点图和柱状图。按钮和菜单共用同一个 `QAction`，可用状态同步。
+- **快捷栏**：菜单下方一行，与目录页签等高，提供导入数据、数据预览、新建分组、折线图、散点图和柱状图。按钮和菜单共用同一个 `QAction`，可用状态同步。
 - **左栏**：「数据集 / 组 / 图形」三个页签都是目录。数据集页按来源层级列出**数据集名称**（3.2），组页显示选中数据集上的分组（3.4），
   图形页显示绘图结果（3.9）。**支持多个数据集并存**（用户 11-27 定）：导入的数据和以后处理产生的子数据集都是独立的数据集，导入不会替换已有的。
 - **中央**：`QMdiArea`，装图窗（3.8）。
@@ -127,15 +127,17 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 
 - `ImportDialog`：选文件（路径）、**每个样品占几列**（整数，≥ 2，含样品名那一列；读数据必须要这个数）。点「导入」后发出
   `open_requested(path: str, columns_per_sample: int)`，主窗口以 `open_data_requested(path, columns_per_sample)` 转发。取消不发请求。导入的结果是**新增**一个数据集。
-- `DataSetList` 用树形目录显示数据集名称。导入的数据在顶层，处理结果挂在来源下面。
-  定稿接口 `set_datasets(datasets: Sequence[DatasetItem])` 接收 `id`、`name` 和必填的 `parent`。导入条目的 `parent` 为 `None`，派生条目保留来源数据集的编号。父项已删除时，派生条目显示在顶层。
+- `DataSetList` 在每个数据集下固定显示「样品」和「子数据集」文件夹。导入的数据在顶层，派生数据集收在父项的「子数据集」文件夹。
+- 数据集名用 13 px 半粗体。容器行用浅底、线性图标与右对齐的等宽计数。样品行和分组摘要共用固定宽度的编号徽标，名称右端省略。悬停提示保留完整名称，容器计数和样品编号也可通过无障碍文本读取。
+  `set_datasets(datasets: Sequence[DatasetItem])` 接收 `id`、`name` 和 `parent`。导入条目的 `parent` 为 `None`，派生条目保留父编号。父项已删除时，派生条目显示在顶层。
+  可省的 `samples` 提供有序样品列表，展开时才生成样品行。空列表显示 `(0)`，缺省时不显示样品数。
   可选的 `source` 显示在悬停提示第二行。导入条目传文件路径，派生条目传父数据集名称。
-- `set_current(id)` 静默设为单选。用户切换活动数据集时发出 `current_changed(id)`，接线层据此刷新组页。活动项取选区内的当前行，必要时回退到目录顺序第一项。刷新按编号保留仍存在的选区和焦点。
-- 双击或回车预览对应数据集。单选菜单沿用 `preview_requested(dataset_id)`、`manage_groups_requested(dataset_id)`、`new_group_requested(dataset_id)` 和 `delete_requested(dataset_id)`。多选菜单确认后发出 `delete_many_requested(dataset_ids)`。右键在选区内保选，点到选区外则单选该行。 [数据集目录交互](gui_plan.md#数据集目录交互已接通)
+- `set_current(id)` 静默设为单选。`current_id()` 取活动行所归属的数据集；切换时发出 `current_changed(id)`。刷新恢复仍存在的展开状态、选区及焦点。右键在选区内保选，点到选区外则单选该行。
+- 双击样品行打开数值预览。同一数据集中的纯样品选区可从右键菜单查看数值、编组或派生，三项操作都在目标窗口中预选样品。选区包含同一数据集的多种节点时，可预览整个数据集。只有纯数据集选区可删除。 [D33 接口](gui_plan.md#d33-detail)
 
 #### 3.3 样品表 `SampleTable`（独立组件）
 
-组件已实现，放置位置待定。
+组件用于总预览。主窗口的样品入口见 [D33 数据集目录](gui_plan.md#d33-detail)。
 
 - 显示样品和通道的**元数据**，不显示数值（数值预览在第二批，3.16）：每行一个样品，列为样品号、样品名，后面每个通道一列显示该通道的列标题（含单位）。
   `set_samples(samples: list[dict])`，元素如 `{'id': 3, 'name': 'S3'}`；`set_channels(channels: list[dict])`，元素如 `{'id': 1, 'unit': "Zs'(ohm)"}`。
@@ -145,15 +147,15 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 
 #### 3.4 分组列表 `GroupList`（组页，显示选中数据集上的分组）
 
-每个数据集有自己的一套分组，互不通用（库里的 `Group` 必须建在同一个数据集上）。
+每个数据集可以有零套或多套分组方案。每套方案属于一个数据集。
 
-- 显示：每行一个分组：组名、样品号列表、样式小样（颜色色块、线型、标记、纹理，没写的不显示）。
-  `set_groups(dataset_id: int | None, groups: Sequence[GroupItem])`，组件记住这个编号。条目如 `{'name': 'A', 'num': [0, 3], 'color': '#1e40af', 'linestyle': 'dash'}`，默认样式可省略。
-  传 `None` 表示目录里没有选中数据集，此时禁用分组按钮。
-  刚由分组计算（`Group.apply`）等处理得到的子数据集没有分组，显示为空列表即可。
-- 单选时固定摘要显示组名、成员数和样式小样，成员按保存顺序显示编号和样品名。多选时摘要显示组数和去重后的样品数，按目录组序和组内成员序列出样品，样式小样只在单选时显示。长名称可悬停看全文，成员较多时用 8 px 滚动条。
-- 双击或回车编辑当前组，行尾 × 删除对应组。多选菜单提供查看所选组数值和删除所选组，发送活动数据集和按目录排列的组名。右键在选区内保选，点到选区外则单选该行。Delete 键作用于选区。
+- `set_schemes(dataset_id, schemes)` 回填方案和分组两级树。组行显示名称、样品号列表与指定的样式小样。组条目如 `{'name': 'A', 'num': [0, 3], 'linestyle': 'dash'}`。
+  `dataset_id=None` 表示没有选中数据集。
+- 单选时固定摘要显示组名、成员数和样式小样，成员按保存顺序显示编号和样品名。多选时摘要显示组数和去重后的样品数，按目录组序和组内成员序列出样品，用粗线标出下一组实际显示的首个样品。样式小样只在单选时显示。长名称可悬停看全文，成员较多时用 8 px 滚动条。
+- 双击或回车编辑当前方案或组。删除和查看数值通过右键菜单，Delete 键删除选区。单删确认框显示名称，多选删除菜单和确认框显示数量。
+  同一方案的纯组选区可一起查看数值或删除；纯方案选区可一起删除。右键在选区内保选，点到选区外则单选该行。
 - 底部「＋ 新建分组」、数据集右键菜单、顶栏和分组主菜单共用编组入口。没有选中数据集时隐藏目录里的新建按钮。
+- 顶部「分组 → 管理分组」切到当前数据集的组目录。当前没有数据集时，切到「数据集」页供选择。
 - 删除分组先确认，默认和 Esc 均为取消。确认只移除分组配置，样品留在当前数据集中。
 - 批量删除的清单超过 8 项时，「详情」展开全部目标，「收起详情」恢复预览。数据集和批次目录也复用此确认框。
 
@@ -264,7 +266,7 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 | `styles` | 「系列样式」页设置填充、描边、纹理、误差棒颜色和线宽，以及端帽半长。定稿接口提交形如 `[(1, {'hatch': 'slash'}), (4, {'edge_width': 0.5})]`。样品号和通道号保留为整数，组名保留为字符串。 |
 | `legend_title`、`backend` | 同 3.6 |
 
-接线层用 `set_channels(channels)`、`set_samples(samples)` 和 `set_groups(groups)` 提供当前数据集的选项。表单回填时由接线层主动提供选项，用户切换数据集时发出 `dataset_changed(dataset_id)`。通道顺序随草稿保留，选中通道缺失时标记并禁用「绘制」。各数据集和系列维度分别保留样式草稿，只提交当前系列中有设置的条目。
+接线层用 `set_channels(channels)`、`set_samples(samples)` 和 `set_group_schemes(schemes)` 提供当前数据集的选项。表单回填时由接线层主动提供选项，用户切换数据集时发出 `dataset_changed(dataset_id)`。通道顺序随草稿保留，选中通道缺失时标记并禁用「绘制」。各数据集、系列维度和分组方案分别保留样式草稿，只提交当前系列中有设置的条目。
 
 #### 3.14 导出对话框 `ExportDialog`
 
@@ -359,12 +361,12 @@ G4.5b 定义窗口状态三态，G4.5f 接入隐藏窗口及其目录显示。�
 
 ### 统一编组工作台 R6
 
-- `GroupWorkbenchDialog` 复用重排组件的候选顺序、批量划分和样品数值预览。接线层依次设置目标数据集、样品、自然顺序、编组回调和预览数据，再用 `set_groups(config: GroupConfigValues)` 回填该数据集的有序完整配置。工作台保留自定义键和已有组样式。重新载入后清除草稿修改状态，优先保留当前选中的组。
+- `GroupWorkbenchDialog` 复用重排组件的候选顺序、批量划分和样品数值预览。接线层设置目标数据集、样品、自然顺序、编组回调和预览数据，再用 `set_scheme(name)` 绑定方案，`set_groups(config: GroupConfigValues)` 回填该方案的有序完整配置。右上角同时显示数据集和方案，待创建时显示「新建分组方案」。重新载入后清除草稿修改状态，优先保留当前组选中项。
 - `select_group(name: str | None)` 定位已有组并勾选它的成员。传 `None` 时进入新建，聚焦候选列表并勾选未分组样品。同一工作台载入时切组保留整份草稿。
 - 定位已有组、进入新建或选择「仅勾选未分组」后，列表滚动到首个勾选样品并高亮。工作台的「查看数值…」默认查看全部勾选样品和通道，清除勾选后回退至当前高亮样品。可以在打开的数值窗口中继续选择其他样品。
 - `has_changes() -> bool` 检查有序分组配置是否变动。`confirm_discard() -> bool` 在有改动时询问是否放弃，调用方负责换绑。用户关窗或按 Esc 时也沿用这一确认。绑定的数据集被删时，接线层先调用 `set_dataset(None, "")` 清空绑定，再关闭窗口。
-- `save_requested(dataset_id, config)` 采用 `Signal(int, object)`，发送按表格行序排列的完整配置。工作台等待接线层回读，保存失败时保留草稿。成功后接线层用新配置调用 `set_groups` 并更新底稿。
-- `GroupList.set_samples(samples: Sequence[SampleItem])` 在 `set_groups(dataset_id, groups)` 之后调用，给固定摘要补全当前数据集的样品名。右键「查看该组数值」发出 `values_requested(dataset_id, name)`，双击和回车沿用 `edit_requested`。底部「＋ 新建分组」发出 `new_group_requested(dataset_id)`，与数据集目录的新建信号走同一入口。
+- `save_scheme_requested(dataset_id, scheme, config)` 采用 `Signal(int, object, object)`，发送方案名或 `None` 和按表格行序排列的完整配置。首次保存成功后接线绑定新方案并回读底稿；保存失败时保留草稿。
+- `GroupList.set_samples(samples: Sequence[SampleItem])` 在 `set_schemes(dataset_id, schemes)` 之后调用，给摘要补全样品名。查看数值发出 `scheme_group_values_requested(dataset_id, scheme, names)`，编辑和删除也携带所属方案名。
 - `DataPreview.set_selected_samples(ids: Iterable[int])` 在列元数据回填后使用，勾选指定样品及全部通道。样品编号按当前数据集中的可用项过滤。
 
 **绘图表单与嵌套样式**
@@ -452,6 +454,22 @@ C2 目录接线已完成。批量窗口键 `ResultWindowKey` 为 `(batch_id, fig
 | `FigureEditDialog` | `select_section(section)` 切换已有草稿的页面。公共大类为 `page`、`axes`、`appearance`，曲线图追加 `members`、`curves`，柱图追加 `bars`。缺少对应页时静默忽略。 |
 
 组配置的标记可用 `"none"`，绘制折线时关闭标记，投影到散点时使用默认标记。显式散点样式沿用原标记集合。编组工作台随 U9 开放「无」并显示提示。
+
+### D32 多分组方案接口
+
+- `GroupSchemeItem` 包含方案名 `name` 和有序组条目 `groups`。组目录通过 `GroupList.set_schemes(dataset_id, schemes)` 启用两级树，`current_scheme()` 取焦点所属方案，`select_scheme(name)` 展开并定位方案。组动作带方案名，两个方案里的同名组分别处理。
+- 顶部菜单、快捷栏和数据集右键的「新建分组」直接打开编组工作台，保留当前目录页。优先沿用选中的方案，其次使用第一套。没有方案时，`new_group_in_scheme_requested(int, object)` 的第二项传 `None`，首次成功保存才创建方案。组页内的「新建分组」在选中方案或其子组后启用。
+- `GroupWorkbenchDialog` 先接收数据集，再用 `set_scheme(name)` 绑定方案。保存通过 `save_scheme_requested` 发送数据集编号、方案名和完整配置。方案名为 `None` 时，接线在首次保存时创建方案。同一数据集下更新绑定名保留草稿。
+- `CurvePlotForm.set_group_schemes(schemes)` 更新分图选项，`BarPlotForm.set_group_schemes(schemes)` 更新 X 轴与系列选项。按方案绘图时，载荷保留原有 `group` 维度并携带 `group_scheme`。方案被移除后保留禁用项，直到用户另选；柱图系列的草稿按数据集、维度和方案保存。
+- 批次表单通过 `set_batch_view` 使用 `data.group_scheme` 和 `data.groups`。有方案名时只显示该批次锁定的方案；没有方案名时隐藏分组选项。批次表单忽略实时目录刷新。
+
+动作签名与后端接法见 [D32 接口交付](../collab/threads/2026-12-07.md#group-schemes-frontend-contract-delivery)与[表单交付](../collab/threads/2026-12-07.md#group-schemes-frontend-step4)。
+
+### D33 数据集目录与样品动作
+
+- `DatasetItem.samples` 可省，元素为 `SampleItem`。界面保留列表顺序，操作用实际样品号。
+- `samples_preview_requested(int, list)`、`samples_group_requested(int, list)` 和 `samples_derive_requested(int, list)` 分别请求预览、编组和派生。第一个参数是所属数据集编号，第二个是按目录顺序去重的样品号。
+- 回填对话框样品后，`ReorderDialog.preselect_samples(ids)` 按传入顺序排出所选样品，`GroupWorkbenchDialog.preselect_samples(ids)` 只更新勾选与定位，保留已有样品及组内成员顺序。
 
 ## 5. 界面文案与多语言
 

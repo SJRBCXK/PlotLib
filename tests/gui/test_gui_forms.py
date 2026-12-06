@@ -33,6 +33,7 @@ def test_requests_round_trip_through_form_values():
     curves = [
         CurveRequest(dataset_id=1),
         CurveRequest(dataset_id=2, backend='plotly', accumulate=True, legend_title=None, by='group', merge_groups=True,
+                     group_scheme='分组方案 2',
                      layers=(Layer(0, 1),
                              Layer(0, 2, kind='scatter', side='right', neglog_y=True,
                                    mapping=ScatterMap(color=1, size=None, size_range=(3.0, 9.0)))),
@@ -51,7 +52,8 @@ def test_requests_round_trip_through_form_values():
     ]
     bars = [
         BarRequest(dataset_id=1, reduce='mean'),
-        BarRequest(dataset_id=2, channels=(2, 1), x='group', series='channel', reduce='median', errors='sem',
+        BarRequest(dataset_id=2, channels=(2, 1), x='group', series='channel', group_scheme='对照方案',
+                   reduce='median', errors='sem',
                    mode='stack', width=0.5, legend_title='通道',
                    styles=((2, BarStyle(color=(0, 128, 255), edge_width=0.0, hatch='slash')),
                            (1, BarStyle(error_color='black', capsize=3.0))),
@@ -77,6 +79,10 @@ def test_requests_round_trip_through_form_values():
                                                     'title': None}
     assert curve_values(curves[0])['plot_appearance'].get('lines') == {}       # 嵌套样式总是给出，可能为空
     assert curve_values(curves[0]).get('accumulate') is False                   # 可省的开关也总是写出
+    assert 'group_scheme' in bar_values(bars[0]) and curve_values(curves[0]).get('group_scheme') is None
+    old_curve, old_bar = curve_values(curves[1]), bar_values(bars[1])            # 旧表单没有这个键，按 None 处理
+    del old_curve['group_scheme'], old_bar['group_scheme']
+    assert curve_request(old_curve).group_scheme is None and bar_request(old_bar).group_scheme is None
     assert bar_values(bars[1])['styles'][0] == (2, {'color': [0, 128, 255], 'edge_width': 0.0, 'hatch': 'slash'})
 
 

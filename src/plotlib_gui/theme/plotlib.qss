@@ -344,8 +344,8 @@ QWidget[role="catalogPage"], QLabel[role="canvasPlaceholder"] {
     background-color: #f8fafc;
 }
 
-QTreeWidget#datasetTree, QTreeWidget#resultTree, QTableView#sampleTable, QTableView#dataPreviewTable,
-QListWidget#groupList, QListWidget#layerOrder, QListWidget#barChannelOrder, QListWidget#editTargets,
+QTreeWidget#datasetTree, QTreeWidget#resultTree, QTreeWidget#groupSchemeTree, QTableView#sampleTable, QTableView#dataPreviewTable,
+QListWidget#layerOrder, QListWidget#barChannelOrder, QListWidget#editTargets,
 QListWidget[role="reorderChecklist"], QTableWidget[role="reorderTable"], QTableWidget[role="collectChannels"] {
     background-color: #f8fafc;
     border: 1px solid #e5e7eb;
@@ -380,14 +380,14 @@ QListWidget#appearanceSections::item {
     padding: 0 8px;
 }
 
-QTreeWidget#datasetTree:focus, QTreeWidget#resultTree:focus, QTableView#dataPreviewTable:focus,
-QListWidget#groupList:focus, QListWidget#layerOrder:focus, QListWidget#barChannelOrder:focus, QListWidget#editTargets:focus,
+QTreeWidget#datasetTree:focus, QTreeWidget#resultTree:focus, QTreeWidget#groupSchemeTree:focus, QTableView#dataPreviewTable:focus,
+QListWidget#layerOrder:focus, QListWidget#barChannelOrder:focus, QListWidget#editTargets:focus,
 QListWidget[role="reorderChecklist"]:focus, QTableWidget[role="reorderTable"]:focus,
 QTableWidget[role="collectChannels"]:focus {
     border-color: #3b82f6;
 }
 
-QTreeWidget#datasetTree::item, QTreeWidget#resultTree::item,
+QTreeWidget#datasetTree::item, QTreeWidget#resultTree::item, QTreeWidget#groupSchemeTree::item,
 QListWidget#layerOrder::item, QListWidget#barChannelOrder::item, QListWidget#editTargets::item,
 QListWidget[role="reorderChecklist"]::item {
     min-height: 28px;
@@ -395,8 +395,8 @@ QListWidget[role="reorderChecklist"]::item {
     border-bottom: 1px solid #e5e7eb;
 }
 
-QListWidget#groupList::item {
-    border-bottom: 1px solid #e5e7eb;
+QTreeWidget#datasetTree, QTreeWidget#groupSchemeTree, QTreeWidget#resultTree {
+    font-size: 13px;
 }
 
 QFrame#groupSummaryCard {
@@ -429,22 +429,29 @@ QListWidget#groupSummaryMembers {
     font-size: 13px;
 }
 
-QPushButton#groupNewCard {
+QPushButton#groupNewCard, QPushButton#groupNewScheme {
     padding: 0 8px;
+}
+
+QPushButton#groupNewCard {
     color: #475569;
     background-color: #f8fafc;
     border: 2px dashed #64748b;
 }
 
-QPushButton#groupNewCard:hover, QPushButton#groupNewCard:focus {
+QPushButton#groupNewCard:hover:enabled, QPushButton#groupNewCard:focus:enabled {
     color: #1e40af;
     background-color: #eff6ff;
     border-color: #1e40af;
 }
 
-QTreeWidget#datasetTree::item:selected, QTreeWidget#resultTree::item:selected, QTableView#sampleTable::item:selected,
+QPushButton#groupNewCard:disabled {
+    color: #64748b;
+    border-color: #e2e8f0;
+}
+
+QTreeWidget#datasetTree::item:selected, QTreeWidget#resultTree::item:selected, QTreeWidget#groupSchemeTree::item:selected, QTableView#sampleTable::item:selected,
 QTableView#dataPreviewTable::item:selected,
-QListWidget#groupList::item:selected,
 QListWidget#layerOrder::item:selected, QListWidget#barChannelOrder::item:selected, QListWidget#editTargets::item:selected,
 QListWidget[role="reorderChecklist"]::item:selected, QTableWidget[role="reorderTable"]::item:selected,
 QTableWidget[role="collectChannels"]::item:selected {
@@ -506,10 +513,10 @@ QLabel#dataPreviewName {
     color: #64748b;
 }
 
-QTreeWidget#datasetTree QScrollBar:vertical, QTreeWidget#resultTree QScrollBar:vertical, QTableView#sampleTable QScrollBar:vertical,
+QTreeWidget#datasetTree QScrollBar:vertical, QTreeWidget#resultTree QScrollBar:vertical, QTreeWidget#groupSchemeTree QScrollBar:vertical, QTableView#sampleTable QScrollBar:vertical,
 QTableView#dataPreviewTable QScrollBar:vertical,
 QListWidget#layerOrder QScrollBar:vertical, QListWidget#barChannelOrder QScrollBar:vertical,
-QListWidget#groupList QScrollBar:vertical, QListWidget#groupSummaryMembers QScrollBar:vertical,
+QListWidget#groupSummaryMembers QScrollBar:vertical,
 QScrollArea#curveOptions QScrollBar:vertical, QScrollArea#barOptions QScrollBar:vertical,
 QScrollArea#plotStyleScroll QScrollBar:vertical {
     background-color: #f1f5f9;
@@ -524,14 +531,14 @@ QTableView#sampleTable QScrollBar:horizontal, QTableView#dataPreviewTable QScrol
 }
 
 QTableView#dataPreviewTable QScrollBar:vertical { width: 8px; }
-QListWidget#groupList QScrollBar:vertical, QListWidget#groupSummaryMembers QScrollBar:vertical { width: 8px; }
+QListWidget#groupSummaryMembers QScrollBar:vertical { width: 8px; }
 QTableView#dataPreviewTable QScrollBar:horizontal { height: 8px; }
 QTableView#dataPreviewTable QScrollBar::handle:hover { background-color: #475569; }
 
-QTreeWidget#datasetTree QScrollBar::handle, QTreeWidget#resultTree QScrollBar::handle, QTableView#sampleTable QScrollBar::handle,
+QTreeWidget#datasetTree QScrollBar::handle, QTreeWidget#resultTree QScrollBar::handle, QTreeWidget#groupSchemeTree QScrollBar::handle, QTableView#sampleTable QScrollBar::handle,
 QTableView#dataPreviewTable QScrollBar::handle,
 QListWidget#layerOrder QScrollBar::handle, QListWidget#barChannelOrder QScrollBar::handle,
-QListWidget#groupList QScrollBar::handle, QListWidget#groupSummaryMembers QScrollBar::handle,
+QListWidget#groupSummaryMembers QScrollBar::handle,
 QScrollArea#curveOptions QScrollBar::handle, QScrollArea#barOptions QScrollBar::handle,
 QScrollArea#plotStyleScroll QScrollBar::handle {
     background-color: #64748b;
@@ -540,12 +547,11 @@ QScrollArea#plotStyleScroll QScrollBar::handle {
 }
 
 QTreeWidget#datasetTree QScrollBar::add-line, QTreeWidget#datasetTree QScrollBar::sub-line,
-QTreeWidget#resultTree QScrollBar::add-line, QTreeWidget#resultTree QScrollBar::sub-line,
+QTreeWidget#resultTree QScrollBar::add-line, QTreeWidget#groupSchemeTree QScrollBar::add-line, QTreeWidget#resultTree QScrollBar::sub-line, QTreeWidget#groupSchemeTree QScrollBar::sub-line,
 QTableView#sampleTable QScrollBar::add-line, QTableView#sampleTable QScrollBar::sub-line,
 QTableView#dataPreviewTable QScrollBar::add-line, QTableView#dataPreviewTable QScrollBar::sub-line,
 QListWidget#layerOrder QScrollBar::add-line, QListWidget#layerOrder QScrollBar::sub-line,
 QListWidget#barChannelOrder QScrollBar::add-line, QListWidget#barChannelOrder QScrollBar::sub-line,
-QListWidget#groupList QScrollBar::add-line, QListWidget#groupList QScrollBar::sub-line,
 QListWidget#groupSummaryMembers QScrollBar::add-line, QListWidget#groupSummaryMembers QScrollBar::sub-line,
 QScrollArea#curveOptions QScrollBar::add-line, QScrollArea#curveOptions QScrollBar::sub-line,
 QScrollArea#barOptions QScrollBar::add-line, QScrollArea#barOptions QScrollBar::sub-line,
@@ -555,12 +561,11 @@ QScrollArea#plotStyleScroll QScrollBar::add-line, QScrollArea#plotStyleScroll QS
 }
 
 QTreeWidget#datasetTree QScrollBar::add-page, QTreeWidget#datasetTree QScrollBar::sub-page,
-QTreeWidget#resultTree QScrollBar::add-page, QTreeWidget#resultTree QScrollBar::sub-page,
+QTreeWidget#resultTree QScrollBar::add-page, QTreeWidget#groupSchemeTree QScrollBar::add-page, QTreeWidget#resultTree QScrollBar::sub-page, QTreeWidget#groupSchemeTree QScrollBar::sub-page,
 QTableView#sampleTable QScrollBar::add-page, QTableView#sampleTable QScrollBar::sub-page,
 QTableView#dataPreviewTable QScrollBar::add-page, QTableView#dataPreviewTable QScrollBar::sub-page,
 QListWidget#layerOrder QScrollBar::add-page, QListWidget#layerOrder QScrollBar::sub-page,
 QListWidget#barChannelOrder QScrollBar::add-page, QListWidget#barChannelOrder QScrollBar::sub-page,
-QListWidget#groupList QScrollBar::add-page, QListWidget#groupList QScrollBar::sub-page,
 QListWidget#groupSummaryMembers QScrollBar::add-page, QListWidget#groupSummaryMembers QScrollBar::sub-page,
 QScrollArea#curveOptions QScrollBar::add-page, QScrollArea#curveOptions QScrollBar::sub-page,
 QScrollArea#barOptions QScrollBar::add-page, QScrollArea#barOptions QScrollBar::sub-page,

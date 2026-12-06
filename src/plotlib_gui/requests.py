@@ -59,12 +59,17 @@ class PlotAppearanceSettings:
 
 @dataclass(frozen=True, kw_only=True)
 class _PlotRequest:
-    """两种绘图设置共有的字段。``dataset_id`` 没有默认值，必须写明画哪个数据集。"""
+    """两种绘图设置共有的字段。``dataset_id`` 没有默认值，必须写明画哪个数据集。
+
+    ``group_scheme`` 是按分组画图时用的分组方案名（曲线 ``by='group'``，柱状图 ``x`` 或 ``series`` 为 ``'group'``），
+    按分组画时必须指明；不用分组时不起作用，可以是 None。
+    """
 
     dataset_id: int
     backend: Backend = _lib_default(_INIT, 'backend')
     plot_appearance: PlotAppearanceSettings = PlotAppearanceSettings()
     legend_title: str | None = _lib_default(_PLOT, 'legend_title')
+    group_scheme: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -106,3 +111,10 @@ class BarRequest(_PlotRequest):
 
 
 type PlotRequest = CurveRequest | BarRequest
+
+
+def uses_groups(request: PlotRequest) -> bool:
+    """这份设置是否按分组画：曲线 ``by='group'``，柱状图 ``x`` 或 ``series`` 为 ``'group'``。"""
+    if isinstance(request, CurveRequest):
+        return request.by == 'group'
+    return 'group' in (request.x, request.series)

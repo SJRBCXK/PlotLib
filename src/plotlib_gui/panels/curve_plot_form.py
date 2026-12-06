@@ -26,7 +26,7 @@ from plotlib.plotter import DataPlotter
 from plotlib.style import COLORMAPS, COLOR_SCALES
 from plotlib_gui.i18n import ui_choices, ui_count, ui_text
 from plotlib_gui.panels.edit_history import EditDialog
-from plotlib_gui.panels.form_fields import ChoiceField, NumberField, blocked_signals
+from plotlib_gui.panels.form_fields import ChoiceField, GroupSchemeChoices, NumberField, blocked_signals
 from plotlib_gui.panels.plot_style_dialog import PlotStyleButton
 from plotlib_gui.theme.qt_theme import FormGrid, make_dialog_footer, make_input_row, make_label, make_panel, plain_tooltip
 from plotlib_gui.view_types import (
@@ -38,7 +38,7 @@ from plotlib_gui.view_types import (
     CurveFormValues,
     CurvePlotStyleValues,
     DatasetOption,
-    GroupItem,
+    GroupSchemeItem,
     LayerValues,
     ScatterMapValues,
 )
@@ -437,7 +437,7 @@ class CurvePlotForm(EditDialog[BatchEditTargetValues]):
         self.setMinimumWidth(848)
         self.resize(860, 690)
         self._datasets: list[DatasetOption] = []
-        self._group_count = 0
+        self._group_choices = GroupSchemeChoices(_BY)
 
         self._dataset = ChoiceField([(ui_text("common.select_dataset"), None)])
         self._backend = ChoiceField(_BACKENDS)
@@ -454,10 +454,15 @@ class CurvePlotForm(EditDialog[BatchEditTargetValues]):
         top.addLayout(backend_form, 1)
 
         self.layers = LayerList(default_kind)
-        self._by = ChoiceField(ui_choices(_BY))
+        self._by = ChoiceField()
+        self._group_choices.refill(self._by, "all")
         self._merge_groups = QCheckBox(ui_text("curve.merge"))
         self._group_status = make_label("", "empty")
         self._group_status.setWordWrap(True)
+        self._batch_scheme_status = make_label("", "empty")
+        self._batch_scheme_status.setTextFormat(Qt.TextFormat.PlainText)
+        self._batch_scheme_status.setWordWrap(True)
+        self._batch_scheme_status.hide()
         self._legend_mode = ChoiceField(ui_choices((
             ("common.auto", "auto"), ("common.no_legend_title", None), ("common.custom", _CUSTOM),
         )))
@@ -467,6 +472,7 @@ class CurvePlotForm(EditDialog[BatchEditTargetValues]):
 
         plot_options = FormGrid()
         plot_options.add_row(ui_text("curve.by"), self._by)
+        plot_options.add_span(self._batch_scheme_status)
         plot_options.add_span(self._merge_groups)
         plot_options.add_row(None, self._group_status)
         plot_options.add_row(ui_text("common.legend_title"), self._legend_mode)
@@ -492,9 +498,9 @@ class CurvePlotForm(EditDialog[BatchEditTargetValues]):
         body.setSpacing(12)
         column_divider = make_panel("curveColumnDivider")
         column_divider.setFixedWidth(1)
-        body.addWidget(self.layers, 2)
+        body.addWidget(self.layers, 3)
         body.addWidget(column_divider)
-        body.addLayout(settings, 1)
+        body.addLayout(settings, 2)
         scroll = QScrollArea()
         scroll.setObjectName("curveOptions")
         scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -533,6 +539,7 @@ class CurvePlotForm(EditDialog[BatchEditTargetValues]):
         self._dataset.currentIndexChanged.connect(self._on_dataset_changed)
         self._backend.currentIndexChanged.connect(self._on_change)
         self._accumulate.toggled.connect(self._on_change)
+        self._by.currentTextChanged.connect(lambda label: self._by.setToolTip(plain_tooltip(label)))
         self._by.currentIndexChanged.connect(self._on_change)
         self._merge_groups.toggled.connect(self._on_change)
         self._legend_mode.currentIndexChanged.connect(self._on_change)
@@ -555,10 +562,13 @@ class CurvePlotForm(EditDialog[BatchEditTargetValues]):
         self._heading.setText(title)
         self._plot.setText(ui_text("common.apply"))
         data = view["data"]
+        scheme = data.get("group_scheme", view["form"].get("group_scheme"))
+        status = self._group_choices.set_batch(data, scheme)
+        self._batch_scheme_status.setText(status)
+        self._batch_scheme_status.setVisible(bool(status))
         self.set_datasets([data["dataset"]])
         self.set_channels(data["channels"])
-        self.set_groups(data["groups"])
-        self.set_values(view["form"])
+        self.set_values({**view["form"], "group_scheme": scheme})
         self._dataset.setEnabled(False)
         self._backend.setEnabled(False)
 
@@ -573,18 +583,21 @@ class CurvePlotForm(EditDialog[BatchEditTargetValues]):
         self.layers.set_channels(channels)
         self._refresh_controls()
 
-    def set_groups(self, groups: Sequence[GroupItem]):
-        """提供当前数据集的分组，以校验分组绘图模式。"""
-        self._group_count = len(groups)
+    def set_group_schemes(self, schemes: Sequence[GroupSchemeItem]):
+        """更新当前数据集的可选方案，批次编辑继续使用自己的快照。"""
+        if self._edit_target is not None:
+            return
+        self._group_choices.set_schemes(schemes)
+        self._group_choices.refill(self._by)
         self._refresh_controls()
 
     def values(self) -> CurveFormValues:
         """返回整份曲线设置，包括图层、分图、颜色条与外观。"""
         mode = self._legend_mode.currentData()
-        by = self._by.currentData()
+        by, scheme = self._group_choices.selection(self._by)
         # This form constructs the style button with all three axes.
         style = cast(CurvePlotStyleValues, self.plot_style.values())
-        return {
+        values: CurveFormValues = {
             "dataset": self._dataset.currentData(), "by": by,
             "merge_groups": by == "group" and self._merge_groups.isChecked(),
             "legend_title": self._legend_title.text() if mode == _CUSTOM else mode,
@@ -593,13 +606,16 @@ class CurvePlotForm(EditDialog[BatchEditTargetValues]):
             "accumulate": self._accumulate.isChecked(),
             **style,
         }
+        if scheme is not None:
+            values["group_scheme"] = scheme
+        return values
 
     def set_values(self, values: CurveFormValues):
         """批量回填曲线设置，待子控件就绪后刷新提交状态。"""
         with blocked_signals(self._by, self._merge_groups, self._legend_mode, self._legend_title,
                              self._backend, self._accumulate):
             self._select_dataset(values["dataset"])
-            self._by.set_value(values["by"])
+            self._group_choices.refill(self._by, self._group_choices.option(values["by"], values.get("group_scheme")))
             self._merge_groups.setChecked(values["merge_groups"])
             legend_title = values["legend_title"]
             self._legend_mode.set_value(legend_title if legend_title in ("auto", None) else _CUSTOM)
@@ -620,6 +636,9 @@ class CurvePlotForm(EditDialog[BatchEditTargetValues]):
 
     def _on_dataset_changed(self):
         self._dataset.setToolTip(plain_tooltip(self._dataset.currentText()))
+        by, _ = self._group_choices.selection(self._by)
+        self._group_choices.clear()
+        self._group_choices.refill(self._by, by)
         self.layers.set_channels(())
         self.dataset_changed.emit(self._dataset.currentData())
         self._on_change()
@@ -629,7 +648,7 @@ class CurvePlotForm(EditDialog[BatchEditTargetValues]):
         self.changed.emit(self.values())
 
     def _refresh_controls(self):
-        by = self._by.currentData()
+        by, scheme = self._group_choices.selection(self._by)
         backend = self._backend.currentData()
         self._accumulate.setEnabled(backend == "plotly")
         self._merge_groups.setEnabled(by == "group")
@@ -637,15 +656,17 @@ class CurvePlotForm(EditDialog[BatchEditTargetValues]):
         layers = self.layers.values()
         self.plot_style.set_context(backend, has_right_axis=any(layer["side"] == "right" for layer in layers))
         layers_compatible = len(layers) <= 1 or by == "sample"
-        groups_available = by != "group" or self._group_count > 0
+        group_count = len(self._group_choices.groups(scheme))
+        groups_available = by != "group" or group_count > 0
+        by_available = self._by.has_enabled_selection()
         dataset_available = self._dataset.currentData() is not None and self._dataset.has_enabled_selection()
         channels_available = self.layers.channels_available()
         if dataset_available and not channels_available:
             self._group_status.setText(ui_text("common.channels_missing"))
         elif not layers_compatible:
             self._group_status.setText(ui_text("curve.layers_unavailable"))
-        elif by == "group":
-            self._group_status.setText(ui_count("curve.groups_count", self._group_count) if self._group_count else ui_text("curve.no_groups"))
+        elif by == "group" and by_available:
+            self._group_status.setText(ui_count("curve.groups_count", group_count) if group_count else ui_text("curve.no_groups"))
         else:
             self._group_status.clear()
         self._group_status.setVisible(bool(self._group_status.text()))
@@ -659,7 +680,7 @@ class CurvePlotForm(EditDialog[BatchEditTargetValues]):
             and (not color_mapped or self._colorbar.input_complete())
         )
         self._input_status.setVisible(not ready)
-        self._plot.setEnabled(ready and bool(layers) and layers_compatible and groups_available and dataset_available
+        self._plot.setEnabled(ready and bool(layers) and layers_compatible and groups_available and by_available and dataset_available
                               and channels_available)
 
     def _submit(self):

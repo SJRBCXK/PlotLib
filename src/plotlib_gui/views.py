@@ -25,8 +25,8 @@ from .requests import BarRequest, PlotRequest
 from .session import Session
 from .view_types import (AxisRangeMode, BatchEditDataValues, BatchEditViewValues, ChannelItem, DatasetItem,
                          DatasetOption, EditAxisKey, EditIssueTarget, EditIssueValues, FigureEditViewValues, FigureKey,
-                         GroupConfigValues, GroupItem, GroupOptions, GroupPlanner, PreviewColumnItem, ResultFigureItem,
-                         ResultItem, SampleItem, WindowState)
+                         GroupConfigValues, GroupItem, GroupOptions, GroupPlanner, GroupSchemeItem, PreviewColumnItem,
+                         ResultFigureItem, ResultItem, SampleItem, WindowState)
 
 type WindowKey = tuple[int, FigureKey]      # (批次编号, 图的键)；Plotly 的「全部页」键为 None
 
@@ -81,17 +81,22 @@ _SOURCE_HINTS: tuple[Callable[[Session, DatasetEntry], str], ...] = (
 
 def dataset_items(session: Session) -> list[DatasetItem]:
     """
-    数据集目录：每个数据集一项，派生数据集带上父数据集的编号，悬停提示带上来源。
+    按会话中的登记顺序生成数据集目录条目。
+
+    Parameters
+    ----------
+    session : Session
+        持有导入及派生数据集的会话。
 
     Returns
     -------
     list of DatasetItem
-        ``parent`` 对导入的数据集为 None，对派生的为来源编号。来源已删除时仍是原编号，
-        编号只增不重用，所以它不会指到别的数据集上，目录找不到父项就显示在顶层。
-        ``source`` 是悬停提示的第二行：导入的为完整文件路径，派生的为父数据集名称（父数据集已删除时为 ``#编号``）。
-        悬停提示用于区分目录中的同名数据集。
+        ``parent`` 对导入的数据集为 ``None``，对派生数据集为原父编号，父条目删除后仍保留编号。
+        ``source`` 用于悬停提示，导入数据集显示完整文件路径，派生数据集显示父数据集名称，父项已删除时显示 ``#编号``。
+        ``samples`` 为「样品」文件夹提供实际样品号和名称，按样品号排序，见 `sample_items`。
     """
-    return [{'id': entry.id, 'name': entry.name, 'parent': _parent_id(entry), 'source': _source_detail(session, entry)}
+    return [{'id': entry.id, 'name': entry.name, 'parent': _parent_id(entry), 'source': _source_detail(session, entry),
+             'samples': sample_items(entry.dataset)}
             for entry in session.datasets.values()]
 
 
@@ -157,6 +162,17 @@ def group_options(groups: Group, name: str) -> GroupOptions:
 def group_items(groups: Group) -> list[GroupItem]:
     """分组列表：每个分组一项，按分组的定义顺序。"""
     return [{'name': name, **group_options(groups, name)} for name in groups.names]
+
+
+def group_scheme_items(session: Session, dataset_id: int | None) -> list[GroupSchemeItem]:
+    """提供组目录和绘图表单共用的方案及分组条目。
+
+    方案按建立顺序排列，组按方案保存的顺序排列。未指定数据集、数据集不存在或尚无方案时返回空列表。
+    """
+    entry = session.datasets.get(dataset_id) if dataset_id is not None else None
+    if entry is None:
+        return []
+    return [{'name': name, 'groups': group_items(groups)} for name, groups in entry.schemes.items()]
 
 
 def group_planner(dataset: DataSet) -> GroupPlanner:
@@ -342,12 +358,13 @@ def batch_edit_view(session: Session, batch_id: int) -> BatchEditViewValues:
     """
     批次编辑窗口的回填：当前生效的完整表单值（图层带标识），以及固定的数据集、样品、通道和绘图时的分组快照。
 
-    分组用批次存的快照，画完以后数据集的分组再怎么改都不影响这批图；``can_undo`` 表示设置栈里有更早的设置。
+    分组用批次存的快照，``group_scheme`` 是画图时那套方案的名字（没用分组时为 None），画完以后方案再怎么改、
+    改名或删除都不影响这批图；``can_undo`` 表示设置栈里有更早的设置。
 
     Raises
     ------
     KeyError
-        没有这个批次。
+        批次不存在，或原始数据集已不存在。
     """
     batch = session.batches[batch_id]
     request = batch.recipe.request
@@ -357,6 +374,7 @@ def batch_edit_view(session: Session, batch_id: int) -> BatchEditViewValues:
         'samples': sample_items(entry.dataset),
         'channels': channel_items(entry.dataset),
         'groups': group_items(Group(entry.dataset, copy.deepcopy(batch.recipe.groups_config))),
+        'group_scheme': batch.recipe.group_scheme,
     }
     common = {'batch_id': batch_id, 'revision': batch.revision, 'data': data,
               'can_undo': len(batch.recipe.requests) > 1}

@@ -24,13 +24,13 @@
 | `2026-12-01-tools-preprocessing` | 拆分并接入收集器与重排工具，复用现有的分组配置生成 | 第 1、2 期已交付；第 3 期 Session 已支持一并编组，[前端界面](threads/2026-12-02.md#2026-12-02--预处理工具整合--前端--交付第-3-期界面)和[后端接线](threads/2026-12-02.md#2026-12-02--预处理工具整合--后端--交付第-3-期接线)已交付，待用户真实桌面验收；独立 Reorder 作为过渡，主程序验收后安排退役 | [12-01 前端提议](threads/2026-12-01.md#2026-12-01--预处理工具整合--前端--提议) |
 | `2026-12-02-plotly-window-blackout` | Windows 下主窗口最大化后 Plotly 画布黑屏 | 12-02 兜底和页面改从内存加载已交付、用户验收通过；图窗标题为空待前端回复；WebGL 排进内核计划，[前端兼容性检测已交付](threads/2026-12-02.md#2026-12-02--plotly-主窗口状态切换黑屏--前端--交付webgl-兼容性检测) | [12-02 前端提议](threads/2026-12-02.md#2026-12-02--plotly-主窗口状态切换黑屏--前端--提议) |
 | `2026-12-02-gui-app-layer` | 应用层 `app.py`：进程级的事（启动顺序、全进程服务）集中到一处 | 后端提议，等前端回复后交用户定稿 | [12-02 后端提议](threads/2026-12-02.md#2026-12-02--应用层-apppy--后端--提议) |
-| `2026-12-07-group-management` | 顶部「分组」菜单和当前数据集的多分组方案 | [用户已定细节和排期](threads/2026-12-07.md#group-schemes-user-decisions)。已登记 [D32](../gui/gui_plan.md#d32)，D31 验收后先对齐跨端契约。 | [12-07 前端提议](threads/2026-12-07.md#group-management-menu-proposal) |
-| `2026-12-07-dataset-tree` | 数据集目录增加「样品」与「子数据集」，D10 并入 | 已登记 [D33](../gui/gui_plan.md#d33)，排期 5，D32 后实施。[前端已回复接口](threads/2026-12-07.md#dataset-tree-frontend-contract)，待后端确认 | [12-07 后端提议](threads/2026-12-07.md#dataset-tree-proposal) |
 
 ## 已结束的主题
 
 | 主题号 | 说明 | 结束 | 首帖 | 末帖 |
 | --- | --- | --- | --- | --- |
+| `2026-12-07-group-management` | D32 多分组方案与兼容收尾，用户验收通过 | 12-07 | [前端提议](threads/2026-12-07.md#group-management-menu-proposal) | [D32 结项](threads/2026-12-07.md#group-schemes-accepted) |
+| `2026-12-07-dataset-tree` | D33 数据集目录增加样品与子数据集，样品动作和层级精修通过用户验收 | 12-07 | [后端提议](threads/2026-12-07.md#dataset-tree-proposal) | [D33 结项](threads/2026-12-07.md#dataset-tree-accepted) |
 | `2026-12-05-d04-figure-edit` | D04 批次与单图编辑、修改队列和图窗接线，第三方复验、文档收尾和用户实机验收均已完成 | 12-06 | [12-05 前端提议](threads/2026-12-05.md#d04-frontend-proposal) | [12-06 实机验收](threads/2026-12-06.md#d04-desktop-accepted) |
 | `2026-12-06-gui-refine` | D31 GUI 精修 U1～U12，第三方复验与用户验收通过，图窗和坐标轴的收尾建议已修并同步文档 | 12-07 | [12-06 前端提议](threads/2026-12-06.md#gui-refine-u-coordination) | [12-07 前端验收收尾](threads/2026-12-07.md#gui-refine-frontend-closeout) |
 | `2026-12-04-collab-mcp` | 第三方协作 MCP 提议的落地：前台转达原型（按 `mode` 投递、命令面板聚焦、用户一动就挂起）；用户定为独立成 AIChat 项目，迁出本仓库 | 12-04 | [后端提议][collab-mcp-start] | [迁出交付][collab-mcp-end] |

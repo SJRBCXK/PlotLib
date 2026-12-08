@@ -122,6 +122,41 @@ X 的有效值须严格单调，可递增或递减，也可不等距。下例先
    [[-3.0, -3.0], [-1.0, -1.0]]
    [[3.0, 6.0]]
 
+``zero`` 逐列减去首个有效值、最小值、最大值或平均值。``scale`` 对每个值先乘倍率再加偏移量。
+``integrate`` 用 ``x`` 指定原通道号，沿样品行序做梯形法累积积分。这三个算子都保留原行数。
+
+.. testcode:: data
+
+   zeroed = run_operation(selected, "zero", at="first")
+   scaled = run_operation(selected, "scale", factor=2.0, offset=-1.0)
+   integrated = run_operation(selected, "integrate", x=0)
+   print([sample[3].tolist() for sample in sample_views(zeroed)])
+   print([sample[3].tolist() for sample in sample_views(scaled)])
+   print([sample[3].tolist() for sample in sample_views(integrated)])
+
+.. testoutput:: data
+
+   [[0.0, -3.0], [0.0, -1.0]]
+   [[5.0, -1.0], [11.0, 9.0]]
+   [[0.0, 1.5], [0.0, 5.5]]
+
+``baseline`` 也需要 X 通道。每个输入通道依次追加扣除后的数据和估计的基线。
+端点直线、迭代多项式、SNIP 和 arPLS 分别用 ``points``、``degree``、``half_window`` 和 ``lam`` 控制。
+直接传数组时可以调用 :func:`plotlib.operators.baseline` 得到估计的基线。
+数组算子的标准导入路径是 ``plotlib.operators``，从 ``plotlib.compute`` 导入这些函数的代码也可继续使用。
+
+.. testcode:: data
+
+   from numpy import allclose
+
+   corrected = run_operation(selected, "baseline", x=0, algorithm="linear", points=1)
+   reference = next(iter(sample_views(corrected)))
+   print(allclose(reference[3], [0, 0]), allclose(reference[4], [3, 0]))
+
+.. testoutput:: data
+
+   True True
+
 自定义计算可以遍历 :func:`~plotlib.sample_views`。样品视图的下标仍是源数据集中的通道号。
 按样品号收集结果，再用 :func:`~plotlib.merge` 组成新的数据集。
 ``mode='append'`` 保留所选样品的全部原通道并追加等长结果；
@@ -131,6 +166,9 @@ X 的有效值须严格单调，可递增或递减，也可不等距。下例先
 追加模式按样品的有效行数对齐：只裁掉末尾在该样品全部原通道上均为 NaN 的行。
 登记自定义算子后可用 :func:`~plotlib.run_operation` 按名称调用。调用时显式传入的标题优先，
 其次使用算子返回的列标题，最后才套用登记模板。模板中的 ``{x}``、``{y}`` 只代入文本。
+若算子为每列输入生成多个结果，可用 :func:`~plotlib.register_operation` 的 ``parts`` 给各部分命名，
+同时为每部分指定一个标题模板。输出列数应等于输入通道数乘以部分数。第一个输入通道的各部分排在前面，然后是第二个通道的各部分。
+这种顺序也是调用时用 ``units`` 覆盖结果标题的顺序。
 
 .. testcode:: data
 
@@ -169,7 +207,8 @@ X 的有效值须严格单调，可递增或递减，也可不等距。下例先
 用公式生成通道
 --------------
 
-:func:`~plotlib.run_formula` 对选区内的每个样品执行同一条公式，生成一列并追加到该样品。
+:func:`~plotlib.run_formula` 对选区内的每个样品执行同一份公式，将结果列追加到该样品。
+下面的单式公式为每个样品追加一列。
 ``c0``、``c1`` 等指源数据集中的通道号，与选区的列顺序无关。每个所选样品都须包含公式引用的通道。
 省略 ``units`` 时，库把公式中的通道号展开为原列标题，作为结果列标题。
 提供 ``units`` 可指定绘图用的轴标题。例如无量纲结果可填「归一化电压」，明确留空可传 ``units=''``。
@@ -199,7 +238,51 @@ X 的有效值须严格单调，可递增或递减，也可不等距。下例先
 常量公式没有通道依赖，也为每个样品追加一列。
 :func:`~plotlib.formula_functions` 返回只读的函数与参数个数范围，例如 ``round`` 对应 ``(1, 2)``。
 :func:`~plotlib.parse_formula` 只检查公式。能定位的错误通过 :class:`~plotlib.FormulaError` 的
-``start`` 和 ``end`` 给出原文字符范围，从 0 起计，含起点、不含终点。
+``start`` 和 ``end`` 给出对应输入内的字符范围，从 0 起计，含起点、不含终点。
+
+分行公式与逐通道套用
+~~~~~~~~~~~~~~~~~~~~
+
+分行公式传入有序的 ``(变量名, 表达式)`` 对。后面的表达式可以引用前面已定义的变量。
+中间标量保持标量，仍可作为 ``round`` 等函数的参数。只有 ``outputs`` 指定的变量成为结果列，
+省略时取末行变量。分行错误可从 ``FormulaError.row`` 读取行号（从 1 起），
+用 ``field`` 区分变量名、表达式与输出声明。
+
+公式可以用 ``y`` 指代当前通道，再用 ``each`` 指定一个或多个原通道号。每个样品对每个指定通道各算一遍，
+同一次计算里的 ``cN`` 仍指固定通道。输出先按 ``each`` 中的通道顺序，再按 ``outputs`` 中的变量顺序排列。
+下面以样品 0 为例，分别计算时间和电压的首值与偏移值。
+
+.. testcode:: data
+
+   rows = [("base", "first(y)"), ("shifted", "y - base")]
+   derived = run_formula(data, rows, outputs=["base", "shifted"], each=[0, 1])
+   reference = next(sample_views(derived))
+   print([reference[channel].tolist() for channel in (3, 4, 5, 6)])
+
+.. testoutput:: data
+
+   [[0.0, 0.0], [0.0, 1.0], [3.0, 3.0], [0.0, -3.0]]
+
+分行结果默认以变量名为标题，逐通道套用时显示为「变量名(通道标题)」。若用 ``units`` 覆盖标题，
+请按结果顺序提供每一列的标题。单式公式也可以使用 ``y`` 与 ``each``，默认标题会把 ``y`` 展开为各自的源列标题。
+原先按关键字传公式的调用请将 ``text=`` 改为 ``formula=``；按位置传入的写法照常使用。
+
+下面检查一个在第二行提前使用变量的公式。错误范围相对于第二行的表达式，可直接用来定位原文。
+
+.. testcode:: data
+
+   from plotlib import FormulaError
+
+   rows = [("base", "first(c1)"), ("shifted", "c1 - origin"), ("origin", "mean(c1)")]
+   try:
+       parse_formula(rows)
+   except FormulaError as error:
+       expression = rows[error.row - 1][1]
+       print(error.row, error.field, expression[error.start:error.end])
+
+.. testoutput:: data
+
+   2 expression origin
 
 从旧计算接口迁移
 ----------------

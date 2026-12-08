@@ -1,6 +1,6 @@
-"""用表达式逐样品生成一列新通道。
+"""用表达式逐样品生成新通道。
 
-公式用 Python 的写法，``cN`` 表示原数据集的通道 N：
+表达式沿用 Python 的运算写法，``cN`` 表示原数据集的通道 N：
 
 >>> import numpy as np
 >>> from plotlib import DataSet, run_formula
@@ -8,31 +8,40 @@
 >>> run_formula(data, 'sqrt(c1**2 + c2**2)', units='|Z| (ohm)').data[:, -1].tolist()
 [5.0]
 
-文本先用标准库 `ast` 拆成语法树，再由这里的小求值器逐个节点计算。求值器只认识数字、``cN``、常数
-（``pi``、``e``、``inf``、``nan``）、四则与乘方、正负号、比较、``and``、``or``、``not``、``a if 条件 else b``
-和函数表里的函数，别的写法没有对应的处理，一律报错；全程不用 `eval`、`exec`、`compile`，
-用户的文本不会被当成代码执行。计算交给 NumPy，数值口径（除零、溢出、复数）与 NumPy 一致；
-比较和逻辑逐点计算，条件两边的分支都会算，结果是真假时存成 1、0。
+分行计算按顺序接收「变量名、表达式」对。后面的表达式可以使用已定义的变量。
+
+>>> rows = [('base', 'first(c1)'), ('d', 'c1 - base')]
+>>> run_formula(data, rows).names[-1]
+'A_d'
+
+标准库 `ast` 解析表达式，随后逐个检查节点，构造供求值的函数。表达式可以引用固定通道 ``cN``、
+当前套用通道 ``y``、前面已定义的变量，以及预置常数和函数。分行公式中的每组输入按顺序求值，
+变量名和输出名均按 Python 标识符规则解析。
+比较和逻辑按点计算，条件表达式的两边都会求值。布尔结果作为列输出时写成 1、0。
 """
 import ast
 import math
 import re
 import warnings
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
+from typing import Any
 
 import numpy as np
 
-from .compute import (_REDUCTIONS, ResultColumns, _checked_selection, derivative, merge, sample_views,
+from .compute import (_REDUCTIONS, ResultColumns, _checked_selection, derivative, integrate, merge, sample_views,
                       smooth)
-from .dataset import DataSet
+from .dataset import DataSet, _is_index
 from .errors import PlotlibTypeError, PlotlibValueError
+from .i18n import tr
 from .selection import Selection
 
 MAX_LENGTH = 1000           # 公式最多多少个字符
 MAX_DEPTH = 32              # 语法树最多几层
 MAX_NODES = 200             # 最多多少个表达式节点（数、名字、运算、调用）
+MAX_ROWS = 32               # 分行公式最多几行
+MAX_TOTAL_NODES = 500       # 分行公式各行加起来最多多少个表达式节点
 
 _CHANNEL = re.compile(r'c(0|[1-9][0-9]*)')               # c0、c1……：只认 ASCII 数字，不收前导零
 _CONSTANTS = {'pi': np.float64(np.pi), 'e': np.float64(np.e), 'inf': np.float64(np.inf),
@@ -43,18 +52,29 @@ _COMPARE = {ast.Lt: np.less, ast.LtE: np.less_equal, ast.Gt: np.greater, ast.GtE
             ast.Eq: np.equal, ast.NotEq: np.not_equal}
 _BOOL = {ast.And: np.logical_and, ast.Or: np.logical_or}
 _BITWISE = (ast.BitAnd, ast.BitOr, ast.Invert)            # 提示改用 and、or、not
+_Env = Mapping[int | str, Any]          # 求值时的环境：{通道号: 一列, 变量: 前面行算出的值}
+_Calc = Callable[[_Env], Any]           # 编译出的计算函数：环境 → 一列或一个数
 
 
 class FormulaError(PlotlibValueError):
     """
     公式写错了，并且能指出写错的位置。
 
-    除了消息键和参数，还带出错处在原文里的字符位置，供界面标出；仍是 `ValueError`。
+    除了消息键和参数，还带出错处的字符位置供界面标出；分行公式另带出错的行和框。仍是 `ValueError`。
 
     Attributes
     ----------
     start, end : int
-        出错处的字符位置，从 0 起、左闭右开（按字符算，不是字节，算上开头的空白）。
+        出错处在那个框里的字符位置，从 0 起、左闭右开（按字符算，不是字节，算上开头的空白）；
+        单个字符串的公式就是在整段原文里的位置。整个框都有问题（如空着、太长）时覆盖整个框。
+    row : int or None
+        分行公式出错的行，从 1 起；单个字符串的公式和输出栏的错误为 None。
+    field : {'expression', 'variable', 'output'}
+        出错的输入字段。表达式和变量错误的范围相对于对应行的字段，输出错误的范围相对于出错的输出名。
+
+    Notes
+    -----
+    分行公式的报错文字前面说明是哪一行的哪个框，如「第 2 行表达式：……」；单个字符串的公式不加。
 
     Examples
     --------
@@ -65,12 +85,35 @@ class FormulaError(PlotlibValueError):
     ... except FormulaError as error:
     ...     print(error.key, text[error.start:error.end])
     formula.caret c1^2
+    >>> try:
+    ...     parse_formula([('base', 'first(c1)'), ('d', 'c1 ^ base')])
+    ... except FormulaError as error:
+    ...     print(error.row, error.field, error.key)
+    2 expression formula.caret
     """
 
     def __init__(self, key: str, start: int, end: int, /, **values: object):
         super().__init__(key, **values)
         self.start = start
         self.end = end
+        self.row: int | None = None
+        self.field = 'expression'
+
+    def __str__(self) -> str:
+        message = super().__str__()
+        if self.field == 'output':
+            return tr('formula.in_output', message=message)
+        if self.row is None:
+            return message
+        if self.field == 'variable':
+            return tr('formula.in_variable', row=self.row, message=message)
+        return tr('formula.in_expression', row=self.row, message=message)
+
+
+def _in_box(error: FormulaError, row: int | None, box: str) -> FormulaError:
+    """给报错标上出错的行和框，原样返回。"""
+    error.row, error.field = row, box
+    return error
 
 
 def _sample_reduction(func: Callable[[np.ndarray], object]) -> Callable[[np.ndarray], object]:
@@ -127,9 +170,15 @@ def _whole(value, name: str, index: int) -> int:
     return int(value)
 
 
+_ROUND_DIGITS = 308         # 小数位数的范围：再大 NumPy 只得 NaN，而且位数极大时很慢
+
+
 def _round(x, digits=0):
-    """四舍五入到 *digits* 位小数（恰在一半时取偶数，同 NumPy）。"""
-    return np.round(x, _whole(digits, 'round', 2))
+    """四舍五入到 *digits* 位小数（恰在一半时取偶数，同 NumPy）；小数位数在 ±308 以内。"""
+    digits = _whole(digits, 'round', 2)
+    if abs(digits) > _ROUND_DIGITS:
+        raise PlotlibValueError('formula.argument_digits', name='round', index=2, limit=_ROUND_DIGITS)
+    return np.round(x, digits)
 
 
 def _angle(z, degrees=0):
@@ -138,7 +187,7 @@ def _angle(z, degrees=0):
 
 
 def _smooth(y, window=5):
-    """居中滑动平均，同登记的计算 ``smooth``（窗口是不小于 3 的奇数）。"""
+    """居中滑动平均，同登记的计算 ``smooth`` （窗口是不小于 3 的奇数）。"""
     y, = _as_columns(y)
     return smooth(y[:, None], window=_whole(window, 'smooth', 2))[:, 0]
 
@@ -149,17 +198,15 @@ def _accumulate(ufunc):
 
 
 def _derivative(y, x):
-    """对 x 求导，同登记的计算 ``derivative``（x 要严格单调）。"""
+    """对 x 求导，同登记的计算 ``derivative`` （x 要严格单调）。"""
     y, x = _as_columns(y, x)
     return derivative(y[:, None], x=x)[:, 0]
 
 
 def _cumtrapz(y, x):
-    """梯形法累计积分，第一行是 0，行数不变。"""
+    """梯形法累计积分，同登记的计算 ``integrate`` （第一行是 0，行数不变）。"""
     y, x = _as_columns(y, x)
-    if y.size == 0:
-        return y
-    return np.concatenate([[0.0], np.cumsum((y[1:] + y[:-1]) / 2 * np.diff(x))])
+    return integrate(y, x=x)
 
 
 def _trapz(y, x):
@@ -266,7 +313,8 @@ def formula_functions() -> Mapping[str, tuple[int, int]]:
     """
     公式里能用的函数，``{函数名: (最少参数个数, 最多参数个数)}``；只读。
 
-    大多逐点计算；``cumsum``、``derivative(y, x)``、``cumtrapz(y, x)``、``unwrap`` 等对整列计算，结果仍是一列；
+    大多逐点计算；``cumsum``、``derivative(y, x)``、``cumtrapz(y, x)``、``unwrap`` 等对整列计算，结果仍是一列。
+    ``round(x, digits)`` 的小数位数是整数，范围为 -308 到 308。
     ``min max mean median std var sem rms first last sum prod ptp percentile trapz`` 是样品内汇总（跳过 NaN，``std``、``var``
     是样本统计量），结果是一个数，再和整列一起运算，如 ``c1 / max(c1)``、``c1 - first(c1)``。
     ``maximum``、``minimum`` 是逐点取大、取小。``where(条件, 是, 否)``、``xor``、``isnan``、``isinf``、
@@ -294,9 +342,17 @@ class Formula:
     Attributes
     ----------
     text : str
-        原文。
+        原文。分行公式是等价的 Python 源码：每行一个 ``变量 = 表达式``，各框去掉首尾空白，用换行连起来。
     channels : tuple of int
-        用到的原通道号，去重后从小到大；常量公式为 ``()``。
+        按升序去重后的固定通道号，来自各行的 ``cN`` 引用；没有时为 ``()`` 。``y`` 不算在内。
+    rows : tuple of (str, str)
+        分行公式的各行 ``(变量, 表达式)``，照传入的原文；单个字符串的公式为 ``()``。
+    variables : tuple of str
+        分行公式各行的变量名，按 Python 的规则规整（全角 ``ａ`` 写作 ``a``）；单个字符串的公式为 ``()``。
+    outputs : tuple of str
+        分行公式要输出的变量，规整后的名字；单个字符串的公式为 ``()``。
+    uses_y : bool
+        公式里有没有用 ``y``，即当前通道；用了的话，计算时要用 *each* 指定套用到哪些通道。
 
     Examples
     --------
@@ -304,24 +360,37 @@ class Formula:
     >>> formula = parse_formula('c2 - c0 + c2')
     >>> formula.text, formula.channels
     ('c2 - c0 + c2', (0, 2))
+    >>> rows = parse_formula([('base', 'first(c1)'), ('d', 'c1 - base')])
+    >>> rows.text, rows.variables, rows.outputs
+    ('base = first(c1)\\nd = c1 - base', ('base', 'd'), ('d',))
+    >>> parse_formula('y / c0').channels, parse_formula('y / c0').uses_y
+    ((0,), True)
     """
 
     text: str
     channels: tuple[int, ...]
-    _tree: ast.expr
-    _names: tuple[tuple[int, int, int], ...]          # 原文里每处通道写法：(起, 止, 通道号)
+    rows: tuple[tuple[str, str], ...]
+    variables: tuple[str, ...]
+    outputs: tuple[str, ...]
+    uses_y: bool
+    _steps: tuple[tuple[str, _Calc], ...] = field(repr=False)     # 依次算的 (变量, 计算函数)；单个字符串的变量是 ''
+    # 单个字符串原文里每处通道写法：(起, 止, 通道号)，y 的通道号为 None
+    _names: tuple[tuple[int, int, int | None], ...] = field(repr=False)
 
-    def default_title(self, titles: Mapping[int, str]) -> str:
+    def default_title(self, titles: Mapping[int, str], *, y: int | None = None) -> str:
         """
-        结果列的默认标题：把公式里的 ``cN`` 换成通道 N 的列标题，其余照原文，去掉首尾空白。
+        单个字符串公式结果列的默认标题：把公式里的 ``cN`` 换成通道 N 的列标题，其余照原文，去掉首尾空白。
 
         按解析时记下的位置替换：``c1`` 不会误伤 ``c10``，换进来的列标题里即使有 ``c2`` 也不会再被替换，
         全角写的 ``ｃ１`` 也一样换掉。标题是单行：公式原文里的换行和连续空白折成一个空格，换进来的列标题原样保留。
+        分行公式的默认标题是各输出的变量名（套用通道时是 ``变量名(通道标题)``），不用这个方法。
 
         Parameters
         ----------
         titles : mapping of int to str
-            ``{通道号: 列标题}``，要包含 ``self.channels`` 里的每个通道。
+            ``{通道号: 列标题}``，要包含 ``self.channels`` 里的每个通道，用了 ``y`` 时还要包含 *y*。
+        y : int, optional
+            公式用了 ``y`` 时，``y`` 这一次套用的通道号，``y`` 换成它的列标题。
 
         Returns
         -------
@@ -330,47 +399,82 @@ class Formula:
 
         Raises
         ------
+        ValueError
+            分行公式调用（它的标题是变量名，不拼原文）。
         KeyError
-            *titles* 缺少公式引用的通道。
+            *titles* 缺少公式引用的通道；公式用了 ``y`` 却没给 *y*。
 
         Examples
         --------
         >>> from plotlib import parse_formula
         >>> parse_formula('c1 / c0').default_title({0: 'Freq(Hz)', 1: "Zs'(ohm)"})
         "Zs'(ohm) / Freq(Hz)"
+        >>> parse_formula('y - first(y)').default_title({2: 'V'}, y=2)
+        'V - first(V)'
         """
+        if self.rows:
+            raise PlotlibValueError('formula.title_rows')
+
         def single_line(piece: str) -> str:
             return re.sub(r'\s+', ' ', piece)
 
         pieces, cursor = [], 0
         for start, end, channel in self._names:
-            pieces += [single_line(self.text[cursor:start]), titles[channel]]
+            key = y if channel is None else channel
+            if key is None:                             # 用了 y 却没给是哪个通道
+                raise KeyError('y')
+            pieces += [single_line(self.text[cursor:start]), titles[key]]
             cursor = end
         return (''.join(pieces) + single_line(self.text[cursor:])).strip()
 
-    def _evaluate(self, columns: Mapping[int, np.ndarray], rows: int) -> np.ndarray:
-        """按通道数值求值，结果整理成一列 *rows* 行（一个数时铺满）。"""
+    def _evaluate(self, columns: Mapping[int, np.ndarray], rows: int, y: np.ndarray | None = None) -> np.ndarray:
+        """
+        按通道数值逐行求值，得 *rows* 行的二维数组：单个字符串的公式一列，分行公式每个输出一列。
+
+        *y* 是这一次套用的通道。每次调用从新的环境开始，（样品, 通道）之间不串值；
+        每行当场算出，单个数保持单个数传给后面的行。
+        """
+        env: dict[int | str, Any] = {**columns}
+        if y is not None:
+            env['y'] = y                                # 变量不能叫 y，不会和变量撞名
+        value = None
         with np.errstate(all='ignore'), warnings.catch_warnings():
             warnings.simplefilter('ignore', RuntimeWarning)
-            result = np.asarray(_calc(self._tree, columns))
-        if result.dtype == bool:                        # 比较、判断的结果存成 1、0
-            result = result.astype(np.float64)
-        return np.broadcast_to(result, (rows,)).copy()
+            for variable, calc in self._steps:
+                value = env[variable] = calc(env)
+        results = [env[name] for name in self.outputs] if self.rows else [value]
+        return np.column_stack([_as_column(result, rows) for result in results])
 
 
-def parse_formula(text: str) -> Formula:
+def _as_column(value: object, rows: int) -> np.ndarray:
+    """一个结果整理成 *rows* 行的一列：一个数铺满，真假值存成 1、0。"""
+    result = np.asarray(value)
+    if result.dtype == bool:
+        result = result.astype(np.float64)
+    return np.broadcast_to(result, (rows,)).copy()
+
+
+def parse_formula(formula: str | Iterable[tuple[str, str]], *,
+                  outputs: str | Iterable[str] | None = None) -> Formula:
     """
     检查公式，不计算。
 
-    能写的：数字，``cN``（原通道号 N，不收前导零），常数 ``pi``、``e``、``inf``、``nan``，``+ - * / **``，正负号，括号，
-    比较 ``< <= > >= == !=``（可以连写，如 ``10 <= c0 <= 1000``），``and``、``or``、``not``，
+    公式可以是一个表达式字符串，也可以是有序的 ``[(变量, 表达式), ...]``。
+    后面的行可以引用前面定义的变量。表达式可以使用数字、原通道 ``cN``、当前套用通道 ``y``、
+    常数 ``pi``、``e``、``inf``、``nan``，以及 ``+ - * / **``、正负号、括号、
+    比较 ``< <= > >= == !=`` （可以连写，如 ``10 <= c0 <= 1000`` ），``and``、``or``、``not``，
     ``a if 条件 else b``，以及 `formula_functions` 里的函数（按位置传参）。别的写法一律报错；
     写成 ``&``、``|``、``~`` 时提示逻辑运算用 ``and``、``or``、``not``。
 
     Parameters
     ----------
-    text : str
-        公式，如 ``'sqrt(c1**2 + c2**2)'``。
+    formula : str or iterable of (str, str)
+        公式，如 ``'sqrt(c1**2 + c2**2)'``，或 ``[('base', 'first(c1)'), ('d', 'c1 - base')]``。
+        变量名按 Python 的规则只能是单个名字，不能是 ``cN``、``y``、函数名、常数，各行不重复；
+        只能用前面行的变量。最多 32 行，各行合起来最多 500 个数和运算。
+    outputs : str or iterable of str, optional
+        分行公式要输出的变量。可传一个名字或有序、非空且无重复的名字列表。
+        None 时输出末行变量。单个字符串的公式须用默认值 None。
 
     Returns
     -------
@@ -380,66 +484,84 @@ def parse_formula(text: str) -> Formula:
     Raises
     ------
     TypeError
-        *text* 不是字符串。
+        *formula* 不是字符串，也不是两个字符串一组的行；*outputs* 不是字符串或字符串的列表。
     ValueError
-        公式为空、太长、太复杂，或有语法错误、不允许的写法（含 ``#`` 注释）；写成 ``^`` 时提示幂运算用 ``**``。
-        能指出位置的错误是 `FormulaError`（``start``、``end`` 属性是出错处的字符位置，从 0 起、左闭右开），
-        报错文字里的位置从 1 数起。
+        公式为空、太长、太复杂、行太多，或有语法错误、不允许的写法（含 ``#`` 注释）；写成 ``^`` 时提示幂运算用 ``**``；
+        变量名、输出写得不对；单个字符串的公式给了 *outputs*。
+        能指出位置的错误是 `FormulaError`：``start``、``end`` 是出错处在那个框里的字符位置（从 0 起、左闭右开），
+        ``row``、``field`` 是出错的行和框；报错文字里的位置从 1 数起。
 
     Notes
     -----
-    写法按 Python 的规则规整：全角的 ``ｃ１`` 等同 ``c1``；通道号只认 ASCII 数字。
+    标识符按 Python 的规则规整，例如全角的 ``ｃ１`` 等同 ``c1``。规整后的通道号由 ASCII 数字组成，
+    并以 ``c0``、``c1`` 等写法引用，编号不能带前导零。
 
     Examples
     --------
     >>> from plotlib import parse_formula
     >>> parse_formula('c1 / max(c1)').channels
     (1,)
+    >>> parse_formula([('base', 'first(c1)'), ('span', 'max(c1) - base')], outputs=['base', 'span']).outputs
+    ('base', 'span')
     """
-    if not isinstance(text, str):
-        raise PlotlibTypeError('formula.type', value=text)
-    if not text.strip():
-        raise PlotlibValueError('formula.empty')
-    if len(text) > MAX_LENGTH:
-        raise PlotlibValueError('formula.too_long', length=len(text), limit=MAX_LENGTH)
-    if (comment := text.find('#')) >= 0:               # 注释会被解析器丢掉，原文和实际计算的就对不上了
-        raise FormulaError('formula.unsupported', comment, comment + 1, position=comment + 1, text='#')
-    body = text.lstrip()
-    lead = len(text) - len(body)                       # 开头的空白不交给解析器（否则报缩进错误），位置要加回来
-    try:
-        tree = ast.parse(body, mode='eval').body
-    except SyntaxError as error:
-        start = lead + _line_start(body, error.lineno or 1) + max((error.offset or 1) - 1, 0)
-        raise FormulaError('formula.syntax', start, start + 1, detail=error.msg, position=start + 1) from None
-    except (RecursionError, MemoryError):
-        raise PlotlibValueError('formula.too_complex', depth=MAX_DEPTH, nodes=MAX_NODES) from None
-    nodes, depth = _measure(tree)
-    if nodes > MAX_NODES or depth > MAX_DEPTH:
-        raise PlotlibValueError('formula.too_complex', depth=MAX_DEPTH, nodes=MAX_NODES)
-    names: list[tuple[int, int, int]] = []
-    _check(tree, body, lead, names)
-    names.sort()
-    return Formula(text, tuple(sorted({channel for _, _, channel in names})), tree, tuple(names))
+    if isinstance(formula, str):
+        if outputs is not None:
+            raise PlotlibValueError('formula.outputs_single')
+        names: list[tuple[int, int, int | None]] = []
+        calc, _ = _expression(formula, names)
+        names.sort()
+        return Formula(formula, _channels(names), (), (), (), _uses_y(names), (('', calc),), tuple(names))
+    rows = _checked_rows(formula)
+    declared: dict[str, int] = {}                       # 各行写对了的变量最早在哪一行，用来提示「在后面才定义」
+    for number, (variable, _) in enumerate(rows, 1):
+        if (name := _identifier(variable)[0]) is not None and not _reserved(name):
+            declared.setdefault(name, number)
+    earlier: dict[str, int] = {}                        # 已经定义的变量 → 行
+    names, steps, total = [], [], 0
+    for number, (variable, expression) in enumerate(rows, 1):
+        name = _variable(variable, number, earlier)
+        later = {other: row for other, row in declared.items() if other not in earlier}
+        try:
+            calc, nodes = _expression(expression, names, earlier, later)
+            total += nodes
+            if total > MAX_TOTAL_NODES:
+                raise FormulaError('formula.rows_too_complex', 0, len(expression), nodes=MAX_TOTAL_NODES)
+        except FormulaError as error:
+            raise _in_box(error, number, 'expression') from None
+        earlier[name] = number
+        steps.append((name, calc))
+    source = '\n'.join(f'{variable.strip()} = {expression.strip()}' for variable, expression in rows)
+    return Formula(source, _channels(names), rows, tuple(earlier), _outputs(outputs, earlier), _uses_y(names),
+                   tuple(steps), ())
 
 
-def run_formula(sel: Selection | DataSet, text: str, *, units: str | Iterable[str] | None = None,
-                label: str | Callable | None = None) -> DataSet:
+def run_formula(sel: Selection | DataSet, formula: str | Iterable[tuple[str, str]], *,
+                outputs: str | Iterable[str] | None = None,
+                each: int | np.integer | Iterable[int | np.integer] | None = None,
+                units: str | Iterable[str] | None = None, label: str | Callable | None = None) -> DataSet:
     """
-    对选区里的每个样品按公式算出一列，追加为新通道，组成新的数据集；原数据集不变。
+    对选区里的每个样品按公式算出结果，追加为新通道，组成新的数据集；原数据集不变。
 
-    和脚本里手写 `sample_views` 循环、再 `~plotlib.compute.merge` 相同。
+    公式按样品独立求值。使用 ``y`` 时，每个所选通道单独执行整份公式。
+    分行计算中的中间值保留标量或一维数组的原形状，选入 *outputs* 的值才会转换成结果列。
 
     Parameters
     ----------
     sel : Selection or DataSet
         选区：决定算哪些样品、公式能用哪些通道；直接给数据集等于选全部列。
-    text : str
-        公式，写法见 `parse_formula`。
+    formula : str or iterable of (str, str)
+        公式：一个表达式的字符串，或分行的 ``[(变量, 表达式), ...]``，写法见 `parse_formula`。
+    outputs : str or iterable of str, optional
+        分行公式要输出的变量，按提供的顺序生成结果列。None 时输出末行变量。见 `parse_formula`。
+    each : int or iterable of int, optional
+        公式用了 ``y`` 时须指定一个或多个不重复的原通道号。未使用时传 None。
+        结果先按 *each* 的顺序排列，再按 *outputs* 的顺序排列。每次计算里 ``cN`` 仍引用固定通道。
     units : str or iterable of str, optional
-        结果列标题，可含物理单位。传字符串或仅含一个字符串的可迭代对象。
-        None 时把公式里的 ``cN`` 换成原列标题，``''`` 表示明确不写标题。
+        结果列标题，可含物理单位，每个结果列一个；只有一列时可以写一个字符串，``''`` 表示明确不写标题。
+        None 时单个字符串的公式把 ``cN``、``y`` 换成原列标题，分行公式用变量名，套用通道时是 ``变量名(通道标题)``。
     label : str or callable, optional
-        结果列名字接在样品名后面的部分，默认 ``'formula'``，如 ``S0_formula``。
+        单个字符串公式的结果列名字接在样品名后面的部分，默认 ``'formula'``，如 ``S0_formula``。
+        分行公式的结果列名字是 ``样品名_变量名``，不收 *label*。
 
     Returns
     -------
@@ -450,9 +572,10 @@ def run_formula(sel: Selection | DataSet, text: str, *, units: str | Iterable[st
     Raises
     ------
     TypeError, ValueError
-        公式不合法（见 `parse_formula`），或函数实参、标题数目和命名参数不符合相应接口的要求。
+        公式或输出不合法（见 `parse_formula`），分行公式给了 *label*，用了 ``y`` 没给 *each* 或没用却给了，
+        *each* 不是通道号、为空或重复，或函数实参、标题数目和命名参数不符合相应接口的要求。
     KeyError
-        公式用到的通道不在某个样品的选区里（报错指出样品和通道）。
+        公式用到的通道（含 *each* 里的）不在某个样品的选区里（报错指出样品和通道）。
 
     Examples
     --------
@@ -463,23 +586,193 @@ def run_formula(sel: Selection | DataSet, text: str, *, units: str | Iterable[st
     >>> view = next(sample_views(masked))
     >>> view.channels, view[2].tolist()
     ((0, 1, 2), [nan, 4.0])
+    >>> rows = [('base', 'first(c1)'), ('d', 'c1 - base')]
+    >>> both = run_formula(data, rows, outputs=['base', 'd'])
+    >>> both.names[2:], both.units[2:], both.data[:, 2:].tolist()
+    (['A_base', 'A_d'], ['base', 'd'], [[-3.0, 0.0], [-3.0, 7.0]])
+    >>> each = run_formula(data, 'y - first(y)', each=[0, 1])
+    >>> each.units[2:], each.data[:, 2:].tolist()
+    (['t (s) - first(t (s))', 'V - first(V)'], [[0.0, 0.0], [1.0, 7.0]])
     """
-    formula = parse_formula(text)
+    parsed = parse_formula(formula, outputs=outputs)
+    if parsed.rows and label is not None:
+        raise PlotlibValueError('formula.label_rows')
+    targets = _checked_each(each, parsed.uses_y)
     sel = _checked_selection(sel)
     results = {}
     for view in sample_views(sel):
-        columns = {channel: view[channel] for channel in formula.channels}     # 没选的通道在这里报错
-        values = formula._evaluate(columns, view.values.shape[0])
-        title = formula.default_title(dict(zip(view.channels, view.units))) if units is None else None
-        results[view.id] = ResultColumns(values, units=title)
-    return merge(sel, results, units=units, label='formula' if label is None else label)
+        columns = {channel: view[channel] for channel in parsed.channels}      # 没选的通道在这里报错
+        titles = dict(zip(view.channels, view.units))
+        blocks, names, defaults = [], [], []
+        for target in targets:                          # 套用 y 时每个通道各算一遍，按 each 的顺序排列
+            current = None if target is None else view[target]
+            blocks.append(parsed._evaluate(columns, view.values.shape[0], current))
+            if parsed.rows:                             # 每个输出一列：名字「样品名_变量名」，默认标题是变量名
+                suffix = '' if target is None else f'({titles[target]})'
+                names += [f'{view.name}_{name}' for name in parsed.outputs]
+                defaults += [name + suffix for name in parsed.outputs]
+            elif units is None:
+                defaults.append(parsed.default_title(titles, y=target))
+        results[view.id] = ResultColumns(np.hstack(blocks), units=defaults if units is None else None,
+                                         names=names or None)
+    return merge(sel, results, units=units, label=None if parsed.rows else 'formula' if label is None else label)
+
+
+def _checked_each(each: object, uses_y: bool) -> tuple[int | None, ...]:
+    """套用的通道：用了 y 时是不重复的通道号（NumPy 整数转成 int）；没用 y 时是 ``(None,)``，只算一遍。"""
+    if not uses_y:
+        if each is not None:
+            raise PlotlibValueError('formula.each_unused')
+        return (None,)
+    if each is None:
+        raise PlotlibValueError('formula.each_missing')
+    items: list[Any]
+    if _is_index(each):
+        items = [each]
+    elif isinstance(each, (str, bytes)) or not isinstance(each, Iterable):
+        raise PlotlibTypeError('formula.each_type', value=each)
+    else:
+        items = list(each)
+    if not all(_is_index(item) for item in items):
+        raise PlotlibTypeError('formula.each_type', value=each)
+    if not items:
+        raise PlotlibValueError('formula.each_empty')
+    channels: list[int] = []
+    for channel in map(int, items):
+        if channel in channels:
+            raise PlotlibValueError('formula.each_duplicate', channel=channel)
+        channels.append(channel)
+    return tuple(channels)
 
 
 # ══════════════════════════════════════════════
-# 检查与求值：两边认的节点一一对应
+# 分行公式：行、变量与输出
+# ══════════════════════════════════════════════
+def _checked_rows(formula: object) -> tuple[tuple[str, str], ...]:
+    """分行公式的各行：至少一行、不超过上限，每行是 (变量, 表达式) 两个字符串。"""
+    try:
+        rows = list(formula)                            # type: ignore[call-overload]
+    except TypeError:
+        raise PlotlibTypeError('formula.type', value=formula) from None
+    if not rows:
+        raise PlotlibValueError('formula.empty')
+    if len(rows) > MAX_ROWS:
+        raise PlotlibValueError('formula.too_many_rows', count=len(rows), limit=MAX_ROWS)
+    for number, row in enumerate(rows, 1):
+        if not (isinstance(row, (tuple, list)) and len(row) == 2 and all(isinstance(part, str) for part in row)):
+            raise PlotlibTypeError('formula.row_type', row=number, value=row)
+    return tuple((variable, expression) for variable, expression in rows)
+
+
+def _identifier(text: str) -> tuple[str | None, int, int]:
+    """
+    按 Python 语法把一个框读成单个名字：``(规整后的名字, 起, 止)``，起止是去掉首尾空白那段在框里的位置。
+
+    不是恰好一个名字时（关键字、``True``、``a.b``、带括号、带注释等）名字为 None。
+    """
+    body = text.strip()
+    start = len(text) - len(text.lstrip())
+    end = start + len(body)
+    if not body or len(body) > MAX_LENGTH:
+        return None, start, end
+    try:
+        node = ast.parse(body, mode='eval').body
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return None, start, end
+    whole = (isinstance(node, ast.Name) and node.col_offset == 0 and node.end_lineno == 1
+             and node.end_col_offset == len(body.encode('utf-8')))      # 名字要占满整个框，后面不能跟注释
+    return (node.id if whole and isinstance(node, ast.Name) else None), start, end
+
+
+def _reserved(name: str) -> bool:
+    """变量不能用的名字：通道 ``cN``、``y``、函数名、常数。"""
+    return bool(_CHANNEL.fullmatch(name)) or name == 'y' or name in _FUNCTIONS or name in _CONSTANTS
+
+
+def _variable(text: str, row: int, earlier: Mapping[str, int]) -> str:
+    """检查第 *row* 行的变量框，得规整后的变量名。"""
+    if not text.strip():
+        raise _in_box(FormulaError('formula.variable_empty', 0, len(text)), row, 'variable')
+    name, start, end = _identifier(text)
+    if name is None:
+        raise _in_box(FormulaError('formula.variable_invalid', start, end, text=text.strip()), row, 'variable')
+    if _reserved(name):
+        raise _in_box(FormulaError('formula.variable_reserved', start, end, name=name), row, 'variable')
+    if name in earlier:
+        raise _in_box(FormulaError('formula.variable_duplicate', start, end, name=name, first=earlier[name]),
+                      row, 'variable')
+    return name
+
+
+def _outputs(outputs: object, variables: Mapping[str, int]) -> tuple[str, ...]:
+    """检查输出栏，得规整后的变量名；None 时输出最后一行。"""
+    if outputs is None:
+        return (list(variables)[-1],)
+    try:
+        items = [outputs] if isinstance(outputs, str) else list(outputs)    # type: ignore[call-overload]
+    except TypeError:
+        raise PlotlibTypeError('formula.outputs_type', value=outputs) from None
+    if not all(isinstance(item, str) for item in items):
+        raise PlotlibTypeError('formula.outputs_type', value=outputs)
+    if not items:
+        raise _in_box(FormulaError('formula.outputs_empty', 0, 0), None, 'output')
+    chosen: list[str] = []
+    for text in items:
+        name, start, end = _identifier(text)
+        if name is None:
+            raise _in_box(FormulaError('formula.output_invalid', start, end, text=text.strip()), None, 'output')
+        if name not in variables:
+            raise _in_box(FormulaError('formula.output_unknown', start, end, name=name), None, 'output')
+        if name in chosen:
+            raise _in_box(FormulaError('formula.output_duplicate', start, end, name=name), None, 'output')
+        chosen.append(name)
+    return tuple(chosen)
+
+
+def _channels(names: Iterable[tuple[int, int, int | None]]) -> tuple[int, ...]:
+    """记下的通道写法里用到的固定通道号（不含 y），去重后从小到大。"""
+    return tuple(sorted({channel for _, _, channel in names if channel is not None}))
+
+
+def _uses_y(names: Iterable[tuple[int, int, int | None]]) -> bool:
+    """记下的通道写法里有没有 y。"""
+    return any(channel is None for _, _, channel in names)
+
+
+def _expression(text: str, names: list[tuple[int, int, int | None]], earlier: Mapping[str, int] | None = None,
+                later: Mapping[str, int] | None = None) -> tuple[_Calc, int]:
+    """
+    检查一个表达式框，得计算函数和节点数；报错的位置是在这个框里的字符位置。
+
+    *earlier* 是前面行定义的变量（单个字符串的公式为 None），*later* 是这一行和后面行才定义的变量。
+    """
+    if not text.strip():
+        raise FormulaError('formula.empty', 0, len(text))
+    if len(text) > MAX_LENGTH:
+        raise FormulaError('formula.too_long', 0, len(text), length=len(text), limit=MAX_LENGTH)
+    if (comment := text.find('#')) >= 0:               # 注释会被解析器丢掉，原文和实际计算的就对不上了
+        raise FormulaError('formula.unsupported', comment, comment + 1, position=comment + 1, text='#')
+    body = text.lstrip()
+    lead = len(text) - len(body)                       # 开头的空白不交给解析器（否则报缩进错误），位置要加回来
+    try:
+        tree = ast.parse(body, mode='eval').body
+    except SyntaxError as error:
+        start = lead + _line_start(body, error.lineno or 1) + max((error.offset or 1) - 1, 0)
+        raise FormulaError('formula.syntax', start, start + 1, detail=error.msg, position=start + 1) from None
+    except (RecursionError, MemoryError):
+        raise FormulaError('formula.too_complex', 0, len(text), depth=MAX_DEPTH, nodes=MAX_NODES) from None
+    nodes, depth = _measure(tree)
+    if nodes > MAX_NODES or depth > MAX_DEPTH:
+        raise FormulaError('formula.too_complex', 0, len(text), depth=MAX_DEPTH, nodes=MAX_NODES)
+    box = _Box(body, lead, names, earlier, later or {})
+    return _compile(tree, box), nodes                  # 节点数、深度已在上面查过，递归不会太深
+
+
+# ══════════════════════════════════════════════
+# 编译：按白名单检查语法树，同时生成计算函数
 # ══════════════════════════════════════════════
 def _measure(tree: ast.expr) -> tuple[int, int]:
-    """表达式节点数和最大深度（不用递归，太深的树也不会爆栈）。"""
+    """表达式节点数和最大深度（不用递归，太深的树也不会爆栈）；要在递归的 `_compile` 之前查。"""
     count, deepest, stack = 0, 0, [(tree, 1)]
     while stack:
         node, depth = stack.pop()
@@ -489,116 +782,138 @@ def _measure(tree: ast.expr) -> tuple[int, int]:
     return count, deepest
 
 
-def _check(node: ast.expr, body: str, lead: int, names: list[tuple[int, int, int]]) -> None:
-    """逐个节点核对白名单，记下用到的通道；不认识的写法报 `FormulaError`，带出错处的位置。"""
+@dataclass(frozen=True)
+class _Box:
+    """正在编译的一个表达式框：去掉开头空白的原文、开头空白的字符数，以及框里的名字怎么解析。"""
+
+    body: str
+    lead: int
+    names: list[tuple[int, int, int | None]]            # 记下用到的通道：(起, 止, 通道号)，起止是在框里的位置；y 记 None
+    earlier: Mapping[str, int] | None                   # 前面行定义的变量 → 行；单个字符串的公式为 None
+    later: Mapping[str, int]                            # 这一行和后面行才定义的变量 → 行，引用了给专门的报错
+
+
+def _compile(node: ast.expr, box: _Box) -> _Calc:
+    """
+    检查一个节点并生成它的计算函数：每种写法一个 ``case``，检查和计算写在一处。
+
+    不在白名单的写法报 `FormulaError`，带出错处的位置；子节点按原文顺序编译，先写错的先报。
+    数字一律转成 NumPy 浮点，标量和整列走同一套运算。
+    """
     match node:
         case ast.Constant(value=value):
             if isinstance(value, bool) or not isinstance(value, (int, float)):
-                start, end, text = _locate(body, lead, node)
+                start, end, text = _locate(box, node)
                 raise FormulaError('formula.constant', start, end, value=value, position=start + 1, text=text)
+            try:
+                number = np.float64(value)
+            except OverflowError:                       # 超出浮点范围的整数，和 1e1000 一样当无穷大
+                number = np.float64(np.inf)
+            return lambda env: number
         case ast.Name(id=name):
-            if found := _CHANNEL.fullmatch(name):
-                names.append((*_span(body, lead, node), int(found.group(1))))
-            elif name not in _CONSTANTS:
-                start, end, text = _locate(body, lead, node)
-                raise FormulaError('formula.name_unknown', start, end, name=name, position=start + 1)
+            return _name(node, name, box)
         case ast.BinOp(left=left, op=op, right=right):
             if type(op) not in _BINARY:
-                start, end, text = _locate(body, lead, node)
+                start, end, text = _locate(box, node)
                 if isinstance(op, ast.BitXor):
                     raise FormulaError('formula.caret', start, end, position=start + 1, text=text)
                 if isinstance(op, _BITWISE):
                     raise FormulaError('formula.bitwise', start, end, position=start + 1, text=text)
                 raise FormulaError('formula.unsupported', start, end, position=start + 1, text=text)
-            _check(left, body, lead, names)
-            _check(right, body, lead, names)
+            binary = _BINARY[type(op)]
+            first, second = _compile(left, box), _compile(right, box)
+            return lambda env: binary(first(env), second(env))
         case ast.UnaryOp(op=op, operand=operand):
             if type(op) not in _UNARY:
-                start, end, text = _locate(body, lead, node)
+                start, end, text = _locate(box, node)
                 if isinstance(op, _BITWISE):
                     raise FormulaError('formula.bitwise', start, end, position=start + 1, text=text)
                 raise FormulaError('formula.unsupported', start, end, position=start + 1, text=text)
-            _check(operand, body, lead, names)
+            unary, inner = _UNARY[type(op)], _compile(operand, box)
+            return lambda env: unary(inner(env))
         case ast.Compare(left=left, ops=ops, comparators=comparators):
             if any(type(op) not in _COMPARE for op in ops):          # in、is 之类不收
-                start, end, text = _locate(body, lead, node)
+                start, end, text = _locate(box, node)
                 raise FormulaError('formula.unsupported', start, end, position=start + 1, text=text)
-            for operand in (left, *comparators):
-                _check(operand, body, lead, names)
-        case ast.BoolOp(values=values):                              # and、or 只有这两种
-            for operand in values:
-                _check(operand, body, lead, names)
+            tests = [_COMPARE[type(op)] for op in ops]
+            operands = [_compile(operand, box) for operand in (left, *comparators)]
+
+            def compare(env):
+                # 链式比较 a < b < c 等于 (a < b) and (b < c)，中间的 b 只算一次
+                result, current = None, operands[0](env)
+                for test, operand in zip(tests, operands[1:]):
+                    following = operand(env)
+                    step = test(current, following)
+                    result = step if result is None else np.logical_and(result, step)
+                    current = following
+                return result
+            return compare
+        case ast.BoolOp(op=op, values=values):                       # and、or 只有这两种
+            logic = _BOOL[type(op)]
+            operands = [_compile(operand, box) for operand in values]
+
+            def combine(env):
+                result = operands[0](env)
+                for operand in operands[1:]:            # 逐点计算，两边都会算（不短路）
+                    result = logic(result, operand(env))
+                return result
+            return combine
         case ast.IfExp(test=test, body=chosen, orelse=other):
-            for operand in (chosen, test, other):
-                _check(operand, body, lead, names)
+            yes, condition, no = (_compile(operand, box) for operand in (chosen, test, other))
+            return lambda env: np.where(condition(env), yes(env), no(env))
         case ast.Call(func=ast.Name(id=name) as func, args=args, keywords=keywords):
             if name not in _FUNCTIONS:
-                start, end, text = _locate(body, lead, func)
+                start, end, text = _locate(box, func)
                 raise FormulaError('formula.function_unknown', start, end, name=name, position=start + 1,
                                    choices=', '.join(_FUNCTIONS))
-            _, least, most = _FUNCTIONS[name]
+            function, least, most = _FUNCTIONS[name]
             expected = str(least) if least == most else f'{least}~{most}'
             if keywords or not least <= len(args) <= most or any(isinstance(arg, ast.Starred) for arg in args):
-                start, end, text = _locate(body, lead, node)
+                start, end, text = _locate(box, node)
                 raise FormulaError('formula.function_args', start, end, name=name, expected=expected,
                                    given=len(args) + len(keywords), position=start + 1, text=text)
-            for arg in args:
-                _check(arg, body, lead, names)
-        case _:
-            start, end, text = _locate(body, lead, node)
-            raise FormulaError('formula.unsupported', start, end, position=start + 1, text=text)
+            arguments = [_compile(arg, box) for arg in args]
+            return lambda env: function(*(argument(env) for argument in arguments))
+    start, end, text = _locate(box, node)        # 其余写法（取属性、下标、lambda、:= 等）一律不收
+    raise FormulaError('formula.unsupported', start, end, position=start + 1, text=text)
 
 
-def _calc(node: ast.expr, columns: Mapping[int, np.ndarray]):
-    """求值：只处理 `_check` 放行的节点。数字一律转成 NumPy 浮点，标量和整列走同一套运算。"""
-    match node:
-        case ast.Constant(value=int() | float() as value):
-            try:
-                return np.float64(value)
-            except OverflowError:                       # 超出浮点范围的整数，和 1e1000 一样当无穷大
-                return np.float64(np.inf)
-        case ast.Name(id=name):
-            if found := _CHANNEL.fullmatch(name):
-                return columns[int(found.group(1))]
-            return _CONSTANTS[name]
-        case ast.BinOp(left=left, op=op, right=right):
-            return _BINARY[type(op)](_calc(left, columns), _calc(right, columns))
-        case ast.UnaryOp(op=op, operand=operand):
-            return _UNARY[type(op)](_calc(operand, columns))
-        case ast.Compare(left=left, ops=ops, comparators=comparators):
-            # 链式比较 a < b < c 等于 (a < b) and (b < c)，中间的 b 只算一次
-            result, current = None, _calc(left, columns)
-            for op, comparator in zip(ops, comparators):
-                following = _calc(comparator, columns)
-                step = _COMPARE[type(op)](current, following)
-                result = step if result is None else np.logical_and(result, step)
-                current = following
-            return result
-        case ast.BoolOp(op=op, values=values):
-            result = _calc(values[0], columns)
-            for operand in values[1:]:                  # 逐点计算，两边都会算（不短路）
-                result = _BOOL[type(op)](result, _calc(operand, columns))
-            return result
-        case ast.IfExp(test=test, body=chosen, orelse=other):
-            return np.where(_calc(test, columns), _calc(chosen, columns), _calc(other, columns))
-        case ast.Call(func=ast.Name(id=name), args=args):
-            return _FUNCTIONS[name][0](*(_calc(arg, columns) for arg in args))
-    raise AssertionError(f'未检查的节点 {ast.dump(node)}')            # parse_formula 已经拦下，走不到这里
+def _name(node: ast.Name, name: str, box: _Box) -> _Calc:
+    """名字只在这里解析：依次认通道 ``cN``、当前通道 ``y``、前面行的变量、常数，都不是就报错。"""
+    if found := _CHANNEL.fullmatch(name):
+        channel = int(found.group(1))
+        box.names.append((*_span(box, node), channel))
+        return lambda env: env[channel]
+    if name == 'y':                                     # 当前通道：计算时由 each 逐个给出
+        box.names.append((*_span(box, node), None))
+        return lambda env: env['y']
+    if box.earlier is not None and name in box.earlier:
+        return lambda env: env[name]
+    if name in _CONSTANTS:
+        constant = _CONSTANTS[name]
+        return lambda env: constant
+    start, end, _ = _locate(box, node)
+    if name in box.later:
+        raise FormulaError('formula.variable_later', start, end, name=name, defined=box.later[name],
+                           position=start + 1)
+    if box.earlier is not None:
+        raise FormulaError('formula.name_unknown_rows', start, end, name=name, position=start + 1)
+    raise FormulaError('formula.name_unknown', start, end, name=name, position=start + 1)
 
 
-def _locate(body: str, lead: int, node: ast.expr) -> tuple[int, int, str]:
-    """节点在原文里的字符位置 ``(起, 止)`` 和那一段原文。"""
-    start, end = _span(body, lead, node)
-    return start, end, body[start - lead:end - lead]
+def _locate(box: _Box, node: ast.expr) -> tuple[int, int, str]:
+    """节点在框里的字符位置 ``(起, 止)`` 和那一段原文。"""
+    start, end = _span(box, node)
+    return start, end, box.body[start - box.lead:end - box.lead]
 
 
-def _span(body: str, lead: int, node: ast.expr) -> tuple[int, int]:
-    """节点在原文里的字符位置（ast 给的列号按 UTF-8 字节算，这里换成字符）。"""
+def _span(box: _Box, node: ast.expr) -> tuple[int, int]:
+    """节点在框里的字符位置（ast 给的列号按 UTF-8 字节算，这里换成字符）。"""
     def offset(line: int | None, column: int | None) -> int:
         line, column = line or 1, column or 0
-        start = _line_start(body, line)
-        text = body[start:].split('\n', 1)[0]
-        return lead + start + len(text.encode('utf-8')[:column].decode('utf-8', errors='ignore'))
+        start = _line_start(box.body, line)
+        text = box.body[start:].split('\n', 1)[0]
+        return box.lead + start + len(text.encode('utf-8')[:column].decode('utf-8', errors='ignore'))
 
     return (offset(node.lineno, node.col_offset),
             offset(node.end_lineno, node.end_col_offset))

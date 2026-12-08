@@ -4,7 +4,7 @@
 > 格式（2026-12-04 用户定，主题 `2026-12-04-plans-tidy`）：一张主表按「提出」日期往下接，新事项只加在末尾，做完不挪位置，只改状态、填完成日期；编号稳定不重用（库 `L`、桌面程序 `D`）；「排期」列是两份计划共用的全局执行序号，没排期的写「—」。长内容放正文，完成后原文归档到当日执行记录。
 > 用词按 `glossary.md`：样品（一次测量）、通道（样品内的列）、分组（若干样品的集合）。
 
-**当前状态（2026-12-08）**：plotlib 2.0.0。排期 6 完成：L46（计算算子与公式求值）和桌面程序的 D06 计算窗口、D03（派生数据集不继承分组）12-08 经第三方最终复验通过，见[往来索引的已结束主题](../collab/threads.md#已结束的主题)和[验收报告](../reviews/2026-12-08/2026-12-08_D06_L46_acceptance.md)。最近一次测试（第三方 12-08）：全仓 795 项通过，pyright 0 错误。L46 结项前的顶部原文见 [12-08 归档](kernel_log/2026-12-08.md)。
+**当前状态（2026-12-08）**：plotlib 2.0.0。排期 6 完成：L46（计算算子与公式求值）和桌面程序的 D06 计算窗口、D03（派生数据集不继承分组）经第三方最终复验通过。之后用户插入 L47 第二批计算（起点归零、缩放平移、累积积分、基线扣除），12-08 经第三方内核与全栈复验完成，独立算法在 `operators.py`。用户又插入 L48 公式按序列执行（分行公式、输出栏、逐通道套用 `y`，输入完全用 Python 语法），12-08 两端完成、第三方全栈验收通过（桌面程序是 D35）；原定的混排内置计算拆出为 L49，未排期。最近一次测试（第三方 12-08 全栈验收）：库、预处理与工具 654 项、桌面程序 155 项，共 809 项通过，pyright 0 错误。见[往来索引的已结束主题](../collab/threads.md#已结束的主题)。
 
 **下一项**：
 
@@ -65,6 +65,9 @@
 | L44 | 12-05 | 绘图结果与 plotter 分离：`plot()` 返回按后端划分的结果容器，Plotly 一键一图，翻页显式合成，升 2.0.0 | 后端 | ✅ 完成 | 2 | 12-05 | 727，**plotlib 2.0.0**；[交付帖附迁移对照表](../collab/threads/2026-12-05.md#d04-backend-l44-delivery)；用户验收通过 | [执行记录](kernel_log/2026-12-05.md#l44-第-0-步验证类型方案)起至[验收与归档](kernel_log/2026-12-05.md#l44-验收与归档)，详情原文[已归档](kernel_log/2026-12-05.md#l44-详情原文12-05-归档) |
 | L45 | 12-06 | 折线「无标记」和独立的「标记颜色」：`LineStyle.marker` 接受 `'none'`，新增 `LineStyle.marker_color`（第三方 GUI 精修 U9） | 后端 | ✅ 完成 | 3 | 12-06 | 693 + 100 通过，pyright 0，Sphinx 零警告；[交付帖](../collab/threads/2026-12-06.md#l45-backend-delivery)；用户验收 | [执行记录](kernel_log/2026-12-06.md#l45-实现折线无标记和标记颜色)，[详情原文](kernel_log/2026-12-07.md#l45-详情原文12-07-归档) |
 | L46 | 12-07 | 计算算子与公式求值：D06 的通用数值算子和安全公式求值放进库，L42 复用；只存算子名加参数、公式文本 | 后端 | ✅ 完成 | 6 | 12-08 | L46a 选择层、L46b 计算层、L46c 计算登记表与首批计算、L46d 公式（78 个函数，含比较、逻辑与条件）均经第三方验收，[复验通过](../collab/threads/2026-12-08.md#l46d-third-party-final-accepted)；记录见 [12-07](kernel_log/2026-12-07.md#l46a-选择层无状态选区12-07)、[12-08](kernel_log/2026-12-08.md#l46d-1-公式解析与求值12-08)，详情原文[归档](kernel_log/2026-12-08.md#l46-收尾计划详情与顶部原文归档12-08) | [详情](#l46) |
+| L47 | 12-08 | 第二批计算：起点归零、缩放平移、累积积分、基线扣除（端点直线、迭代多项式、SNIP、SciPy 的 arPLS） | 后端 | ✅ 完成 | — | 12-08 | 用户 12-08 插在 L42 之前；`zero` 由用户自己写；算子拆到 `operators.py`，登记表加 `parts`，SciPy 改为必需依赖；第三方审查 8 项已修，内核与桌面两轮复验通过（[内核](../collab/threads/2026-12-08.md#l47-kernel-accepted)、[全栈](../collab/threads/2026-12-08.md#l47-desktop-accepted)），全仓 805 通过 | [执行记录](kernel_log/2026-12-08.md#l47-第二批计算起点归零缩放平移累积积分12-08)起，[详情原文](kernel_log/2026-12-08.md#l47-详情原文12-08-归档) |
+| L48 | 12-08 | 公式按序列执行：一行一个「变量 + 表达式」按顺序算，单独的输出栏可填几个变量；逐通道套用（`y`）；不做循环和分支语句 | 两端 | ✅ 完成 | — | 12-08 | 用户 12-08 定稿并修订（[修订帖](../collab/threads/2026-12-08.md#formula-sequence-rows)），输入完全用 Python 语法；库四步（语法树简化、分行与输出、逐通道 `y`、桌面后端）测试先行，第三方库复验 1 中 2 低已修，[全栈验收](../collab/threads/2026-12-08.md#l48a-fullstack-review)全仓 809 通过，前端 D35 修完输出选择残留后结项；L48b 拆出为 L49 | [执行记录](kernel_log/2026-12-08.md#l48a-第-1-步公式语法树简化为编译一次12-08)起，[详情原文](kernel_log/2026-12-08.md#l48-详情原文12-08-归档) |
+| L49 | 12-08 | 计算步骤序列：内置计算和分行公式混排（原 L48b） | 两端 | ⬜ 未开始 | — | | 从 L48 拆出；第一版只允许引用出一列的步骤，开工前先「讲」 | [详情](#l49) |
 
 ## 2. 约定
 
@@ -214,7 +217,8 @@ DataPlotter.figures = {FigureSpec.key: DrawnFigure}；取对象 figures[key].art
 | `dataset.py` | `DataSet`（数值矩阵 + 平行的列元数据列表）、`Column` / `ColumnList` 视图；检查点 `update_attributes`、使用时自动检查 `ensure_updated`、列位置索引 `column_positions`（3.3） | numpy |
 | `dataloader.py` | `Dataloader(columns_per_sample=N).load_data(path=None)`；取消选择抛 `NoFileSelected`；读入后走检查点，状态记 `'loaded'` | dataset、pandas |
 | `selection.py` | 选列（L46a）：`select(data, *条件)` 返回不可修改的选区 `Selection`（原数据集 + 有序的原表列位置），`by` 在选区里再筛、`to_dataset` 导出子数据集 | dataset |
-| `compute.py` | 计算层（L46b）：样品视图 `SampleView` / `sample_views` / `group_views`，回调结果 `ResultColumns`，归并 `merge`（append / extract）/ `merge_groups`，逐行范数 `norm`，按组汇总 `reduce_groups`；汇总方式 `Reduction` 与 `reduce_values` / `reduce_with_error`（分组汇总和柱状图共用） | dataset、selection、group |
+| `compute.py` | 计算层（L46b）：样品视图 `SampleView` / `sample_views` / `group_views`，回调结果 `ResultColumns`，归并 `merge`（append / extract）/ `merge_groups`，计算登记表（`register_operation`，L47 起支持一列出几部分的 `parts`）与内置计算的登记，按组汇总 `reduce_groups`；汇总方式 `Reduction` 与 `reduce_values` / `reduce_with_error`（分组汇总和柱状图共用）；12-08 按节重排，框架在前、登记在末尾 | dataset、selection、group、operators |
+| `operators.py` | 算子（L47，12-08 从 `compute.py` 拆出）：逐列的纯数值算法 `norm`、`normalize`、`smooth`、`zero`、`derivative`、`scale`、`integrate`、`baseline`（端点直线、迭代多项式、SNIP、arPLS），不认识数据集和登记表；`compute` 导入后登记，`plotlib.compute.*` 的写法照旧可用 | dataset（`_is_index`）；arPLS 用到时才导入 SciPy |
 | `group.py` | `Group`：分组的唯一主人，校验、读写接口（3.1）；按组计算在 `compute.py`；`GroupBuilder`：样品名称自然排序、切分成分组配置、续编、生成脚本代码（步骤 12、13） | dataset、style |
 | `plotter.py` | `DataPlotter`：唯一入口。补齐图层通道、定默认尺寸、把用户回调按轴打包成 `AxesFormatter`、交给后端、存结果；不导入绘图库 | plan、plot_spec、backends、layouts |
 | `batch.py` | 批次（2026-12-05 L41 拆出）：`plan_batch` / `plan_figures`（曲线类：`by`、`merge_groups` 分图，取色带位置，抄组样式快照，逐张调用 `plan_figure`，统一算共享范围）、`plan_bars`（类别 × 系列的表、汇总与误差）、`resolve_groups`；计划模块里唯一认识 `Group` 的 | plan、plot_spec、DataSet、Group、compute、style |
@@ -450,6 +454,24 @@ Chrome 实测：颜色条标题会把单位里的 `%{...}` 替换掉（`T %{y} K
 ### L46 · 计算算子与公式求值（2026-12-07 提出，12-08 完成）
 
 已完成。库里的计算分三层：`selection.py`（选）、`compute.py`（样品视图、归并、计算登记表与内置计算）、`formula.py`（公式，白名单求值）；桌面程序只存「计算名加参数」或公式文本。方案、分步细节和讨论链接的原文见 [12-08 归档](kernel_log/2026-12-08.md#l46-收尾计划详情与顶部原文归档12-08)。
+
+<a id="l47"></a>
+
+### L47 · 第二批计算（2026-12-08 提出，12-08 完成）
+
+已完成。四个计算 `zero`、`scale`、`integrate`、`baseline` 登记在库里；独立的数值算法都在 `operators.py`，`compute.py` 导入后登记；登记表支持一列出几部分（`parts`）；SciPy 改为必需依赖。方案和分步细节的原文见 [12-08 归档](kernel_log/2026-12-08.md#l47-详情原文12-08-归档)。
+
+<a id="l48"></a>
+
+### L48 · 公式按序列执行（2026-12-08 提出，12-08 完成）
+
+已完成（L48a）。公式可以分行写，一行一个「变量 = 表达式」，完全用 Python 语法，后面的行用前面行的结果；单独的输出栏选几个变量，每个一列；表达式里的 `y` 是当前通道，用 `each` 逐通道套用；检查和求值合成一次编译（`_compile`）。桌面程序计算窗口的分行编辑区是 D35。不做公式里的循环和分支语句、不做自定义算子插件（用户 12-08 定）。方案、实施步骤的原文见 [12-08 归档](kernel_log/2026-12-08.md#l48-详情原文12-08-归档)。原定的 L48b 拆出为 [L49](#l49)。
+
+<a id="l49"></a>
+
+### L49 · 计算步骤序列（原 L48b，2026-12-08 拆出）
+
+计算请求改为步骤序列，内置计算和分行公式混排；第一版只允许引用出一列的步骤。用户 12-08 定 L48a 先做、这部分之后另议，开工前先「讲」。
 
 ## 5. 记录索引与测试基线
 

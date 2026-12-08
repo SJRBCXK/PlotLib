@@ -13,6 +13,7 @@ dependencies = [
     "pandas",
     "openpyxl",   # Dataloader 读取 .xlsx（pandas.read_excel 的引擎）
     "xlrd",       # Dataloader 读取旧版 Excel .xls（openpyxl 不支持 .xls）
+    "scipy",      # 计算：基线扣除的 arPLS（稀疏矩阵求解），以及 scripts/eis_bode.py 的寻峰
 ]
 
 # 可选依赖：pip install -e ".[interactive]" / pip install -e ".[test]"，可组合：".[interactive,gui]"
@@ -25,15 +26,12 @@ interactive = ["plotly>=6.3"]
 gui = ["PySide6", "plotlib[interactive]"]
 # API 文档：sphinx-build -b html docs/api docs/api/_build/html（从源码的 numpydoc 文档字符串生成）
 docs = ["sphinx", "pydata-sphinx-theme"]
-# 分析脚本用到的科学计算（scripts/eis_bode.py 的寻峰）。
-analysis = ["scipy"]
 # 运行测试；kaleido 让渲染测试（pytest -m render）调用真实的 Plotly.js，还需要本机装有 Chrome。
 # 不含 PySide6：Qt 工具的测试在没装时自动跳过，需要时另装 ".[gui]"。
 test = [
     "pytest",
     "pytest-cov",   # 覆盖率：pytest --cov=plotlib
     "plotlib[interactive]",
-    "plotlib[analysis]",   # tests/kernel/test_scripts.py 运行 scripts/eis_bode.py（scipy 寻峰）
     "kaleido>=1.0",
 ]
 

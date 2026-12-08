@@ -128,6 +128,19 @@ class FormulaComputeValues(TypedDict):
 
     kind: Literal["formula"]
     text: str
+    each: NotRequired[list[int]]  # 仅在使用 y 时填写。
+
+
+type FormulaRows = list[tuple[str, str]]  # 按界面顺序保留变量名和表达式原文。
+
+
+class FormulaRowsComputeValues(TypedDict):
+    """分行公式的原始行、输出变量和套用通道。"""
+
+    kind: Literal["formula_rows"]
+    rows: FormulaRows
+    outputs: list[str]  # 每次求值时按此顺序输出。
+    each: list[int] | None  # 使用 y 时按通道顺序各执行一次；否则为 None。
 
 
 class ComputeFormValues(TypedDict):
@@ -135,7 +148,7 @@ class ComputeFormValues(TypedDict):
 
     dataset: int
     samples: list[int] | None  # None 表示全部样品。列表按所选样品顺序传递。
-    step: OperationComputeValues | FormulaComputeValues
+    step: OperationComputeValues | FormulaComputeValues | FormulaRowsComputeValues
     title: str | None  # None 使用自动标题；空字符串显式隐藏结果列标题。
 
 
@@ -153,15 +166,18 @@ class ComputeOperationItem(TypedDict):
     needs_x: bool
     mode: ComputeMode
     parameters: list[ComputeParameterItem]
+    parts: NotRequired[list[str] | None]  # 多部分结果的登记名，按输出顺序排列。
 
 
 class FormulaDiagnosticValues(TypedDict):
-    """供输入框显示的库错误。位置从零起算，包含起点，不含终点。"""
+    """位置是相对输入字段的字符范围，左闭右开。整框错误可只给字段。"""
 
     key: str
     message: str
     start: int | None
     end: int | None
+    row: NotRequired[int | None]  # 从 1 起算；单式或输出错误无行号。
+    field: NotRequired[Literal["variable", "expression", "output"]]
 
 
 class FormulaMissingChannelsItem(SampleItem):
@@ -175,9 +191,11 @@ class FormulaCheckValues(TypedDict):
 
     ok: bool
     diagnostic: FormulaDiagnosticValues | None
-    channels: list[int]  # 解析成功后给出引用的原通道号。
+    channels: list[int]  # 固定引用的 cN 通道；y 的通道由提交时的 each 指定。
     missing: list[FormulaMissingChannelsItem]
-    default_title: str | None  # 公式可用时由库生成。
+    default_title: str | None  # 检查阶段可推断的单列标题；用到 y 时等试算生成。
+    uses_y: NotRequired[bool]
+    variables: NotRequired[list[str]]  # 分行解析成功时按行返回规整后的变量名。
 
 
 class ComputePreviewColumnItem(PreviewColumnItem):

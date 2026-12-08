@@ -16,8 +16,8 @@ from plotlib.plot_spec import (AxisStyle, BarStyle, ColorbarStyle, FrameStyle, L
 from plotlib_gui import view_types
 from plotlib_gui.forms import (bar_request, bar_values, compute_request, compute_values, curve_request, curve_values,
                                initial_bar_values, initial_curve_values)
-from plotlib_gui.requests import (BarRequest, ComputeRequest, CurveRequest, FormulaStep, OperationStep,
-                                  PlotAppearanceSettings)
+from plotlib_gui.requests import (BarRequest, ComputeRequest, CurveRequest, FormulaRowsStep, FormulaStep,
+                                  OperationStep, PlotAppearanceSettings)
 from plotlib_gui.session import Session
 
 FULL_APPEARANCE = PlotAppearanceSettings(
@@ -242,13 +242,16 @@ def test_invalid_values_raise_value_error():
 
 
 def test_compute_requests_round_trip_through_form_values():
-    """计算设置 ↔ 计算表单值：两种计算、样品全部或指定顺序、标题三种写法都原样往返；参数按填写顺序；
-    不认识的计算方式报错。"""
+    """计算设置 ↔ 计算表单值：内置计算、单式公式（可带套用通道）、分行公式，样品全部或指定顺序、标题三种写法都原样往返；
+    参数、行、输出、套用通道都按填写顺序；单式公式没用 y 时表单不带 each；不认识的计算方式报错。"""
     requests = [
         ComputeRequest(1, None, OperationStep('normalize', channels=(2, 1))),
         ComputeRequest(2, (3, 0), OperationStep('smooth', channels=(1,), params=(('window', 7),)), title='V 平滑'),
         ComputeRequest(3, None, OperationStep('derivative', channels=(1,), x=0), title=''),
         ComputeRequest(4, (1,), FormulaStep('c1 / max(c1)')),
+        ComputeRequest(5, None, FormulaStep('y - first(y)', each=(2, 1))),
+        ComputeRequest(6, (0,), FormulaRowsStep((('base', 'first(c1)'), ('d', 'c1 - base')), ('d', 'base')), title=''),
+        ComputeRequest(7, None, FormulaRowsStep((('d', 'y - first(y)'),), ('d',), each=(1,))),
     ]
     for request in requests:
         values = compute_values(request)
@@ -257,6 +260,11 @@ def test_compute_requests_round_trip_through_form_values():
         'dataset': 2, 'samples': [3, 0], 'title': 'V 平滑',
         'step': {'kind': 'operation', 'name': 'smooth', 'channels': [1], 'x': None, 'params': {'window': 7}}}
     assert compute_values(requests[3])['step'] == {'kind': 'formula', 'text': 'c1 / max(c1)'}
+    assert compute_values(requests[4])['step'] == {'kind': 'formula', 'text': 'y - first(y)', 'each': [2, 1]}
+    assert compute_values(requests[5])['step'] == {'kind': 'formula_rows', 'rows': [('base', 'first(c1)'),
+                                                                                    ('d', 'c1 - base')],
+                                                   'outputs': ['d', 'base'], 'each': None}
+    assert compute_values(requests[6])['step']['each'] == [1]  # type: ignore[typeddict-item]
     values = compute_values(requests[0])
     with pytest.raises(ValueError, match='kind'):
         compute_request({**values, 'step': {**values['step'], 'kind': 'script'}})  # type: ignore[typeddict-item]
@@ -283,6 +291,12 @@ def test_form_types_match_library_fields():
     for values_type, cls in [(view_types.CurveFormValues, CurveRequest), (view_types.BarFormValues, BarRequest)]:
         renamed = {'dataset_id' if key == 'dataset' else key for key in keys(values_type)}
         assert renamed == {f.name for f in fields(cls)}, values_type.__name__
+
+    # 计算步骤：表单 = 请求字段 + 区分种类的 kind
+    for values_type, cls in [(view_types.OperationComputeValues, OperationStep),
+                             (view_types.FormulaComputeValues, FormulaStep),
+                             (view_types.FormulaRowsComputeValues, FormulaRowsStep)]:
+        assert keys(values_type) - {'kind'} == {f.name for f in fields(cls)}, values_type.__name__
 
     # 外观设置 = DataPlotter 的构造参数 − 数据集、分组、两个默认通道、后端
     params = set(inspect.signature(DataPlotter).parameters) - {'dataset', 'groups', 'channel_x', 'channel_y', 'backend'}

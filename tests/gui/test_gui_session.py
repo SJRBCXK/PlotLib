@@ -20,8 +20,8 @@ from plotlib.dataset import DataSet
 from plotlib.plan import sample_name
 from plotlib.plot_spec import ScatterMap
 from plotlib_gui.records import DatasetEntry, DerivedSource, FileSource
-from plotlib_gui.requests import (BarRequest, ComputeRequest, CurveRequest, FormulaStep, OperationStep,
-                                  PlotAppearanceSettings)
+from plotlib_gui.requests import (BarRequest, ComputeRequest, CurveRequest, FormulaRowsStep, FormulaStep,
+                                  OperationStep, PlotAppearanceSettings)
 from plotlib_gui.session import Session
 from plotlib_gui.translate import draw_request
 
@@ -570,7 +570,8 @@ def positions(dataset, samples, channels):
 
 def test_compute_dataset_registers_a_child_like_the_library(tmp_path):
     """登记的计算和公式都登记成子数据集：数据和直接调用库完全相同，来源记着这份设置，不继承分组方案，只通知一次。
-    样品不写就是全部，写了按写的顺序；登记的计算只用选的通道，公式能用所选样品的全部通道。"""
+    样品不写就是全部，写了按写的顺序；登记的计算只用选的通道，公式能用所选样品的全部通道；
+    单式公式的套用通道、分行公式的行、输出和套用通道原样交给库。"""
     session = Session()
     heard = []
     session.subscribe(lambda topic, item_id: heard.append((topic, item_id)))
@@ -590,6 +591,14 @@ def test_compute_dataset_registers_a_child_like_the_library(tmp_path):
          lambda: run_operation(Selection(parent, positions(parent, every, (1, 2))), 'reduce', how='max')),
         (ComputeRequest(1, (3, 1), FormulaStep('c1 / max(c1)')),
          lambda: run_formula(Selection(parent, positions(parent, (3, 1), (0, 1, 2))), 'c1 / max(c1)')),
+        (ComputeRequest(1, None, FormulaStep('y - first(y)', each=(2, 1))),
+         lambda: run_formula(Selection(parent, positions(parent, every, (0, 1, 2))), 'y - first(y)', each=[2, 1])),
+        (ComputeRequest(1, (1,), FormulaRowsStep((('base', 'first(c1)'), ('d', 'c1 - base')), ('d', 'base'))),
+         lambda: run_formula(Selection(parent, positions(parent, (1,), (0, 1, 2))),
+                             [('base', 'first(c1)'), ('d', 'c1 - base')], outputs=['d', 'base'])),
+        (ComputeRequest(1, None, FormulaRowsStep((('d', 'y - first(y)'),), ('d',), each=(1, 2))),
+         lambda: run_formula(Selection(parent, positions(parent, every, (0, 1, 2))), [('d', 'y - first(y)')],
+                             outputs=['d'], each=[1, 2])),
     ]
     for number, (request, library) in enumerate(cases, start=2):
         assert session.compute_dataset(request) == number
@@ -605,8 +614,9 @@ def test_compute_dataset_registers_a_child_like_the_library(tmp_path):
     assert first.sample_idx[0] == 2
     np.testing.assert_allclose(first.data[:, first.column_positions[(2, 3)]], [0, 0.25, 0.5, 0.75, 1])
     # 名字和说明由接线层传入
-    assert session.compute_dataset(cases[0][0], name='归一化', description='计算：归一化') == 7
-    named = session.entry(7)
+    named_id = len(cases) + 2
+    assert session.compute_dataset(cases[0][0], name='归一化', description='计算：归一化') == named_id
+    named = session.entry(named_id)
     assert isinstance(named.source, DerivedSource)
     assert (named.name, named.source.description) == ('归一化', '计算：归一化')
     assert sorted(set(parent.sample_idx)) == [0, 1, 2, 3] and session.entry(1).schemes     # 父数据集不变
@@ -644,6 +654,8 @@ def test_preview_compute_matches_commit_without_touching_session(tmp_path):
         (ComputeRequest(1, None, FormulaStep('1 / c0 + c1')), [3, 3, 3],
          ((0, 5), (1, 5), (2, 5)), ((0, 1), (1, 1), (2, 1))),                        # t = 0 那行得 inf
         (ComputeRequest(1, (2, 0), FormulaStep('c1')), [3, 3], ((2, 5), (0, 5)), ()),
+        (ComputeRequest(1, None, FormulaRowsStep((('a', 'c1'), ('b', '2 * a')), ('a', 'b'))), [3, 4] * 3,   # 两个输出
+         ((0, 5), (1, 5), (2, 5)), ()),
         (ComputeRequest(1, None, OperationStep('reduce', channels=(1, 2))), [0, 1] * 3,    # 提取：结果全是新的
          ((0, 1), (1, 1), (2, 1)), ()),
         # 只选样品 A：新列是 A 的通道 2，和没选的样品 B 的原通道 2 同号，也要认出来
@@ -687,6 +699,9 @@ def test_compute_failures_leave_session_unchanged(tmp_path):
         (ComputeRequest(1, None, OperationStep('smooth', channels=(1,), params=(('size', 3),))), TypeError),
         (ComputeRequest(1, None, FormulaStep('c1 +')), ValueError),                     # 库：公式语法
         (ComputeRequest(1, None, FormulaStep('c9')), KeyError),                         # 库：公式用到没有的通道
+        (ComputeRequest(1, None, FormulaStep('y')), ValueError),                        # 库：用了 y 没给套用通道
+        (ComputeRequest(1, None, FormulaStep('y', each=(9,))), KeyError),               # 库：套用的通道没有
+        (ComputeRequest(1, None, FormulaRowsStep((('a', 'c1'),), ('b',))), ValueError),   # 库：输出没定义
     ]
     for request, error in failures:
         for action in (session.preview_compute, session.compute_dataset):

@@ -19,7 +19,7 @@ from plotlib_gui.session import Session
 from plotlib_gui.view_types import WindowState
 from plotlib_gui.views import (WindowKey, channel_items, compute_channel_items, compute_operation_items,
                                compute_preview_values, dataset_items, dataset_options, formula_check_values,
-                               group_items, group_options, group_planner, preview_column_items, result_items,
+                               formula_rows_check_values, group_items, group_options, group_planner, preview_column_items, result_items,
                                sample_items)
 
 UNITS = ["t(s)", "V(V)", "I(A)"]       # 通道 0、1、2
@@ -301,10 +301,11 @@ def uneven_dataset():
 
 def test_compute_operation_and_channel_items(tmp_path):
     """计算清单按登记顺序，给出是否需要 x、归并方式、参数名和默认值（没有默认值的不写 default，x 不算参数）；
-    可选通道是所选样品都有的通道。"""
+    一列出几部分的计算按输出顺序给出 parts，其余不写；可选通道是所选样品都有的通道。"""
     items = {item['name']: item for item in compute_operation_items()}
     assert list(items) == [name for name in operations()]
     assert items['derivative'] == {'name': 'derivative', 'needs_x': True, 'mode': 'append', 'parameters': []}
+    assert items['baseline'].get('parts') == ['corrected', 'baseline']
     assert items['smooth']['parameters'] == [{'name': 'window', 'default': 5}]
     assert items['reduce'] == {'name': 'reduce', 'needs_x': False, 'mode': 'extract',
                                'parameters': [{'name': 'how', 'default': 'mean'}]}
@@ -320,11 +321,13 @@ def test_compute_operation_and_channel_items(tmp_path):
 
 
 def test_formula_check_values_report_errors_as_data():
-    """公式检查不抛异常：写错时给库的错误键、文字和字符位置（定位不了时为 None）；
-    写对时给用到的通道、各样品缺的通道和自动标题（用到数据集里没有的通道时没有标题）。"""
+    """公式检查不抛异常：写错时给库的错误键、文字、字符位置（整个框都有问题时为 None）和框；
+    写对时给用到的通道、各样品缺的通道、自动标题（用到数据集里没有的通道、或用了 y 时没有）和是否用了 y。"""
     uneven = uneven_dataset()
     assert formula_check_values(uneven, None, 'c1 / max(c1)') == {
-        'ok': True, 'diagnostic': None, 'channels': [1], 'missing': [], 'default_title': 'V / max(V)'}
+        'ok': True, 'diagnostic': None, 'channels': [1], 'missing': [], 'default_title': 'V / max(V)', 'uses_y': False}
+    assert formula_check_values(uneven, None, 'y / c0') == {      # 标题要看套用的通道，这里给不出
+        'ok': True, 'diagnostic': None, 'channels': [0], 'missing': [], 'default_title': None, 'uses_y': True}
     caret = formula_check_values(uneven, None, 'c1 ^ 2')
     assert caret['diagnostic'] is not None
     assert (caret['ok'], caret['diagnostic']['key'], caret['diagnostic']['start'], caret['diagnostic']['end']) == (
@@ -333,13 +336,44 @@ def test_formula_check_values_report_errors_as_data():
     empty = formula_check_values(uneven, None, '  ')
     assert empty['diagnostic'] is not None
     assert empty['diagnostic'] == {'key': 'formula.empty', 'message': empty['diagnostic']['message'],
-                                   'start': None, 'end': None}
+                                   'start': None, 'end': None, 'row': None, 'field': 'expression'}
     assert formula_check_values(uneven, None, 'c2 + c1') == {
         'ok': False, 'diagnostic': None, 'channels': [1, 2], 'missing': [{'id': 0, 'name': 'A', 'channels': [2]}],
-        'default_title': 'I + V'}
+        'default_title': 'I + V', 'uses_y': False}
     assert formula_check_values(uneven, [1], 'c2 + c1')['ok']                         # 只选 B：不缺
     assert not formula_check_values(uneven, [], 'c1')['ok']                           # 一个样品也没选：不能算
     assert formula_check_values(uneven, None, 'c9')['default_title'] is None
+
+
+def test_formula_rows_check_values_locate_rows_and_boxes():
+    """分行公式检查同单式：写对时另给规整后的变量名（按行）、是否用了 y，只有一个输出且没用 y 时标题是变量名；
+    写错时诊断带行（从 1 起，输出栏为 None）和框，位置是那个框里的偏移，整个框都有问题时为 None；
+    不对应某个框的错误（如行太多）不带行和框。"""
+    uneven = uneven_dataset()
+    rows = [('ｂａｓｅ', 'first(c1)'), ('d', 'c2 - base')]
+    assert formula_rows_check_values(uneven, None, rows, ['d']) == {
+        'ok': False, 'diagnostic': None, 'channels': [1, 2], 'missing': [{'id': 0, 'name': 'A', 'channels': [2]}],
+        'default_title': 'd', 'uses_y': False, 'variables': ['base', 'd']}
+    assert formula_rows_check_values(uneven, [1], rows, ['d', 'base'])['ok']           # 只选 B：不缺
+    assert formula_rows_check_values(uneven, [1], rows, ['d', 'base'])['default_title'] is None   # 几个输出
+    assert formula_rows_check_values(uneven, None, [('d', 'y - c0')], ['d']).get('uses_y')
+    assert formula_rows_check_values(uneven, None, [('d', 'y - c0')], ['d'])['default_title'] is None
+    cases = [   # (各行, 输出, 键, 起, 止, 行, 框)
+        ([('a', 'c1'), ('b', 'a ^ 2')], ['b'], 'formula.caret', 0, 5, 2, 'expression'),
+        ([('if', 'c1')], ['if'], 'formula.variable_invalid', 0, 2, 1, 'variable'),
+        ([('a', 'c1')], ['zz'], 'formula.output_unknown', 0, 2, None, 'output'),
+        ([('a', 'c1'), ('b', '  ')], ['a'], 'formula.empty', None, None, 2, 'expression'),     # 整个框：不给范围
+        ([('', 'c1')], ['a'], 'formula.variable_empty', None, None, 1, 'variable'),
+        ([('a', 'c1')], [], 'formula.outputs_empty', None, None, None, 'output'),
+    ]
+    for formula, outputs, key, start, end, row, box in cases:
+        check = formula_rows_check_values(uneven, None, formula, outputs)
+        diagnostic = check['diagnostic']
+        assert diagnostic is not None and not check['ok'] and check['channels'] == [], formula
+        assert diagnostic == {'key': key, 'message': diagnostic['message'], 'start': start, 'end': end, 'row': row,
+                              'field': box}, formula
+    many = formula_rows_check_values(uneven, None, [(f'v{i}', 'c1') for i in range(33)], ['v0'])['diagnostic']
+    assert many is not None and set(many) == {'key', 'message', 'start', 'end'} and many['key'] == 'formula.too_many_rows'
 
 
 def test_compute_preview_values_mark_results_and_padding(tmp_path):

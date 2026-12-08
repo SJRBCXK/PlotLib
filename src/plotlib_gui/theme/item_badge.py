@@ -22,6 +22,8 @@ class BadgeLabel:
 
     @property
     def text(self) -> str:
+        if not self.number:
+            return self.name
         return f"{self.number} · {self.name}" if self.name else self.number
 
 
@@ -96,8 +98,9 @@ class BadgeRowDelegate(QStyledItemDelegate):
                 painter.setPen(QColor("#dbeafe"))
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.drawRect(indicator.adjusted(0, 0, -1, -1))
-        badge = draw_number_badge(painter, content, label.number, selected, width=self.badge_width)
-        content.setLeft(badge.right() + 1 + _INSET)
+        if label.number:
+            badge = draw_number_badge(painter, content, label.number, selected, width=self.badge_width)
+            content.setLeft(badge.right() + 1 + _INSET)
         body_font = QApplication.font()
         body_font.setPixelSize(13)
         painter.setFont(body_font)

@@ -522,7 +522,7 @@ QTableView#dataPreviewTable QScrollBar:vertical,
 QListWidget#layerOrder QScrollBar:vertical, QListWidget#barChannelOrder QScrollBar:vertical,
 QListWidget#groupSummaryMembers QScrollBar:vertical,
 QScrollArea#curveOptions QScrollBar:vertical, QScrollArea#barOptions QScrollBar:vertical,
-QScrollArea#plotStyleScroll QScrollBar:vertical {
+QScrollArea#plotStyleScroll QScrollBar:vertical, QScrollArea#formulaRowsScroll QScrollBar:vertical {
     background-color: #f1f5f9;
     width: 10px;
     margin: 0;
@@ -534,7 +534,7 @@ QTableView#sampleTable QScrollBar:horizontal, QTableView#dataPreviewTable QScrol
     margin: 0;
 }
 
-QTableView#dataPreviewTable QScrollBar:vertical { width: 8px; }
+QTableView#dataPreviewTable QScrollBar:vertical, QScrollArea#formulaRowsScroll QScrollBar:vertical { width: 8px; }
 QListWidget#groupSummaryMembers QScrollBar:vertical { width: 8px; }
 QTableView#dataPreviewTable QScrollBar:horizontal { height: 8px; }
 QTableView#dataPreviewTable QScrollBar::handle:hover { background-color: #475569; }
@@ -544,7 +544,7 @@ QTableView#dataPreviewTable QScrollBar::handle,
 QListWidget#layerOrder QScrollBar::handle, QListWidget#barChannelOrder QScrollBar::handle,
 QListWidget#groupSummaryMembers QScrollBar::handle,
 QScrollArea#curveOptions QScrollBar::handle, QScrollArea#barOptions QScrollBar::handle,
-QScrollArea#plotStyleScroll QScrollBar::handle {
+QScrollArea#plotStyleScroll QScrollBar::handle, QScrollArea#formulaRowsScroll QScrollBar::handle {
     background-color: #64748b;
     min-width: 24px;
     min-height: 24px;
@@ -559,7 +559,8 @@ QListWidget#barChannelOrder QScrollBar::add-line, QListWidget#barChannelOrder QS
 QListWidget#groupSummaryMembers QScrollBar::add-line, QListWidget#groupSummaryMembers QScrollBar::sub-line,
 QScrollArea#curveOptions QScrollBar::add-line, QScrollArea#curveOptions QScrollBar::sub-line,
 QScrollArea#barOptions QScrollBar::add-line, QScrollArea#barOptions QScrollBar::sub-line,
-QScrollArea#plotStyleScroll QScrollBar::add-line, QScrollArea#plotStyleScroll QScrollBar::sub-line {
+QScrollArea#plotStyleScroll QScrollBar::add-line, QScrollArea#plotStyleScroll QScrollBar::sub-line,
+QScrollArea#formulaRowsScroll QScrollBar::add-line, QScrollArea#formulaRowsScroll QScrollBar::sub-line {
     width: 0;
     height: 0;
 }
@@ -573,7 +574,8 @@ QListWidget#barChannelOrder QScrollBar::add-page, QListWidget#barChannelOrder QS
 QListWidget#groupSummaryMembers QScrollBar::add-page, QListWidget#groupSummaryMembers QScrollBar::sub-page,
 QScrollArea#curveOptions QScrollBar::add-page, QScrollArea#curveOptions QScrollBar::sub-page,
 QScrollArea#barOptions QScrollBar::add-page, QScrollArea#barOptions QScrollBar::sub-page,
-QScrollArea#plotStyleScroll QScrollBar::add-page, QScrollArea#plotStyleScroll QScrollBar::sub-page {
+QScrollArea#plotStyleScroll QScrollBar::add-page, QScrollArea#plotStyleScroll QScrollBar::sub-page,
+QScrollArea#formulaRowsScroll QScrollBar::add-page, QScrollArea#formulaRowsScroll QScrollBar::sub-page {
     background: transparent;
 }
 
@@ -805,7 +807,7 @@ QCheckBox::indicator:disabled:checked {
     border-color: #64748b;
 }
 
-QLineEdit, QPlainTextEdit#computeFormula, QComboBox, QSpinBox, QPushButton[role="colorField"], QPushButton[role="filterField"] {
+QLineEdit, QComboBox, QSpinBox, QPushButton[role="colorField"], QPushButton[role="filterField"] {
     background-color: #f1f5f9;
     color: #1e3a8a;
     font-family: "SF Mono", "Menlo", "Cascadia Mono", "Consolas", "DejaVu Sans Mono",
@@ -826,7 +828,7 @@ QComboBox, QPushButton[role="colorField"], QPushButton[role="filterField"] {
     padding-right: 28px;
 }
 
-QLineEdit, QPlainTextEdit#computeFormula {
+QLineEdit {
     placeholder-text-color: #94a3b8;
 }
 
@@ -842,19 +844,73 @@ QPushButton[role="colorField"] {
 QPushButton[role="colorField"][hasValue="true"] { color: #1e3a8a; }
 QPushButton[role="filterField"] { text-align: left; }
 
-QLineEdit:hover:enabled, QPlainTextEdit#computeFormula:hover:enabled, QComboBox:hover:enabled, QSpinBox:hover:enabled,
+QLineEdit:hover:enabled, QComboBox:hover:enabled, QSpinBox:hover:enabled,
 QPushButton[role="colorField"]:hover:enabled, QPushButton[role="filterField"]:hover:enabled {
     background-color: #e9eff6;
     border-bottom-color: #475569;
 }
 
-QLineEdit:focus, QPlainTextEdit#computeFormula:focus, QComboBox:focus, QComboBox:on, QSpinBox:focus,
+QLineEdit:focus, QComboBox:focus, QComboBox:on, QSpinBox:focus,
 QPushButton[role="colorField"]:pressed:enabled,
 QPushButton[role="colorField"]:focus,
 QPushButton[role="filterField"]:pressed:enabled, QPushButton[role="filterField"]:focus {
     background-color: #eff6ff;
     border-bottom-color: #3b82f6;
 }
+
+QFrame#computeFormula {
+    background: #f1f5f9;
+    border: 0;
+    border-bottom: 2px solid #64748b;
+}
+
+QFrame#computeFormula[editing="true"] { border-bottom-color: #3b82f6; }
+
+QScrollArea#formulaRowsScroll, QWidget#formulaRowsViewport, QWidget#formulaRowsPage {
+    background: transparent;
+    border: 0;
+}
+
+QFrame#formulaRow {
+    background: transparent;
+    border: 0;
+    border-bottom: 1px solid transparent;
+}
+
+QFrame#formulaRow[editing="true"] { border-bottom-color: #94a3b8; }
+
+QTextEdit#formulaInput, QLabel[role="formulaHeading"], QLabel[role="formulaEqual"] {
+    background: transparent;
+    border: 0;
+    font-family: "SF Mono", "Menlo", "Cascadia Mono", "Consolas", "DejaVu Sans Mono",
+                 "Source Han Sans SC", "Source Han Sans CN", "Source Han Sans CN VF",
+                 "Noto Sans CJK SC", "Microsoft YaHei UI", monospace;
+    font-size: 13px;
+    font-weight: 400;
+}
+
+QTextEdit#formulaInput {
+    padding: 2px 0 0;
+    color: #1e3a8a;
+    placeholder-text-color: #94a3b8;
+    selection-background-color: #1e40af;
+    selection-color: #ffffff;
+}
+
+QLabel[role="formulaHeading"] { color: #94a3b8; }
+QLabel[role="formulaEqual"] { color: #64748b; }
+QTextEdit#formulaInput[invalid="true"] { color: #9f2d20; placeholder-text-color: #9f2d20; }
+QPushButton#formulaOutputs[invalid="true"] { border-bottom-color: #9f2d20; }
+
+QToolButton#formulaRowAction {
+    background: transparent;
+    border: 0;
+    color: #64748b;
+    padding: 0;
+}
+
+QToolButton#formulaRowAction:hover:enabled { background: #e2e8f0; color: #1e3a8a; }
+QToolButton#formulaRowAction:disabled { color: #94a3b8; }
 
 QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled,
 QPushButton[role="colorField"]:disabled, QPushButton[role="filterField"]:disabled {

@@ -30,6 +30,7 @@ from plotlib_gui.panels.reorder import GroupWorkbenchDialog, ReorderDialog
 from plotlib_gui.records import DatasetEntry, FileSource
 from plotlib_gui.session import Session
 from plotlib_gui.theme.qt_theme import configure_fonts, make_label, qt_application_args
+from plotlib_gui.wiring import Wiring
 from tools.data_reorder_qt import ReorderMainWindow
 from plotlib_gui.view_types import (
     BarFormValues,
@@ -697,6 +698,17 @@ def _preview_compute(window: MainWindow, state: str):
     session.datasets[0] = DatasetEntry(0, "piezo.csv", dataset, {}, FileSource("piezo.csv", len(titles) + 1))
     window.dataset_list.set_datasets(dataset_items(session))
     window.dataset_list.set_current(0)
+    if state == "compute-formula-rows":
+        # 通过桌面接线试算，同时展示按通道套用、分行引用和多列输出。
+        dialog = Wiring(session, window)._open_compute(0, [9], mode="formula")
+        dialog.set_formula_rows(
+            [("base", "min(y)"), ("span", "max(y) - base"),
+             ("normalized", "where(span != 0, (y - base) / span, nan)")],
+            outputs=["span", "normalized"], each=[1],
+        )
+        dialog._preview_button.click()
+        QTimer.singleShot(0, dialog, dialog._formula_editor.rows[-1].expression.setFocus)
+        return
     if state == "analysis-shortcuts":
         def open_current(mode: Literal["operation", "formula"], operation: str | None = None):
             dataset_id = window.dataset_list.current_id()
@@ -843,7 +855,8 @@ def build_preview(state: str) -> MainWindow:
         QTimer.singleShot(0, lambda: _preview_collection(window))
         return window
 
-    if state in ("analysis-shortcuts", "compute-operation", "compute-formula", "compute-error", "compute-checklist"):
+    if state in ("analysis-shortcuts", "compute-operation", "compute-formula", "compute-formula-rows",
+                 "compute-error", "compute-checklist"):
         QTimer.singleShot(0, lambda: _preview_compute(window, state))
         return window
 
@@ -930,7 +943,8 @@ def main():
             "bar", "bar-schemes", "appearance", "data-preview",
             "edit-batch", "edit-bar-batch", "edit-figure", "edit-bar-figure", "edit-conflict", "edit-pages",
             "export", "export-plotly", "error-details", "reorder", "derive", "collect",
-            "analysis-shortcuts", "compute-operation", "compute-formula", "compute-error", "compute-checklist",
+            "analysis-shortcuts", "compute-operation", "compute-formula", "compute-formula-rows", "compute-error",
+            "compute-checklist",
         ),
         default="empty",
     )

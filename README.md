@@ -14,12 +14,11 @@ cd PlotLib
 python -m pip install -e .
 ```
 
-基础依赖包括 Matplotlib、NumPy、pandas，以及读取 Excel 文件所需的 openpyxl 和 xlrd。可选依赖可以组合安装，例如 `python -m pip install -e ".[interactive,test]"`。
+基础依赖包括 Matplotlib、NumPy、pandas、SciPy，以及读取 Excel 文件所需的 openpyxl 和 xlrd。可选依赖可以组合安装，例如 `python -m pip install -e ".[interactive,test]"`。
 
 | 可选依赖 | 用途 |
 | --- | --- |
 | `interactive` | 启用 Plotly 后端和交互式 HTML 导出 |
-| `analysis` | 安装 SciPy，供 `scripts/eis_bode.py` 等分析脚本使用 |
 | `gui` | 安装 PySide6 和 Plotly，供桌面程序 `plotlib-gui` 和 `tools/` 中的 Qt 工具使用 |
 | `test` | 运行测试和覆盖率检查。Plotly 渲染测试需要本机安装 Chrome |
 | `docs` | 使用 Sphinx 生成 API 文档 |
@@ -91,10 +90,10 @@ data_with_z = run_operation(select(data, "Zs'(ohm)", "Zs''(ohm)"), "norm", units
 
 - 结果列的标题默认按登记的占位模板生成（如 `|Zs'(ohm), Zs''(ohm)|`），用 `units=` 写成实际单位。
 - 需要 x 的计算用 `x=` 给出原表的通道号；x 本身不参与计算。
-- 内置的计算：`norm`（逐行求模）、`normalize`（`method='max'` 或 `'minmax'`）、`smooth`（`window=5`，居中滑动平均）、`derivative`（要 `x=`）追加为新通道；`reduce`（`how='mean'` 等）每个样品汇总成一行。
+- 内置计算包括范数 `norm`、归一化 `normalize`、平滑 `smooth`、求导 `derivative`、起点归零 `zero`、缩放平移 `scale`、累积积分 `integrate` 和基线扣除 `baseline`。按列汇总 `reduce` 为每个样品保留一行结果。
 - `operations()` 列出已登记的计算，`register_operation()` 登记新的计算。
 
-也可以直接写公式，`cN` 是原通道号，每个样品算出一列新通道：
+单式公式用 `cN` 引用原通道。例如用两个通道计算阻抗的模。
 
 ```python
 from plotlib import run_formula
@@ -110,7 +109,9 @@ data_with_z = run_formula(data, "sqrt(c1**2 + c2**2)", units="|Z|(ohm)")
   - 筛选和分段的 `where(条件, 是, 否)`、`isnan`、`xor` 等，如 `where(isnan(c1), 0, c1)`；
   - 跳过 NaN 的样品内汇总 `max`、`first`、`std`、`percentile`、`trapz(y, x)` 等（如 `c1 / first(c1)`）。
 - 比较和判断的结果存成 1、0。别的写法一律报错，不会当作代码执行。
-- `parse_formula()` 只检查表达式。能定位的错误通过 `FormulaError.start`、`FormulaError.end` 给出原文字符范围，从 0 起，含起点、不含终点。
+- 分行公式传入有序的 `(变量名, 表达式)` 对，后面的行可以引用已定义的变量。用 `outputs` 选择结果列，省略时选末行变量。
+- 用 `y` 指代当前通道，再通过 `each` 指定套用通道，可以对多个原通道分别执行同一份公式。
+- `parse_formula()` 可提前检查公式。能定位的错误会给出字段内字符范围，分行公式还报告行号和字段。
 
 桌面程序可从 **分析** 菜单打开内置计算或公式页。试算默认显示参与计算的通道和结果列，预览筛选只影响查看范围。确认后可把完整计算结果保存为子数据集。 [数据处理指南](docs/api/data.rst) · [桌面程序指南](docs/api/desktop.rst)
 

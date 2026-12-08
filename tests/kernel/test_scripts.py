@@ -16,7 +16,7 @@ import pytest
 
 from conftest import write_samples_file
 
-pytest.importorskip('scipy')       # eis_bode 的寻峰；test 依赖已包含 plotlib[analysis]
+pytest.importorskip('scipy')       # eis_bode 的寻峰；scipy 已是库的必需依赖
 pytest.importorskip('plotly')      # piezo_interactive
 
 ROWS = 6

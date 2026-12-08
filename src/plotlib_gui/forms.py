@@ -42,11 +42,11 @@ from plotlib.plot_spec import (AxisStyle, BarStyle, ColorbarStyle, CurveKind, Fi
                                LegendStyle, LineStyle, ScatterMap, ScatterStyle, TickStyle)
 
 from .errors import DesktopValueError
-from .requests import (BarRequest, ComputeRequest, CurveRequest, FormulaStep, OperationStep,
+from .requests import (BarRequest, ComputeRequest, CurveRequest, FormulaRowsStep, FormulaStep, OperationStep,
                        PlotAppearanceSettings)
 from .view_types import (AppearanceValues, AxisValues, BarFormValues, BarSeriesStyleEntry, BarStyleValues,
                          ColorbarValues, ComputeFormValues, CurveFormValues, FormulaComputeValues,
-                         OperationComputeValues, FigureEditPatchValues, FigureKindValue, FigureRefValues,
+                         FormulaRowsComputeValues, OperationComputeValues, FigureEditPatchValues, FigureKindValue, FigureRefValues,
                          LayerValues, ScatterMapValues)
 
 # 表单不开放的字段：设置里有值时转不回表单（界面按样品和分组配色，不给单条线指定颜色）
@@ -270,35 +270,45 @@ def _tuplify_all(value: Any) -> Any:
 # ============================================================================
 
 def compute_request(values: ComputeFormValues) -> ComputeRequest:
-    """将草稿转为计算请求，保留样品、通道及参数顺序。
+    """将草稿转为计算请求，保留样品、通道、参数、公式各行、输出和套用通道的顺序。
 
-    公式原文原样带入。None 表示全部样品或自动标题，空标题由空字符串表示。
-    这里只转换数据结构，参数值在计算时校验。
+    公式原文原样带入。None 表示全部样品、自动标题或没有套用通道，空标题由空字符串表示。
+    这里只转换数据结构，参数值和公式在计算时校验。
     """
     step = values['step']
-    computed: OperationStep | FormulaStep
+    computed: OperationStep | FormulaStep | FormulaRowsStep
     if step['kind'] == 'operation':
         computed = OperationStep(name=step['name'], channels=tuple(step['channels']), x=step['x'],
                                  params=tuple(step['params'].items()))
     elif step['kind'] == 'formula':
-        computed = FormulaStep(text=step['text'])
+        each = step.get('each')
+        computed = FormulaStep(text=step['text'], each=None if each is None else tuple(each))
+    elif step['kind'] == 'formula_rows':
+        computed = FormulaRowsStep(rows=tuple((variable, expression) for variable, expression in step['rows']),
+                                   outputs=tuple(step['outputs']),
+                                   each=None if step['each'] is None else tuple(step['each']))
     else:
         raise DesktopValueError('error.form.option_invalid', field='ComputeFormValues.step.kind',
-                                value=step['kind'], choices="'operation', 'formula'")
+                                value=step['kind'], choices="'operation', 'formula', 'formula_rows'")
     samples = values['samples']
     return ComputeRequest(dataset_id=values['dataset'], samples=None if samples is None else tuple(samples),
                           step=computed, title=values['title'])
 
 
 def compute_values(request: ComputeRequest) -> ComputeFormValues:
-    """从已记录的计算请求恢复界面草稿，保留自动标题与显式空标题的区别。"""
+    """从已记录的计算请求恢复界面草稿，保留自动标题与显式空标题的区别；单式公式没有套用通道时不带 ``each``。"""
     step = request.step
-    form_step: OperationComputeValues | FormulaComputeValues
+    form_step: OperationComputeValues | FormulaComputeValues | FormulaRowsComputeValues
     if isinstance(step, OperationStep):
         form_step = {'kind': 'operation', 'name': step.name, 'channels': list(step.channels), 'x': step.x,
                      'params': dict(step.params)}
-    else:
+    elif isinstance(step, FormulaStep):
         form_step = {'kind': 'formula', 'text': step.text}
+        if step.each is not None:
+            form_step['each'] = list(step.each)
+    else:
+        form_step = {'kind': 'formula_rows', 'rows': list(step.rows), 'outputs': list(step.outputs),
+                     'each': None if step.each is None else list(step.each)}
     return {'dataset': request.dataset_id, 'samples': None if request.samples is None else list(request.samples),
             'step': form_step, 'title': request.title}
 

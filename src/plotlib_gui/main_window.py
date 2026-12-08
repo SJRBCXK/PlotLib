@@ -247,6 +247,7 @@ class MainWindow(QMainWindow):
         self.quick_toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
         self.quick_toolbar.setMovable(False)
         self.quick_toolbar.addActions([self._actions[name] for name in ("import_data", "data_preview", "new_group")])
+        self.quick_toolbar.addSeparator()
         for name in ("normalize", "smooth"):
             self._add_action(self.quick_toolbar, f"compute_{name}", ui_text(f"workspace.compute_{name}_action"),
                              lambda operation=name: self.compute_operation_requested.emit(operation))

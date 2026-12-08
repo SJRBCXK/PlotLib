@@ -10,12 +10,171 @@ pytest.importorskip("PySide6")
 from PySide6.QtCore import QEvent, QItemSelectionModel, Qt
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QStyleFactory
+from PySide6.QtWidgets import QApplication, QLineEdit, QStyleFactory
 
 from plotlib_gui.i18n import ui_text
 from plotlib_gui.theme.item_badge import BADGE_LABEL_ROLE, BadgeLabel
 from plotlib_gui.theme.qt_theme import apply_theme
 from plotlib_gui.view_types import ComputeFormValues, ComputePreviewValues
+
+
+def test_formula_rows_keyboard_diagnostic_and_submission():
+    """核对分行编辑、诊断和输出选择，以及套用通道在试算中的默认可见范围。"""
+    from plotlib import FormulaError, parse_formula
+    from plotlib_gui.panels.compute import ComputeDialog
+    from plotlib_gui.view_types import FormulaCheckValues, FormulaRows
+
+    app = QApplication.instance() or QApplication([])
+    dialog = ComputeDialog()
+    checks: list[tuple[FormulaRows, list[str]]] = []
+
+    def check_formula(_dataset: int, _samples: list[int] | None, rows: FormulaRows, outputs: list[str]):
+        checks.append((rows, outputs))
+        check: FormulaCheckValues = {
+            "ok": False, "diagnostic": None, "channels": [], "missing": [], "default_title": None,
+        }
+        try:
+            parsed = parse_formula(rows, outputs=outputs)
+        except FormulaError as error:
+            field = error.field
+            check["diagnostic"] = {
+                "key": error.key, "message": str(error), "start": error.start, "end": error.end,
+                "row": error.row,
+                "field": "variable" if field == "variable" else "output" if field == "output" else "expression",
+            }
+        else:
+            check.update(ok=True, variables=list(parsed.variables), channels=list(parsed.channels), uses_y=parsed.uses_y)
+        dialog.set_formula_rows_check(rows, outputs, check)
+
+    try:
+        apply_theme(dialog)
+        dialog.set_source({"id": 7, "name": "two.csv"}, [{"id": 8, "name": "run"}],
+                          [{"id": 0, "unit": "s"}, {"id": 1, "unit": "V"}])
+        dialog.formula_rows_check_requested.connect(check_formula)
+        dialog.set_mode("formula")
+        dialog.show()
+        app.processEvents()
+
+        sheet = dialog._formula_editor
+        base = sheet.rows[0]
+        base.variable.setFocus()
+        QTest.keyClicks(base.variable, "base")
+        QTest.keyClick(base.variable, Qt.Key.Key_Equal)
+        assert base.expression.hasFocus()
+        QTest.keyClicks(base.expression, "first(y)")
+        QTest.keyClick(base.expression, Qt.Key.Key_Return)
+        final = sheet.rows[1]
+        assert final.variable.hasFocus()
+        QTest.keyClicks(final.variable, "shift")
+        QTest.keyClick(final.variable, Qt.Key.Key_Tab)
+        assert final.expression.hasFocus()
+        QTest.keyClicks(final.expression, "y - base + c0")
+        assert checks[-1] == ([("base", "first(y)"), ("shift", "y - base + c0")], ["shift"])
+        assert not dialog._formula_each.isHidden() and dialog._preview_button.isEnabled()
+        app.processEvents()
+        assert final.equal.geometry().x() == base.equal.geometry().x()
+        assert final.variable.geometry().right() < final.equal.geometry().left()
+        assert final.equal.geometry().right() < final.expression.geometry().left()
+        dialog._update_channel_menu()
+        menu = dialog._insert_channel.menu()
+        assert menu is not None and {action.text() for action in menu.actions()} >= {"base"}
+        assert "shift" not in {action.text() for action in menu.actions()}
+
+        QTest.keyClick(final.expression, Qt.Key.Key_Up, Qt.KeyboardModifier.AltModifier)
+        assert sheet.rows[0] is final
+        assert final.expression.extraSelections()[0].cursor.selectedText() == "base"
+        assert not dialog._preview_button.isEnabled()
+        QTest.keyClick(final.expression, Qt.Key.Key_Down, Qt.KeyboardModifier.AltModifier)
+        assert sheet.rows[1] is final and not final.expression.extraSelections()
+
+        dialog._formula_outputs.set_selected(["base", "shift"])
+        dialog._formula_each.set_selected([1])
+        assert dialog._values() == {
+            "dataset": 7, "samples": None, "title": None,
+            "step": {"kind": "formula_rows", "rows": [("base", "first(y)"), ("shift", "y - base + c0")],
+                     "outputs": ["base", "shift"], "each": [1]},
+        }
+        assert dialog._title_mode.isHidden()
+        submitted = dialog._values()
+        assert submitted is not None
+        preview: ComputePreviewValues = {
+            "columns": [
+                {"sample": 8, "channel": channel, "title": title, "is_result": channel >= 3}
+                for channel, title in enumerate(("s", "V", "A", "base(V)", "shift(V)"))
+            ],
+            "rows": [[0, 5, 2, 5, 0]], "row_count": 1, "nonfinite": [],
+        }
+        dialog.set_preview(submitted, preview)
+        assert [col["channel"] for col in dialog._result_preview.visible_columns] == [0, 1, 3, 4]
+        assert dialog._create_button.isEnabled()
+        dialog._formula_each.set_selected([])
+        assert not dialog._preview_button.isEnabled() and not dialog._create_button.isEnabled()
+        dialog._formula_each.set_selected([1])
+
+        base.variable.setPlainText("origin")
+        final.expression.setPlainText("y - origin + c0")
+        assert dialog._formula_outputs.selected() == {"base", "shift"}
+        assert dialog._formula_outputs.property("invalid") is True
+        assert not dialog._preview_button.isEnabled()
+        dialog._formula_outputs.set_selected(["shift"])
+        assert dialog._preview_button.isEnabled() and not dialog._title_mode.isHidden()
+
+        final.expression.setPlainText("(" + " + ".join(["y"] * 25) + ")")
+        app.processEvents()
+        assert final.expression.height() > base.expression.height()
+        assert final.expression.geometry().bottom() < final.height() - 1
+        assert "\n" not in final.expression.toPlainText()
+        QTest.keyClick(final.expression, Qt.Key.Key_Return)
+        assert len(sheet.rows) == 3
+        QTest.keyClick(sheet.rows[-1].variable, Qt.Key.Key_Backspace)
+        assert len(sheet.rows) == 2 and final.expression.hasFocus()
+
+        dialog.set_formula_rows([(f"value{i}", "c0 + 1") for i in range(12)])
+        app.processEvents()
+        header_top = sheet._header.y()
+        sheet.rows[-1].variable.setFocus()
+        app.processEvents()
+        assert sheet._scroll.verticalScrollBar().value() > 0
+        assert sheet._header.y() == header_top and sheet._header.y() < sheet._scroll.y()
+
+        dialog.set_formula_rows([("", "c0"), ("saved", "1")], outputs=["saved"])
+        assert sheet.rows[0].variable.placeholderText() == ui_text("compute.formula_variable")
+        assert sheet.rows[0].variable.property("invalid") is True
+        assert not dialog._preview_button.isEnabled()
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def test_formula_rows_use_last_variable_after_returning_to_single():
+    """结束分行编辑后重新开始时，输出重新跟随末行变量。"""
+    from plotlib_gui.panels.compute import ComputeDialog
+
+    app = QApplication.instance() or QApplication([])
+    dialog = ComputeDialog()
+    try:
+        dialog.set_mode("formula")
+        dialog.set_formula_rows([("base", "first(c1)"), ("delta", "c1 - base")])
+        dialog._formula_outputs.set_selected(["base"])
+        sheet = dialog._formula_editor
+        first, last = sheet.rows
+        last.variable.clear()
+        last.expression.clear()
+        QTest.keyClick(last.variable, Qt.Key.Key_Backspace)
+        first.variable.clear()
+        assert sheet.single and dialog._formula_outputs.isHidden()
+
+        first.variable.setPlainText("origin")
+        QTest.keyClick(first.expression, Qt.Key.Key_Return)
+        second = sheet.rows[1]
+        second.variable.setPlainText("shift")
+        second.expression.setPlainText("c1 - origin")
+        assert dialog._formula_outputs.selected() == {"shift"}
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
 def test_compute_preview_filters_inputs_and_results_without_changing_submission():
@@ -89,6 +248,139 @@ def test_compute_preview_filters_inputs_and_results_without_changing_submission(
         dialog._formula.setPlainText("7")
         assert not dialog._result_sample.isEnabled() and not dialog._result_channel.isEnabled()
         assert not dialog._create_button.isEnabled()
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def test_scale_fields_submit_signed_decimals_to_session(tmp_path):
+    """用实际登记表回填默认值，带小数试算和创建，半成品输入不能提交。"""
+    from plotlib_gui.forms import compute_request
+    from plotlib_gui.panels.compute import ComputeDialog
+    from plotlib_gui.session import Session
+    from plotlib_gui.views import compute_operation_items, compute_preview_values
+
+    app = QApplication.instance() or QApplication([])
+    dialog = ComputeDialog()
+    try:
+        path = tmp_path / "scale.csv"
+        path.write_text("Run,V\n,2\n,4\n", encoding="utf-8")
+        session = Session()
+        source = session.load(path, columns_per_sample=2)
+        dialog.set_operations(compute_operation_items())
+        dialog.set_source({"id": source, "name": path.name}, [{"id": 0, "name": "Run"}], [{"id": 0, "unit": "V"}])
+        dialog.set_operation("scale")
+        index = dialog._operation.findData("scale")
+        assert index >= 0 and dialog._operation.itemText(index) == ui_text("compute.op_scale")
+        _, factor = dialog._parameters["factor"]
+        _, offset = dialog._parameters["offset"]
+        assert isinstance(factor, QLineEdit) and isinstance(offset, QLineEdit)
+        step = dialog._operation_values()
+        assert step is not None and step["params"] == {"factor": 1.0, "offset": 0.0}
+        factor.setText("2.5")
+        offset.setText("-")
+        assert not dialog._preview_button.isEnabled()
+        offset.setText("-1")
+
+        def preview(values: ComputeFormValues):
+            dialog.set_preview(values, compute_preview_values(session.preview_compute(compute_request(values))))
+
+        created: list[int] = []
+        dialog.preview_requested.connect(preview)
+        dialog.create_requested.connect(lambda values: created.append(session.compute_dataset(compute_request(values))))
+        dialog._preview_button.click()
+        assert list(session.datasets) == [source] and dialog._create_button.isEnabled()
+        model = dialog._table.model()
+        assert model is not None and model.columnCount() == 2
+        assert [model.index(row, 1).data() for row in range(2)] == ["4", "9"]
+        dialog._create_button.click()
+        assert len(created) == 1
+        assert session.entry(created[0]).dataset.data.tolist() == [[2.0, 4.0], [4.0, 9.0]]
+        assert session.entry(source).dataset.data.tolist() == [[2.0], [4.0]]
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def test_zero_and_baseline_send_only_active_fields_and_keep_result_titles(tmp_path):
+    """按算法发送可见参数，保留分部分标题并在切回单部分时恢复标题草稿。"""
+    from plotlib_gui.forms import compute_request
+    from plotlib_gui.panels.compute import ComputeDialog
+    from plotlib_gui.panels.form_fields import ChoiceField
+    from plotlib_gui.session import Session
+    from plotlib_gui.views import compute_operation_items, compute_preview_values
+
+    app = QApplication.instance() or QApplication([])
+    dialog = ComputeDialog()
+    try:
+        path = tmp_path / "baseline.csv"
+        path.write_text("Run,s,V\n,0,0\n,1,1\n,2,7\n,3,3\n,4,4\n,5,5\n", encoding="utf-8")
+        session = Session()
+        source = session.load(path, columns_per_sample=3)
+        dialog.set_operations(compute_operation_items())
+        dialog.set_source({"id": source, "name": path.name}, [{"id": 0, "name": "Run"}],
+                          [{"id": 0, "unit": "s"}, {"id": 1, "unit": "V"}])
+        dialog._channels.set_selected([1])
+
+        def preview(values: ComputeFormValues):
+            dialog.set_preview(values, compute_preview_values(session.preview_compute(compute_request(values))))
+
+        dialog.preview_requested.connect(preview)
+        dialog.set_operation("zero")
+        _, reference = dialog._parameters["at"]
+        assert isinstance(reference, ChoiceField) and reference.currentData() == "first"
+        assert dialog._x.isHidden() and not reference.isHidden()
+        reference.set_value("max")
+        dialog._preview_button.click()
+        model = dialog._table.model()
+        assert model is not None and model.index(0, 1).data() == "-7"
+        dialog._title_mode.set_value("custom")
+        dialog._edit_title("Voltage shift")
+
+        dialog.set_operation("baseline")
+        _, algorithm = dialog._parameters["algorithm"]
+        assert isinstance(algorithm, ChoiceField) and algorithm.currentData() == "modpoly"
+        assert not dialog._x.isHidden() and not dialog._preview_button.isEnabled()
+        assert dialog._title_mode.isHidden()
+        dialog._x.set_value(0)
+        cases = (("modpoly", "degree", 2), ("snip", "half_window", 20), ("arpls", "lam", 1e5),
+                 ("linear", "points", 5))
+        for method, active, default in cases:
+            algorithm.set_value(method)
+            assert {name for name, (_, field) in dialog._parameters.items() if not field.isHidden()} == {
+                "algorithm", active,
+            }
+            values = dialog._values()
+            assert values is not None and values["title"] is None
+            step = values["step"]
+            assert step["kind"] == "operation" and step["params"] == {"algorithm": method, active: default}
+
+        _, points = dialog._parameters["points"]
+        _, lam = dialog._parameters["lam"]
+        assert isinstance(points, QLineEdit) and isinstance(lam, QLineEdit)
+        points.setText("")
+        assert not dialog._preview_button.isEnabled()
+        algorithm.set_value("arpls")
+        lam.setText("1.25e3")
+        values = dialog._operation_values()
+        assert values is not None and values["params"] == {"algorithm": "arpls", "lam": 1250.0}
+        assert dialog._preview_button.isEnabled()
+        algorithm.set_value("linear")
+        points.setText("2")
+        dialog._preview_button.click()
+        assert dialog._create_button.isEnabled()
+        corrected = [float(model.index(row, 2).data()) for row in range(6)]
+        assert corrected == pytest.approx([0, 0, 5, 0, 0, 0])
+        created: list[int] = []
+        dialog.create_requested.connect(lambda values: created.append(session.compute_dataset(compute_request(values))))
+        dialog._create_button.click()
+        assert session.entry(created[0]).dataset.units == ["s", "V", "V", "baseline(V)"]
+
+        dialog.set_operation("zero")
+        restored = dialog._values()
+        assert not dialog._title_mode.isHidden() and restored is not None and restored["title"] == "Voltage shift"
     finally:
         dialog.close()
         dialog.deleteLater()

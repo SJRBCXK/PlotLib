@@ -150,18 +150,43 @@ class OperationStep:
 @dataclass(frozen=True)
 class FormulaStep:
     """
-    用公式（`plotlib.run_formula`），每个样品算出一列。用到哪些通道由公式里的 ``cN`` 决定。
+    用单个表达式的公式（`plotlib.run_formula`），每个样品算出一列；用了 ``y`` 时每个套用的通道一列。
+
+    ``cN`` 引用固定的原通道，``y`` 引用当前套用的通道。
 
     Attributes
     ----------
     text : str
         公式原文，如 ``'c1 / max(c1)'``。
+    each : tuple of int or None
+        公式用了 ``y`` 时套用的通道，按这个顺序；没用 ``y`` 时为 None。
     """
 
     text: str
+    each: tuple[int, ...] | None = None
 
 
-type ComputeStep = OperationStep | FormulaStep
+@dataclass(frozen=True)
+class FormulaRowsStep:
+    """
+    用分行公式（`plotlib.run_formula`）：一行一个「变量 = 表达式」按顺序算，每个输出的变量一列。
+
+    Attributes
+    ----------
+    rows : tuple of (str, str)
+        各行的变量和表达式原文，按界面顺序。
+    outputs : tuple of str
+        明确选为结果列的变量。每次套用按这个顺序输出。
+    each : tuple of int or None
+        公式用了 ``y`` 时套用的通道，每个通道依次给出各个输出；没用 ``y`` 时为 None。
+    """
+
+    rows: tuple[tuple[str, str], ...]
+    outputs: tuple[str, ...]
+    each: tuple[int, ...] | None = None
+
+
+type ComputeStep = OperationStep | FormulaStep | FormulaRowsStep
 
 
 @dataclass(frozen=True)
@@ -169,8 +194,8 @@ class ComputeRequest:
     """
     一次计算的全部设置：从哪个数据集的哪些样品算、怎么算、结果列叫什么。
 
-    同时是子数据集的配方（存在 `~plotlib_gui.records.DerivedSource.compute`），里面只有编号、计算名、参数和公式文本，
-    能写进工程文件，也能照它重新计算。
+    子数据集的 `~plotlib_gui.records.DerivedSource.compute` 保存这份请求。
+    请求记录重算所需的编号、设置和公式原文，可用于重放同一次计算。
 
     Attributes
     ----------
@@ -178,8 +203,8 @@ class ComputeRequest:
         父数据集编号。
     samples : tuple of int or None
         参与计算的样品号，按这个顺序；None 表示全部样品（按样品号排序）。
-    step : OperationStep or FormulaStep
-        怎么算。
+    step : OperationStep, FormulaStep or FormulaRowsStep
+        算子的登记名和参数，或单式、分行公式的输入与输出设置。
     title : str or None
         结果列的标题（实际单位）；None 用自动生成的标题，``''`` 表示明确不写标题。
     """

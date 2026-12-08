@@ -36,8 +36,8 @@ from plotlib.selection import Selection
 from .errors import DesktopKeyError, DesktopTypeError, DesktopValueError
 from .records import (Batch, BatchProposal, BatchRecipe, ComputePreview, DatasetEntry, DerivedSource, EditIssue,
                       FigureEditOutcome, FileSource, PageMismatch)
-from .requests import (BarRequest, ComputeRequest, CurveRequest, FormulaStep, OperationStep, PlotRequest,
-                       uses_groups)
+from .requests import (BarRequest, ComputeRequest, CurveRequest, FormulaRowsStep, FormulaStep, OperationStep,
+                       PlotRequest, uses_groups)
 from .translate import compose_pages, draw_request
 
 # ============================================================================
@@ -229,7 +229,8 @@ class Session:
         """
         按计算设置从父数据集算出一个子数据集并登记，返回它的编号。
 
-        登记的计算（`OperationStep`）只用所选样品的所选通道；公式（`FormulaStep`）能用所选样品的全部通道。
+        登记的计算（`OperationStep`）只用所选样品的所选通道。公式步骤可引用所选样品的全部原通道，
+        分行公式仅将指定输出追加为结果列。使用 ``y`` 时，每个套用通道单独执行一次公式。
         追加方式的结果保留所选样品的全部原通道，新列接在后面；提取方式只留结果。样品号不变，子数据集不继承分组方案。
         来源记下这份设置（``DerivedSource.compute``），数据算完就固定，不随父数据集变。
 
@@ -294,11 +295,16 @@ class Session:
             samples = _checked_samples(request.dataset_id, dataset, samples)
         positions = dataset.column_positions
         step = request.step
-        if isinstance(step, FormulaStep):
+        if isinstance(step, (FormulaStep, FormulaRowsStep)):
             every = sorted(set(dataset.channel_idx))
             columns = tuple(positions[(sample, channel)] for sample in samples for channel in every
                             if (sample, channel) in positions)
-            result = run_formula(Selection(dataset, columns), step.text)
+            each = None if step.each is None else list(step.each)
+            if isinstance(step, FormulaStep):
+                result = run_formula(Selection(dataset, columns), step.text, each=each)
+            else:
+                result = run_formula(Selection(dataset, columns), list(step.rows), outputs=list(step.outputs),
+                                     each=each)
             extract = False
         else:
             channels = list(step.channels)

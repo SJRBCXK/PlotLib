@@ -41,7 +41,7 @@ from plotlib_gui.view_types import ComputeFormValues
 from plotlib_gui.session import Session
 from plotlib_gui.theme.qt_theme import ElidedLabel
 from plotlib_gui.views import (compute_channel_items, compute_operation_items, compute_preview_values,
-                               formula_check_values, preview_column_items, sample_items)
+                               formula_check_values, formula_rows_check_values, preview_column_items, sample_items)
 from plotlib_gui.wiring import Wiring, install_error_hook
 from plotlib_prep import CollectConfig
 from conftest import add_groups, write_samples_file
@@ -1063,7 +1063,7 @@ def test_compute_dialog_checks_previews_and_creates(workbench, tmp_path, monkeyp
     session, window = workbench
     monkeypatch.setattr(i18n, '_language', 'en')
     given: dict[str, list] = {}
-    for method in ('set_source', 'set_operations', 'set_formula_check', 'set_preview'):
+    for method in ('set_source', 'set_operations', 'set_formula_check', 'set_formula_rows_check', 'set_preview'):
         original = getattr(ComputeDialog, method)
         monkeypatch.setattr(ComputeDialog, method,
                             lambda self, *args, _name=method, _original=original, **kwargs: (
@@ -1089,6 +1089,10 @@ def test_compute_dialog_checks_previews_and_creates(workbench, tmp_path, monkeyp
     # 即时检查：回填原文和检查结果
     dialog.formula_check_requested.emit(1, [2, 0], 'c1 ^ 2')
     assert given['set_formula_check'][-1][0] == ('c1 ^ 2', formula_check_values(dataset, [2, 0], 'c1 ^ 2'))
+    rows, outputs = [('base', 'first(c1)'), ('d', 'c1 - base')], ['d', 'base']
+    dialog.formula_rows_check_requested.emit(1, [2, 0], rows, outputs)
+    assert given['set_formula_rows_check'][-1][0] == (rows, outputs,
+                                                      formula_rows_check_values(dataset, [2, 0], rows, outputs))
 
     # 预览：成功时回填同一份表单值和预览表格；失败时报错、Session 不动
     values: ComputeFormValues = {'dataset': 1, 'samples': None, 'step': {'kind': 'formula', 'text': '1 / c0'},
@@ -1121,6 +1125,10 @@ def test_compute_dialog_checks_previews_and_creates(workbench, tmp_path, monkeyp
     catalog.compute_requested.emit(1)
     open_dialogs(window, ComputeDialog)[-1].create_requested.emit(normalize)
     assert session.entry(3).name == f"a.csv (Compute: {ui_text('compute.op_normalize')})"
+    catalog.compute_requested.emit(1)                   # 分行公式：名字和说明只列输出的变量，不放整段
+    open_dialogs(window, ComputeDialog)[-1].create_requested.emit(
+        {**values, 'step': {'kind': 'formula_rows', 'rows': rows, 'outputs': outputs, 'each': None}})
+    assert session.entry(4).name == 'a.csv (Formula: d, base)'
 
     # 父数据集改名时换来源名、草稿不动；删掉时开着的计算窗口关掉
     catalog.compute_requested.emit(1)

@@ -69,7 +69,9 @@
 原始文件收集向导只收集参数，由接线层负责生成 CSV 和导入数据集。
 
 计算窗口从常用入口接收数据集及可选的有序样品号。表单通过 ``forms.compute_request`` 生成
-``ComputeRequest``，步骤记录算子登记名和参数，或记录公式原文。试算和创建使用同一请求结构。
+``ComputeRequest``，步骤记录算子登记名和参数、单式公式原文，或分行公式的有序输入及输出变量。使用 ``y`` 时，
+公式步骤同时保存所选的套用通道。试算和创建使用同一请求结构。分行公式的中间变量属于本次求值，
+只有选作输出的变量会追加为子数据集的结果列。来源记录保存用户填写的参数和公式。
 ``Session.preview_compute`` 在完整样品上计算，返回结果矩阵、新增列位置、每个样品实际行数和非有限值统计；
 它不登记条目、不分配编号、不通知目录。 ``views.compute_preview_values`` 默认只投影前 20 行，
 用 ``None`` 表示拼接后补出的格子，保留计算产生的 NaN。右栏筛选只改变可见列。
@@ -113,6 +115,27 @@
    child = session.compute_dataset(request)
    entry = session.entry(child)
    assert entry.source.compute == request and entry.schemes == {}
+   assert entry.dataset.data.tolist() == preview.dataset.data.tolist()
+
+分行公式使用 ``FormulaRowsStep``。示例选择样品 1 的两个通道，每个通道输出首值和相对首值的变化。
+显示层往返保留行、输出和通道顺序，子数据集记录同一份请求。
+
+.. testcode:: desktop_compute
+
+   from plotlib_gui.forms import compute_request, compute_values
+   from plotlib_gui.requests import FormulaRowsStep
+
+   rows = (("base", "first(y)"), ("shifted", "y - base"))
+   step = FormulaRowsStep(rows, outputs=("base", "shifted"), each=(1, 2))
+   request = ComputeRequest(parent, (1,), step)
+   assert compute_request(compute_values(request)) == request
+   preview = session.preview_compute(request)
+   assert preview.new_columns == (3, 4, 5, 6)
+   assert preview.dataset.units[-4:] == ["base(V)", "shifted(V)", "base(mV)", "shifted(mV)"]
+   child = session.compute_dataset(request)
+   entry = session.entry(child)
+   assert entry.source.compute == request
+   assert entry.dataset.data[:, -4:].tolist() == [[6.0, 0.0, 8.0, 0.0], [6.0, -1.0, 8.0, 4.0]]
    assert entry.dataset.data.tolist() == preview.dataset.data.tolist()
 
 按分组绘图时，``BatchRecipe`` 保存所用方案名和配置快照。批次编辑只读取这份快照，因此方案改名或删除后仍能重画。

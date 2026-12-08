@@ -17,6 +17,7 @@ from PySide6.QtGui import QImage
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
+    QLineEdit,
     QListWidget,
     QMenu,
     QTabWidget,
@@ -84,6 +85,7 @@ _PREVIEWS = (
     ("analysis-shortcuts", "analysis-shortcuts", None),
     ("compute-operation", "compute-operation", ComputeDialog),
     ("compute-formula", "compute-formula", ComputeDialog),
+    ("compute-formula-rows", "compute-formula-rows", ComputeDialog),
     ("compute-error", "compute-error", ComputeDialog),
     ("compute-checklist", "compute-checklist", ComputeDialog),
 )
@@ -326,6 +328,29 @@ def _capture_variants(window: MainWindow, state: str, capture: Callable[[str, QW
         _capture_checklist(dialog._result_channel, (1,), "compute-result-channel-filter", capture)
         dialog._result_sample.set_selected([])
         capture("compute-result-empty-selection", dialog)
+        dialog.set_operation("scale")
+        for name, text in (("factor", "2.5"), ("offset", "-1")):
+            _, field = dialog._parameters[name]
+            assert isinstance(field, QLineEdit)
+            field.setText(text)
+        dialog._preview_button.click()
+        capture("compute-scale", dialog)
+        dialog.set_operation("zero")
+        dialog._preview_button.click()
+        capture("compute-zero", dialog)
+        dialog.set_operation("integrate")
+        dialog._x.set_value(0)
+        dialog._preview_button.click()
+        capture("compute-integrate", dialog)
+        dialog.set_operation("baseline")
+        dialog._preview_button.click()
+        capture("compute-baseline", dialog)
+    elif state == "compute-formula-rows":
+        dialog = _child(window, ComputeDialog)
+        sheet = dialog._formula_editor
+        sheet.rows[1].expression.setPlainText("max(y) - missing")
+        sheet.rows[1].expression.setFocus()
+        capture("compute-formula-row-error", dialog)
     elif state == "compute-checklist":
         dialog = _child(window, ComputeDialog)
         _capture_checklist(dialog._channels, (0, 2, 3), "compute-channel-filter", capture)
@@ -473,9 +498,11 @@ def _render_previews(app: QApplication, output: Path, *, compact: bool, scale: i
             if compact and state in ("curve-schemes", "bar-schemes"):
                 minimum = widget.minimumSizeHint().expandedTo(widget.minimumSize())
                 widget.resize(minimum.width(), max(minimum.height(), 480))
+            elif compact and state in ("compute-formula", "compute-formula-rows", "compute-error"):
+                widget.resize(widget.minimumSize())
             elif compact and state in ("appearance", "data-preview", "derive", "collect", "error-details", "group-workbench",
                                        "edit-batch", "edit-bar-batch", "edit-figure", "edit-bar-figure",
-                                       "compute-operation", "compute-formula", "compute-error", "compute-checklist"):
+                                       "compute-operation", "compute-checklist"):
                 widget.resize(widget.minimumSizeHint().expandedTo(widget.minimumSize()))
             capture(name, widget)
             _capture_variants(window, state, capture)

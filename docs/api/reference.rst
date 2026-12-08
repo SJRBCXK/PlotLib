@@ -104,6 +104,10 @@ API 参考
    compute.smooth
    compute.derivative
    compute.reduce_columns
+   operators.zero
+   operators.scale
+   operators.integrate
+   operators.baseline
    reduce_groups
    run_operation
    operations
@@ -113,9 +117,9 @@ API 参考
 公式
 ----
 
-:func:`run_formula` 为每个样品追加一个结果通道。
-:func:`parse_formula` 可在计算前检查表达式。用 :func:`formula_functions`
-查看支持的函数及其最少、最多参数个数。
+:func:`run_formula` 支持单式、分行和逐通道套用，按请求顺序向每个样品追加结果列。
+:func:`parse_formula` 可在计算前检查表达式、分行引用和输出变量。用 :func:`formula_functions`
+查看支持的函数及其参数个数范围。示例见 :doc:`data`。
 
 .. autosummary::
    :toctree: generated

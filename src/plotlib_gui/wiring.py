@@ -42,7 +42,7 @@ from plotlib_gui.panels.figure_edit import FigureEditDialog
 from plotlib_gui.panels.feedback import ErrorDialog
 from plotlib_gui.panels.reorder import GroupWorkbenchDialog, ReorderDialog
 from plotlib_gui.records import Batch, BatchProposal, FigureEditOutcome
-from plotlib_gui.requests import FormulaStep, PlotRequest
+from plotlib_gui.requests import FormulaRowsStep, FormulaStep, PlotRequest
 from plotlib_gui.session import Session, Topic
 from plotlib_gui.view_types import (BarFormValues, BatchEditConflictValues, BatchEditSubmitValues,
                                     BatchEditTargetValues, CollectValues, ComputeFormValues, CurveFormValues,
@@ -51,7 +51,8 @@ from plotlib_gui.view_types import (BarFormValues, BatchEditConflictValues, Batc
 from plotlib_gui.views import (
     batch_edit_view, channel_items, compute_channel_items, compute_operation_items, compute_preview_values,
     dataset_items, dataset_options, edit_issue_values, figure_edit_view, figure_titles, formula_check_values,
-    group_planner, group_scheme_items, preview_column_items, result_items, sample_items, WindowKey,
+    formula_rows_check_values, group_planner, group_scheme_items, preview_column_items, result_items, sample_items,
+    WindowKey,
 )
 
 type PlotForm = CurvePlotForm | BarPlotForm
@@ -597,6 +598,7 @@ class Wiring(QObject):
         if operation is not None:
             dialog.set_operation(operation)
         dialog.formula_check_requested.connect(partial(self._check_formula, dialog))
+        dialog.formula_rows_check_requested.connect(partial(self._check_formula_rows, dialog))
         dialog.preview_requested.connect(partial(self._preview_compute, dialog))
         dialog.create_requested.connect(partial(self._compute, dialog))
         dialog.finished.connect(lambda _result: self._compute_dialogs.pop(dialog, None))
@@ -609,6 +611,13 @@ class Wiring(QObject):
         entry = self._session.datasets.get(dataset_id)
         if entry is not None:       # 数据集刚删掉时窗口也在关，不用回填
             dialog.set_formula_check(text, formula_check_values(entry.dataset, samples, text))
+
+    def _check_formula_rows(self, dialog: ComputeDialog, dataset_id: int, samples: list[int] | None,
+                            rows: list[tuple[str, str]], outputs: list[str]) -> None:
+        """分行公式即时检查：同 `_check_formula`，回填原样的行和输出，窗口据此丢弃过期结果。"""
+        entry = self._session.datasets.get(dataset_id)
+        if entry is not None:
+            dialog.set_formula_rows_check(rows, outputs, formula_rows_check_values(entry.dataset, samples, rows, outputs))
 
     def _preview_compute(self, dialog: ComputeDialog, values: ComputeFormValues) -> None:
         """用完整输入试算，回填前若干行和对应的请求草稿，以便窗口丢弃过期结果。"""
@@ -623,7 +632,8 @@ class Wiring(QObject):
         dialog.set_preview(values, compute_preview_values(preview))
 
     def _compute(self, dialog: ComputeDialog, values: ComputeFormValues) -> None:
-        """登记子数据集（名字、来源说明跟界面语言，公式折成单行），成功后关掉窗口、子数据集设为当前。"""
+        """登记子数据集（名字、来源说明跟界面语言，公式折成单行，分行公式只列输出的变量），
+        成功后关掉窗口、子数据集设为当前。"""
         dialog.set_busy(True)
         try:
             request = compute_request(values)
@@ -631,6 +641,8 @@ class Wiring(QObject):
             step = request.step
             if isinstance(step, FormulaStep):
                 description = ui_text('compute.source_formula', formula=' '.join(step.text.split()))
+            elif isinstance(step, FormulaRowsStep):
+                description = ui_text('compute.source_formula', formula=', '.join(step.outputs))
             else:
                 description = ui_text('compute.source_operation', operation=ui_text(f'compute.op_{step.name}'))
             dataset_id = self._session.compute_dataset(

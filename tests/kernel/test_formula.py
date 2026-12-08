@@ -3,9 +3,11 @@
 公式里的 ``cN`` 是原通道号。eis_dataset 的 3 个样品各有 3 个通道：
     通道 0 频率 1, 10, 100；通道 1 Zs' 为 10, 20, 30；通道 2 Zs'' 为 -1, -2, -3（S0），S1 = S0 × 2，S2 = S0 × 3。
 """
+import ast
 import warnings
 
 import numpy as np
+import pytest
 
 from conftest import raises_key
 
@@ -13,6 +15,7 @@ from plotlib.compute import merge, norm, sample_views
 from plotlib.dataset import DataSet
 from plotlib.errors import PlotlibKeyError, PlotlibTypeError, PlotlibValueError
 from plotlib.formula import FormulaError, formula_functions, parse_formula, run_formula
+from plotlib.i18n import tr
 from plotlib.selection import select
 
 ZS_RE, ZS_IM = "Zs'(ohm)", "Zs''(ohm)"
@@ -120,6 +123,8 @@ def test_run_formula_matches_hand_written_loop(eis_dataset):
     calls = [   # (公式, 键)
         ('round(c1, 1.5)', 'formula.argument_integer'),
         ('round(c1, c2)', 'formula.argument_integer'),
+        ('round(c1, 309)', 'formula.argument_digits'),           # 超出浮点能表示的小数位（NumPy 会得 NaN，太大还很慢）
+        ('round(c1, -1000000000)', 'formula.argument_digits'),
         ('smooth(c1, 2.5)', 'formula.argument_integer'),
         ('angle(c1, c2)', 'formula.argument_scalar'),
         ('percentile(c1, 150)', 'formula.argument_percent'),
@@ -160,6 +165,7 @@ def test_parse_formula_accepts_only_whitelist():
         ('c1 | c2', 'formula.bitwise', 0, 7),
         ('~(c0 > 5)', 'formula.bitwise', 0, 9),
         ('lambda: 1', 'formula.unsupported', 0, 9),
+        ('(c1 := 2)', 'formula.unsupported', 1, 8),             # 赋值表达式（海象运算符）
         ('max(c1)(c2)', 'formula.unsupported', 0, 11),          # 调用的不是函数名
         ('x + 1', 'formula.name_unknown', 0, 1),
         ('c01', 'formula.name_unknown', 0, 3),                  # 前导零不算通道号
@@ -212,3 +218,164 @@ def test_parse_formula_limits_and_title():
     assert full_width.default_title({1: 'A', 2: 'Z'}) == 'A + Z'      # 换掉的是原文里的全角写法，首尾空白去掉
     multiline = parse_formula('(c1 /\n\t  max(c1))\n')                # 公式里的换行、连续空白折成一个空格，列标题原样
     assert multiline.default_title({1: 'Zs  (ohm)'}) == '(Zs  (ohm) / max(Zs  (ohm)))'
+
+
+def test_formula_rows_run_in_order(eis_dataset):
+    """核对逐行引用保留中间值类型，以及显式输出、末行默认输出、列标题与变量名规整。"""
+    rows = [('base', 'first(c1)'), ('span', 'max(c1) - base'), ('norm', '(c1 - base) / span')]
+    out = run_formula(eis_dataset, rows, outputs=['norm', 'span'])
+    views = list(sample_views(out))
+    assert [view.channels for view in views] == [(0, 1, 2, 3, 4)] * 3
+    assert (out.names[3:5], out.units[3:5]) == (['S0_norm', 'S0_span'], ['norm', 'span'])
+    for view, factor in zip(views, (1, 2, 3)):          # S1、S2 是 S0 的 2、3 倍：归一化相同，跨度成倍
+        np.testing.assert_allclose(view[3], [0, 0.5, 1])
+        np.testing.assert_allclose(view[4], [20 * factor] * 3)
+    last = run_formula(eis_dataset, rows)
+    assert (last.names[3], last.units[3], last.data.shape[1]) == ('S0_norm', 'norm', 12)
+    assert run_formula(eis_dataset, rows, outputs='span', units='Δ(ohm)').units[3] == 'Δ(ohm)'
+    one_row = run_formula(eis_dataset, [('z', 'sqrt(c1**2 + c2**2)')])
+    np.testing.assert_allclose(one_row.data, run_formula(eis_dataset, 'sqrt(c1**2 + c2**2)').data)
+    full_width = [('ｂａｓｅ', 'first(c1)'), ('d', 'c1 - base')]
+    cases = [   # (各行, 输出, 样品 S0 的结果)
+        ([('w', '3'), ('s', 'smooth(c1, w)')], 's', [15, 20, 25]),             # 单个数传给要整数的参数
+        ([('pos', 'c2 < -1.5'), ('m', 'where(pos, c1, nan)')], 'm', [nan, 20, 30]),   # 真假值传给 where
+        ([('pos', 'c2 < -1.5')], 'pos', [0, 1, 1]),                            # 输出真假值写成 1、0
+        ([('k', '2'), ('k2', 'k * k'), ('v', 'c0 ** k2')], 'v', [1, 1e4, 1e8]),
+        (full_width, 'd', [0, 10, 20]),                                        # 全角变量按 Python 规整
+        (full_width, 'ｂａｓｅ', [10, 10, 10]),
+    ]
+    for formula, outputs, expected in cases:
+        np.testing.assert_allclose(next(sample_views(run_formula(eis_dataset, formula, outputs=outputs)))[3],
+                                   expected, err_msg=str(formula))
+    assert run_formula(eis_dataset, full_width, outputs='ｂａｓｅ').names[3] == 'S0_base'
+    with raises_key(PlotlibValueError, 'formula.label_rows'):
+        run_formula(eis_dataset, rows, label='x')
+
+
+def test_parse_formula_rows_checks_each_box():
+    """逐一核对变量、表达式和输出诊断，位置包含一基行号与字段内的字符范围。"""
+    rows = [('base', 'first(c2)'), ('ｓｐａｎ', ' max(c1) - base'), ('norm', '((c1 - base) /\n span)')]
+    formula = parse_formula(rows, outputs=['norm', 'ｓｐａｎ'])
+    assert (formula.rows, formula.variables, formula.outputs, formula.channels) == (
+        tuple(rows), ('base', 'span', 'norm'), ('norm', 'span'), (1, 2))
+    assert formula.text == 'base = first(c2)\nｓｐａｎ = max(c1) - base\nnorm = ((c1 - base) /\n span)'
+    assert ast.dump(ast.parse(formula.text)) == ast.dump(ast.parse(
+        'base = first(c2)\nspan = max(c1) - base\nnorm = ((c1 - base) /\n span)'))
+    assert parse_formula(rows).outputs == ('norm',)                             # 不写输出取最后一行
+    with raises_key(PlotlibValueError, 'formula.title_rows'):                  # 分行公式的标题是变量名，不拼原文
+        formula.default_title({1: 'A', 2: 'B'})
+    assert (parse_formula('c1').rows, parse_formula('c1').variables, parse_formula('c1').outputs) == ((), (), ())
+    assert len(parse_formula([(f'v{i}', 'c1') for i in range(32)]).rows) == 32
+    big = ' + '.join(f'({" + ".join(["c1"] * 10)})' for _ in range(10))       # 199 个节点，单行放行
+    cases = [   # (各行, 输出, 键, 行, 框, 起, 止)
+        ([('', 'c1')], None, 'formula.variable_empty', 1, 'variable', 0, 0),
+        ([('  ', 'c1')], None, 'formula.variable_empty', 1, 'variable', 0, 2),
+        ([('if', 'c1')], None, 'formula.variable_invalid', 1, 'variable', 0, 2),        # 关键字
+        ([('True', 'c1')], None, 'formula.variable_invalid', 1, 'variable', 0, 4),
+        ([('a.b', 'c1')], None, 'formula.variable_invalid', 1, 'variable', 0, 3),
+        ([('1x', 'c1')], None, 'formula.variable_invalid', 1, 'variable', 0, 2),
+        ([(' a b', 'c1')], None, 'formula.variable_invalid', 1, 'variable', 1, 4),
+        ([('a # x', 'c1')], None, 'formula.variable_invalid', 1, 'variable', 0, 5),     # 注释会吞掉后面的表达式
+        ([('(a)', 'c1')], None, 'formula.variable_invalid', 1, 'variable', 0, 3),
+        ([('c1', 'c2')], None, 'formula.variable_reserved', 1, 'variable', 0, 2),
+        ([('ｃ１', 'c2')], None, 'formula.variable_reserved', 1, 'variable', 0, 2),       # 全角规整后是 c1
+        ([('y', 'c1')], None, 'formula.variable_reserved', 1, 'variable', 0, 1),
+        ([('max', 'c1')], None, 'formula.variable_reserved', 1, 'variable', 0, 3),
+        ([('pi', 'c1')], None, 'formula.variable_reserved', 1, 'variable', 0, 2),
+        ([('a', 'c1'), ('ａ', 'c2')], None, 'formula.variable_duplicate', 2, 'variable', 0, 1),
+        ([('a', 'c1'), ('b', 'a ^ 2')], None, 'formula.caret', 2, 'expression', 0, 5),
+        ([('a', 'b + 1'), ('b', 'c1')], None, 'formula.variable_later', 1, 'expression', 0, 1),
+        ([('a', 'a + 1')], None, 'formula.variable_later', 1, 'expression', 0, 1),     # 不能引用自己
+        ([('a', 'zz')], None, 'formula.name_unknown_rows', 1, 'expression', 0, 2),
+        ([('a', 'max + 1'), ('max', 'c1')], None, 'formula.name_unknown_rows', 1, 'expression', 0, 3),   # 后面写了函数名也不算变量
+        ([('a', 'c1'), ('b', ' ')], None, 'formula.empty', 2, 'expression', 0, 1),
+        ([('a', 'c1 + ' * 250 + 'c1')], None, 'formula.too_long', 1, 'expression', 0, 1252),
+        ([('a', '-' * 40 + 'c1')], None, 'formula.too_complex', 1, 'expression', 0, 42),
+        ([('a', '(c1')], None, 'formula.syntax', 1, 'expression', 0, 1),
+        ([('a', big), ('b', big), ('c', big)], None, 'formula.rows_too_complex', 3, 'expression', 0, len(big)),
+        ([('a', 'c1')], 'zz', 'formula.output_unknown', None, 'output', 0, 2),
+        ([('a', 'c1')], ['a', ' ａ'], 'formula.output_duplicate', None, 'output', 1, 2),
+        ([('a', 'c1')], 'a b', 'formula.output_invalid', None, 'output', 0, 3),
+        ([('a', 'c1')], '', 'formula.output_invalid', None, 'output', 0, 0),
+        ([('a', 'c1')], [], 'formula.outputs_empty', None, 'output', 0, 0),
+    ]
+    for formula, outputs, key, row, box, start, end in cases:
+        with raises_key(FormulaError, key) as caught:
+            parse_formula(formula, outputs=outputs)
+        error = caught.value
+        assert isinstance(error, FormulaError)
+        assert (error.row, error.field, error.start, error.end) == (row, box, start, end), (formula, outputs)
+    with raises_key(FormulaError, 'formula.variable_duplicate', name='a', first=1):
+        parse_formula([('a', 'c1'), ('ａ', 'c2')])
+    with raises_key(FormulaError, 'formula.variable_later', name='b', defined=2, position=1):
+        parse_formula([('a', 'b + 1'), ('b', 'c1')])
+    prefixes = [   # (各行或公式, 输出, 文字前缀的键和参数)
+        ([('a', 'c1'), ('b', 'a ^ 2')], None, 'formula.in_expression', {'row': 2}),
+        ([('if', 'c1')], None, 'formula.in_variable', {'row': 1}),
+        ([('a', 'c1')], 'b', 'formula.in_output', {}),
+    ]
+    for formula, outputs, prefix, values in prefixes:
+        with pytest.raises(FormulaError) as caught:
+            parse_formula(formula, outputs=outputs)
+        error = caught.value
+        assert str(error) == tr(prefix, **values, message=tr(error.key, **error.values))
+    with pytest.raises(FormulaError) as caught:
+        parse_formula('c1 ^ 2')
+    assert str(caught.value) == tr('formula.caret', **caught.value.values)    # 单个字符串的文字不变
+    others = [   # (公式, 输出, 异常, 键)：不对应某一行某一框的错误
+        ([], None, PlotlibValueError, 'formula.empty'),
+        ([(f'v{i}', 'c1') for i in range(33)], None, PlotlibValueError, 'formula.too_many_rows'),
+        ([('a',)], None, PlotlibTypeError, 'formula.row_type'),
+        ([('a', 1)], None, PlotlibTypeError, 'formula.row_type'),
+        ([('a', 'c1')], 5, PlotlibTypeError, 'formula.outputs_type'),
+        ('c1', 'a', PlotlibValueError, 'formula.outputs_single'),
+        (5, None, PlotlibTypeError, 'formula.type'),
+    ]
+    for formula, outputs, error_type, key in others:
+        with raises_key(error_type, key):
+            parse_formula(formula, outputs=outputs)  # type: ignore[arg-type]
+
+
+def test_formula_y_applies_to_each_channel(eis_dataset):
+    """
+    公式里的 y 是「当前通道」，each 给出套用的通道，每个通道各算一遍：结果按 each 的顺序交错，每个通道依次给出各个输出；
+    默认标题单个字符串把 y 换成通道标题，分行是「变量名(通道标题)」。y 和 each 要一起用，each 是不重复的通道号。
+    """
+    out = run_formula(eis_dataset, 'y - first(y)', each=[1, 2])
+    view = next(sample_views(out))
+    assert view.channels == (0, 1, 2, 3, 4)
+    np.testing.assert_allclose(view[3], [0, 10, 20])
+    np.testing.assert_allclose(view[4], [0, -1, -2])
+    assert (out.names[3:5], out.units[3:5]) == (['S0_formula'] * 2, [f'{ZS_RE} - first({ZS_RE})',
+                                                                     f'{ZS_IM} - first({ZS_IM})'])
+    rows = [('base', 'first(y)'), ('d', 'y - base')]
+    out = run_formula(eis_dataset, rows, outputs=['d', 'base'], each=[2, 1])
+    assert out.names[3:7] == ['S0_d', 'S0_base'] * 2
+    assert out.units[3:7] == [f'd({ZS_IM})', f'base({ZS_IM})', f'd({ZS_RE})', f'base({ZS_RE})']
+    for view, factor in zip(sample_views(out), (1, 2, 3)):      # 每个（样品, 通道）各算各的
+        for channel, expected in zip((3, 4, 5, 6), ([0, -1, -2], [-1] * 3, [0, 10, 20], [10] * 3)):
+            np.testing.assert_allclose(view[channel], np.multiply(expected, factor))
+    mixed = run_formula(eis_dataset, 'y / c0', each=np.int64(1))    # 一个通道号也行；y 和 cN 可以混用
+    assert (next(sample_views(mixed))[3].tolist(), mixed.units[3]) == ([10, 2, 0.3], f'{ZS_RE} / Frequency(Hz)')
+    assert run_formula(eis_dataset, 'y', each=[1, 2], units=['a', 'b']).units[3:5] == ['a', 'b']
+    formula = parse_formula('y / c0')
+    assert (formula.uses_y, formula.channels, parse_formula('c1').uses_y, parse_formula(rows).uses_y) == (
+        True, (0,), False, True)
+    assert formula.default_title({0: 'f', 2: 'Z'}, y=2) == 'Z / f'
+    with raises_key(PlotlibKeyError, 'compute.channel_not_selected', sample=0, channel=2):
+        run_formula(select(eis_dataset, ZS_RE), 'y', each=[2])
+    cases = [   # (公式, each, 异常, 键)
+        ('y', None, PlotlibValueError, 'formula.each_missing'),
+        (rows, None, PlotlibValueError, 'formula.each_missing'),
+        ('c1', [1], PlotlibValueError, 'formula.each_unused'),
+        ('y', [], PlotlibValueError, 'formula.each_empty'),
+        ('y', [1, np.int64(1)], PlotlibValueError, 'formula.each_duplicate'),
+        ('y', [True], PlotlibTypeError, 'formula.each_type'),
+        ('y', True, PlotlibTypeError, 'formula.each_type'),
+        ('y', [1.0], PlotlibTypeError, 'formula.each_type'),
+        ('y', 'c1', PlotlibTypeError, 'formula.each_type'),
+        ('y', [-1], PlotlibKeyError, 'compute.channel_not_selected'),
+    ]
+    for text, each, error, key in cases:
+        with raises_key(error, key):
+            run_formula(eis_dataset, text, each=each)  # type: ignore[arg-type]

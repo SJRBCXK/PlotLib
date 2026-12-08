@@ -17,9 +17,9 @@ import pytest
 from conftest import raises_key
 
 from plotlib import compute
-from plotlib.compute import (Reduction, ResultColumns, derivative, group_views, merge, merge_groups, norm,
-                             normalize, operations, reduce_columns, reduce_groups, reduce_values, register_operation,
-                             run_operation, sample_views, smooth)
+from plotlib.compute import (Reduction, ResultColumns, baseline, derivative, group_views, merge, merge_groups, norm,
+                             integrate, normalize, operations, reduce_columns, reduce_groups, reduce_values,
+                             register_operation, run_operation, sample_views, scale, smooth, zero)
 from plotlib.dataset import DataSet
 from plotlib.errors import PlotlibKeyError, PlotlibRuntimeError, PlotlibTypeError, PlotlibValueError
 from plotlib.group import Group
@@ -409,6 +409,24 @@ def test_registered_operation_takes_x_from_source(eis_dataset, registry):
     np.testing.assert_allclose(peaks.data, [[30, -1, 60, -2, 90, -3]])
 
 
+def test_operation_parts_split_each_column(eis_dataset, registry):
+    """多部分算子按输入通道展开结果，验证列顺序、默认命名、标题覆盖和结果列数检查。"""
+    register_operation('band', lambda values: np.stack([values - 1, values + 1], axis=2).reshape(len(values), -1),
+                       needs_x=False, mode='append', units=('lo({y})', 'hi({y})'), parts=('low', 'high'))
+    spec = operations()['band']
+    assert (spec.units, spec.parts) == (('lo({y})', 'hi({y})'), ('low', 'high'))
+    out = run_operation(select(eis_dataset, ZS_RE, ZS_IM), 'band')
+    assert out.units[3:7] == [f'lo({ZS_RE})', f'hi({ZS_RE})', f'lo({ZS_IM})', f'hi({ZS_IM})']
+    assert out.names[3:7] == ['S0_low', 'S0_high'] * 2
+    assert out.names[10:14] == ['S1_low', 'S1_high'] * 2
+    np.testing.assert_allclose(out.data[:, 3:7], [[9, 11, -2, 0], [19, 21, -3, -1], [29, 31, -4, -2]])  # 虚部 -1, -2, -3
+    assert run_operation(select(eis_dataset, ZS_RE), 'band', units=('a', 'b')).units[3:5] == ['a', 'b']
+    register_operation('short', lambda values: values, needs_x=False, mode='append', units=('{y}', '{y}'),
+                       parts=('one', 'two'))
+    with raises_key(PlotlibValueError, 'compute.operation_parts_count', name='short', count=1, expected=2):
+        run_operation(select(eis_dataset, ZS_RE), 'short')
+
+
 def test_operation_errors(eis_dataset, registry):
     """登记和调用写错时报错；原数据集不变。"""
     register_operation('per_x', lambda values, *, x: values / x[:, None], needs_x=True, mode='append', units='{y}')
@@ -423,6 +441,15 @@ def test_operation_errors(eis_dataset, registry):
         ('new', kernel, {'units': '{x}'}, PlotlibValueError, 'compute.operation_units'),   # 不需要 x 却写了 {x}
         ('new', kernel, {'units': 3}, PlotlibValueError, 'compute.operation_units'),
         ('new', kernel, {'label_param': 'how'}, PlotlibValueError, 'compute.operation_label'),  # 算子没有这个参数
+        ('new', kernel, {'units': ('{y}', '{y}')}, PlotlibValueError, 'compute.operation_units'),  # 没写部分
+        ('new', kernel, {'parts': ('a', 'b')}, PlotlibValueError, 'compute.operation_parts'),      # 模板只有一个
+        ('new', kernel, {'units': ('{y}', '{y}'), 'parts': ('a',)}, PlotlibValueError, 'compute.operation_parts'),
+        ('new', kernel, {'units': ('{y}',), 'parts': ('a',)}, PlotlibValueError, 'compute.operation_parts'),  # 至少两部分
+        ('new', kernel, {'units': ('{y}', '{y}'), 'parts': ('a', 'a')}, PlotlibValueError, 'compute.operation_parts'),
+        ('new', kernel, {'units': ('{y}', '{y}'), 'parts': ('a', ' ')}, PlotlibValueError, 'compute.operation_parts'),
+        ('new', kernel, {'units': ('{y}', '{z}'), 'parts': ('a', 'b')}, PlotlibValueError, 'compute.operation_units'),
+        ('new', lambda values, *, how=1: values, {'units': ('{y}', '{y}'), 'parts': ('a', 'b'), 'label_param': 'how'},
+         PlotlibValueError, 'compute.operation_parts'),                             # 名字已由部分决定，不再接参数
     ]
     for name, func, kwargs, error, key in registrations:
         with raises_key(error, key):
@@ -482,6 +509,7 @@ def test_smooth_moving_average():
     column = np.array([[1.0], [2.0], [4.0], [8.0], [16.0]])
     np.testing.assert_allclose(smooth(column, window=3), [[1.5], [7 / 3], [14 / 3], [28 / 3], [12]])
     np.testing.assert_allclose(smooth(column), [[7 / 3], [15 / 4], [31 / 5], [30 / 4], [28 / 3]])
+    np.testing.assert_allclose(smooth(column, window=10**12 + 1), [[31 / 5]] * 5)   # 窗口比整列还长：每行都是全列平均，不按窗口补零
     holed = column.copy()
     holed[2] = nan
     np.testing.assert_allclose(smooth(holed, window=3), [[1.5], [nan], [nan], [nan], [12]])
@@ -496,6 +524,207 @@ def test_smooth_moving_average():
                                (True, PlotlibTypeError, 'compute.smooth_window_type')):
         with raises_key(error, key, value=window):
             smooth(column, window=window)  # type: ignore[arg-type]
+
+
+def test_zero_subtracts_reference():
+    """起点归零：逐列减去首个有效值、最小值、最大值或平均值，行数不变，NaN 不参与找参考值、结果里原样保留；
+    全 NaN 的列结果全为 NaN 且不发警告；复数只收 'first'、'mean'；参考值写错报错。"""
+    col_0 = np.array([[nan], [2.0], [1.0], [6.0]])
+    col_1 = np.array([[2.0], [1.0], [3.0], [4.0]])
+    col_nan = np.array([[nan], [nan], [nan], [nan]])
+    col_complex = np.array([[1.0+1.0j], [2.0+2.0j], [3.0+3.0j], [4.0+4.0j]])
+    values = np.hstack([col_0, col_1])          # 4 行 2 列
+    cases = [   # (参考值, 期望结果)：第 0 列首值 2、最小 1、最大 6、平均 3；第 1 列 2、1、4、2.5
+        ('first', [[nan, 0.0], [0.0, -1.0], [-1.0, 1.0], [4.0, 2.0]]),
+        ('min', [[nan, 1.0], [1.0, 0.0], [0.0, 2.0], [5.0, 3.0]]),
+        ('max', [[nan, -2.0], [-4.0, -3.0], [-5.0, -1.0], [0.0, 0.0]]),
+        ('mean', [[nan, -0.5], [-1.0, -1.5], [-2.0, 0.5], [3.0, 1.5]]),
+    ]
+    for at, expected in cases:
+        np.testing.assert_allclose(zero(values, at=at), expected, err_msg=at)
+        assert zero(np.empty((0, 2)), at=at).shape == (0, 2)
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')                                           # 只报库的错误，不先发警告
+            np.testing.assert_allclose(zero(col_nan, at=at), col_nan, err_msg=at)
+    np.testing.assert_allclose(zero(values), cases[0][1])                            # 默认 'first'
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')                                               # 无穷大相减得 NaN，不发警告
+        np.testing.assert_allclose(zero(np.array([[inf], [1.0]])), [[nan], [-inf]])
+
+    # 复数：首值、平均值照常平移；最小、最大没有公认的大小顺序，报错
+    np.testing.assert_allclose(zero(col_complex, at='first'), [[0], [1 + 1j], [2 + 2j], [3 + 3j]])
+    np.testing.assert_allclose(zero(col_complex, at='mean'), [[-1.5 - 1.5j], [-0.5 - 0.5j], [0.5 + 0.5j], [1.5 + 1.5j]])
+    for at in ('min', 'max'):
+        with raises_key(PlotlibTypeError, 'compute.zero_complex', at=at):
+            zero(col_complex, at=at)
+    with raises_key(PlotlibValueError, 'compute.zero_at', at='last'):
+        zero(values, at='last')
+
+    # 经过登记表：标题不变，名字接登记名；样品 1 = 样品 0 × 2
+    out = run_operation(select(curve_dataset(), 'y(V)'), 'zero', at='mean')
+    assert (out.units[3], out.names[3]) == ('y(V)', 'C0_zero')
+    np.testing.assert_allclose(out.data[:, 3], [-6.5, -5.5, 2.5, 9.5])                # y = 0, 1, 9, 16，平均 6.5
+    np.testing.assert_allclose(out.data[:, 7], [-13, -11, 5, 19])
+
+
+def test_scale_multiplies_then_adds():
+    """缩放平移：y · factor + offset，逐格算，NaN 原样保留、复数照算；factor、offset 要是有限实数，
+    不是数（含 bool、复数）报类型错误，无穷大或 NaN 报取值错误。"""
+    values = np.array([[1.0, nan], [2.0, 3.0]])
+    cases = [   # (factor, offset, 期望结果)
+        (1000, 0, [[1000, nan], [2000, 3000]]),                     # 换单位：A → mA
+        (1, -5, [[-4, nan], [-3, -2]]),                             # 整体平移
+        (-1, 0.5, [[-0.5, nan], [-1.5, -2.5]]),                     # 翻转再平移：先乘后加
+        (np.float64(2), np.int64(1), [[3, nan], [5, 7]]),           # NumPy 的数也收
+    ]
+    for factor, offset, expected in cases:
+        np.testing.assert_allclose(scale(values, factor=factor, offset=offset), expected, err_msg=str(factor))
+    np.testing.assert_allclose(scale(values), values)                                 # 默认不变
+    np.testing.assert_allclose(scale(np.array([[1j]]), factor=2, offset=1), [[1 + 2j]])
+    assert scale(np.empty((0, 2)), factor=2).shape == (0, 2)
+    for name, value, error, key in (
+            ('factor', True, PlotlibTypeError, 'compute.scale_type'),
+            ('offset', '1', PlotlibTypeError, 'compute.scale_type'),
+            ('factor', 1j, PlotlibTypeError, 'compute.scale_type'),
+            ('factor', inf, PlotlibValueError, 'compute.scale_finite'),
+            ('offset', nan, PlotlibValueError, 'compute.scale_finite'),
+            ('factor', 10 ** 400, PlotlibValueError, 'compute.scale_finite')):       # 超出浮点范围的整数
+        with raises_key(error, key, name=name):
+            scale(values, **{name: value})  # type: ignore[arg-type]
+
+    # 经过登记表：调用时写的标题优先（换单位时就这样改标题）
+    out = run_operation(select(curve_dataset(), 'y(V)'), 'scale', factor=1000, units='y(mV)')
+    assert (out.units[3], out.names[3]) == ('y(mV)', 'C0_scale')
+    np.testing.assert_allclose(out.data[:, 3], [0, 1000, 9000, 16000])
+
+
+def test_integrate_cumulative_trapezoid():
+    """累积积分：梯形法对 x 累计，第一行是 0，行数不变；x 可以不等距、可以来回（如电滞回线）；
+    某行的 y 或 x 是 NaN 时，从这一行起结果都是 NaN；x 要是一维、长度等于行数。"""
+    ds = curve_dataset()
+    out = run_operation(select(ds, 'y(V)'), 'integrate', x=0)
+    assert (out.units[3], out.names[3]) == ('∫(y(V))d(x(s))', 'C0_integrate')
+    np.testing.assert_allclose(out.data[:, 3], [0, 0.5, 10.5, 23])                     # 梯形 0.5、10、12.5 依次累加
+    np.testing.assert_allclose(out.data[:, 7], [0, 1, 21, 46])
+    cases = [   # (y 的一列, x, 期望结果)
+        ([0.0, 1.0, 1.0], [0.0, 1.0, 0.0], [0, 0.5, -0.5]),                         # x 折返：往回走的一段为负
+        ([1.0, nan, 1.0, 1.0], [0.0, 1.0, 2.0, 3.0], [0, nan, nan, nan]),           # y 缺值
+        ([1.0, 1.0, 1.0], [0.0, nan, 2.0], [0, nan, nan]),                          # x 缺值
+        ([nan, 2.0, 3.0], [0.0, 1.0, 2.0], [nan, nan, nan]),                        # 第 0 行就缺值
+        ([1.0, 2.0, 3.0], [nan, 1.0, 2.0], [nan, nan, nan]),
+        ([2.0], [5.0], [0]),
+        ([nan], [5.0], [nan]),
+    ]
+    for y, x, expected in cases:
+        np.testing.assert_allclose(integrate(np.array(y)[:, None], x=np.array(x)), np.array(expected)[:, None],
+                                   err_msg=str(y))
+    np.testing.assert_allclose(integrate(np.array([[1j], [1j]]), x=np.array([0.0, 2.0])), [[0], [2j]])
+    assert integrate(np.empty((0, 2)), x=np.empty(0)).shape == (0, 2)
+
+
+def noisy_spectrum() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """弯曲基线 0.05x² - 0.3x + 2 上叠两个窄峰（x=3 处高 3、x=7 处高 2）和固定种子的小噪声（σ=0.02），201 个点。
+
+    返回 ``(x, y, 真实基线)``。基线算法都假设数据有噪声：完全没有噪声时 arPLS 会退化。
+    """
+    x = np.linspace(0, 10, 201)
+    truth = 0.05 * x ** 2 - 0.3 * x + 2
+    peaks = 3 * np.exp(-((x - 3) / 0.15) ** 2) + 2 * np.exp(-((x - 7) / 0.2) ** 2)
+    return x, truth + peaks + np.random.default_rng(1).normal(0, 0.02, x.size), truth
+
+
+def test_baseline_algorithms_find_curved_baseline():
+    """基线扣除：迭代多项式、SNIP、arPLS 在弯曲基线上找回基线（误差在噪声量级），峰高基本不变；端点直线对直线基线精确；
+    逐列各算各的；NaN 行不参与拟合、结果为 NaN；有效点太少的列给 NaN 且不发警告。"""
+    x, y, truth = noisy_spectrum()
+    cases = [   # (算法, 参数, 基线误差上限)
+        ('modpoly', {'degree': 2}, 0.06),
+        ('snip', {'half_window': 20}, 0.07),
+        ('arpls', {'lam': 1e3}, 0.03),          # 点数少（201 个），平滑度要比默认的 1e5 小
+    ]
+    for algorithm, params, tolerance in cases:
+        found = baseline(np.column_stack([y, 2 * y]), x=x, algorithm=algorithm, **params)
+        assert np.abs(found[:, 0] - truth).max() < tolerance, algorithm
+        np.testing.assert_allclose(found[:, 1], 2 * found[:, 0], rtol=1e-6, err_msg=algorithm)   # 逐列各算各的
+        np.testing.assert_allclose((y - found[:, 0])[[60, 140]], [3, 2], atol=0.1, err_msg=algorithm)  # 峰高
+
+    # SNIP 窗口从大到小削：峰肩不留尖刺（从小到大会削成 [1, 5, 1, 5, 1]）
+    np.testing.assert_allclose(baseline([1.0, 5.0, 10.0, 5.0, 1.0], x=np.arange(5.0), algorithm='snip', half_window=5),
+                               [1, 1, 1, 1, 1])
+
+    # 数量级极大、极小时照样算（先按最大绝对值缩放、算完还原），结果和原量级的成比例，不发警告
+    for algorithm, params, _ in [*cases, ('linear', {'points': 3}, None)]:
+        found = baseline(y, x=x, algorithm=algorithm, **params)
+        for factor in (1e200, 1e-200):
+            with warnings.catch_warnings():
+                warnings.simplefilter('error')
+                scaled = baseline(y * factor, x=x, algorithm=algorithm, **params)
+            np.testing.assert_allclose(scaled / factor, found, rtol=1e-6, err_msg=f'{algorithm} {factor}')
+
+    # 端点直线：开头、末尾各 2 个点的平均连成直线，直线基线上的单个尖峰完整留下
+    line_x = np.arange(11.0)
+    spiked = 2 * line_x + 1
+    spiked[5] += 10
+    np.testing.assert_allclose(baseline(spiked, x=line_x, algorithm='linear', points=2), 2 * line_x + 1)
+
+    # NaN 行（y 或 x 缺值）不参与拟合，那一行为 NaN；有效点不够的列整列 NaN，不发警告
+    holed_y, holed_x = y.copy(), x.copy()
+    holed_y[10], holed_x[20] = nan, nan
+    for algorithm, params, tolerance in cases:
+        found = baseline(holed_y, x=holed_x, algorithm=algorithm, **params)
+        assert np.isnan(found[[10, 20]]).all() and np.isfinite(np.delete(found, [10, 20])).all(), algorithm
+        assert np.abs(np.delete(found - truth, [10, 20])).max() < tolerance, algorithm
+    few = np.array([[1.0, nan], [2.0, nan]])
+    for algorithm in ('linear', 'modpoly', 'snip', 'arpls'):
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            found = baseline(few, x=np.array([0.0, 1.0]), algorithm=algorithm, points=2, degree=2)
+        assert np.isnan(found).all(), algorithm
+    assert baseline(np.empty((0, 2)), x=np.empty(0)).shape == (0, 2)
+
+
+def test_baseline_operation_gives_corrected_and_baseline():
+    """登记的基线扣除：每个输入列出「扣除后」「基线」两列（交错排），名字是样品名_corrected、样品名_baseline；
+    参数和算法写错、复数、x 形状不对都报错（只查所选算法用到的参数）。"""
+    out = run_operation(select(curve_dataset(), 'y(V)'), 'baseline', x=0, algorithm='linear', points=1)
+    assert (out.units[3:5], out.names[3:5]) == (['y(V)', 'baseline(y(V))'], ['C0_corrected', 'C0_baseline'])
+    np.testing.assert_allclose(out.data[:, 3:5], [[0, 0], [-3, 4], [-3, 12], [0, 16]])   # 直线 (0,0)→(4,16)
+    np.testing.assert_allclose(out.data[:, 8:10], [[0, 0], [-6, 8], [-6, 24], [0, 32]])  # 样品 1：原 3 列 + 结果 2 列
+    empty = curve_dataset()                                                          # 样品 1 全是 NaN：裁完 0 行，照常归并
+    empty.data[:, 3:] = nan
+    hollow = run_operation(select(empty, 'y(V)'), 'baseline', x=0, algorithm='linear', points=1)
+    assert np.isnan(hollow.data[:, 8:10]).all() and hollow.names[8:10] == ['C1_corrected', 'C1_baseline']
+    values, x = np.ones((4, 1)), np.arange(4.0)
+    calls = [   # (参数, 错误类型, 键)
+        ({'algorithm': 'als'}, PlotlibValueError, 'compute.baseline_algorithm'),
+        ({'algorithm': 'linear', 'points': 0}, PlotlibValueError, 'compute.baseline_points'),
+        ({'algorithm': 'linear', 'points': 1.5}, PlotlibTypeError, 'compute.baseline_points'),
+        ({'algorithm': 'modpoly', 'degree': -1}, PlotlibValueError, 'compute.baseline_degree'),
+        ({'algorithm': 'modpoly', 'degree': True}, PlotlibTypeError, 'compute.baseline_degree'),
+        ({'algorithm': 'snip', 'half_window': 0}, PlotlibValueError, 'compute.baseline_half_window'),
+        ({'algorithm': 'arpls', 'lam': 0}, PlotlibValueError, 'compute.baseline_lam'),
+        ({'algorithm': 'arpls', 'lam': inf}, PlotlibValueError, 'compute.baseline_lam'),
+        ({'algorithm': 'arpls', 'lam': '1e5'}, PlotlibTypeError, 'compute.baseline_lam'),
+        ({'algorithm': 'arpls', 'lam': 10 ** 400}, PlotlibValueError, 'compute.baseline_lam'),
+    ]
+    for kwargs, error, key in calls:
+        with raises_key(error, key):
+            baseline(values, x=x, **kwargs)
+    baseline(values, x=x, algorithm='snip', points=0, lam=-1)               # 别的算法的参数不查
+    with raises_key(PlotlibTypeError, 'compute.baseline_complex', algorithm='modpoly'):
+        baseline(np.ones((4, 1)) * 1j, x=x)
+
+
+def test_operators_check_x():
+    """要 x 的算子（求导、积分、基线）：x 要是一维实数、长度等于行数，不对时报库的错误。"""
+    values = np.arange(4.0)
+    for operator in (derivative, integrate, baseline):
+        name = operator.__name__
+        for x in (np.arange(3.0), np.ones((4, 1))):
+            with raises_key(PlotlibValueError, 'compute.x_shape', name=name, rows=4, shape=x.shape):
+                operator(values, x=x)
+        with raises_key(PlotlibTypeError, 'compute.x_complex', name=name):
+            operator(values, x=np.arange(4.0) + 1j)
 
 
 def test_derivative_against_x():
@@ -519,7 +748,7 @@ def test_derivative_against_x():
 
 
 def test_column_operators_take_one_dimension_as_one_column():
-    """四个逐列算子直接调用时，一维数组当一列算、按一维返回；不是一维或二维报库的错误。"""
+    """逐列算子直接调用时，一维数组当一列算、按一维返回；不是一维或二维报库的错误。"""
     y = np.array([0.0, 1.0, 9.0, 16.0])
     x = np.array([0.0, 1.0, 3.0, 4.0])
     cases = [   # (算子, 参数, 一维输入的期望结果)
@@ -527,6 +756,10 @@ def test_column_operators_take_one_dimension_as_one_column():
         (smooth, {'window': 3}, [0.5, 10 / 3, 26 / 3, 12.5]),
         (derivative, {'x': x}, [1, 2, 6, 7]),
         (reduce_columns, {'how': 'max'}, [16]),
+        (zero, {'at': 'max'}, [-16, -15, -7, 0]),
+        (scale, {'factor': 2, 'offset': 1}, [1, 3, 19, 33]),
+        (integrate, {'x': x}, [0, 0.5, 10.5, 23]),
+        (baseline, {'x': x, 'algorithm': 'linear', 'points': 1}, [0, 4, 12, 16]),   # 返回基线本身
     ]
     for operator, kwargs, expected in cases:
         result = operator(y, **kwargs)

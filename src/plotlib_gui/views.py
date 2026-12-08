@@ -12,7 +12,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import fields as dataclass_fields
 from dataclasses import is_dataclass
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from plotlib.compute import operations
 from plotlib.dataset import DataSet
@@ -29,7 +29,8 @@ from .requests import BarRequest, PlotRequest
 from .session import Session
 from .view_types import (AxisRangeMode, BatchEditDataValues, BatchEditViewValues, ChannelItem, ComputeMode,
                          ComputeNonfiniteItem, ComputeOperationItem, ComputeParameterItem, ComputePreviewColumnItem,
-                         ComputePreviewValues, DatasetItem, FormulaCheckValues, FormulaMissingChannelsItem,
+                         ComputePreviewValues, DatasetItem, FormulaCheckValues, FormulaDiagnosticValues,
+                         FormulaMissingChannelsItem,
                          DatasetOption, EditAxisKey, EditIssueTarget, EditIssueValues, FigureEditViewValues, FigureKey,
                          GroupConfigValues, GroupItem, GroupOptions, GroupPlanner, GroupSchemeItem, PreviewColumnItem,
                          ResultFigureItem, ResultItem, SampleItem, WindowState)
@@ -147,7 +148,7 @@ def preview_column_items(dataset: DataSet) -> list[PreviewColumnItem]:
 
 def compute_operation_items() -> list[ComputeOperationItem]:
     """
-    库里登记的计算，按登记顺序：计算名、是否需要 x、归并方式、参数名和默认值。
+    库里登记的计算，按登记顺序：计算名、是否需要 x、归并方式、参数名和默认值；一列出几部分的计算另给 ``parts``。
 
     参数取自算子签名里除数值和 ``x`` 以外的关键字参数；没有默认值的参数不写 ``default``（调用时必须给）。
     参数的界面称呼和可选值由前端按计算名提供。
@@ -162,8 +163,11 @@ def compute_operation_items() -> list[ComputeOperationItem]:
             if parameter.default is not parameter.empty:
                 item['default'] = parameter.default
             parameters.append(item)
-        items.append({'name': name, 'needs_x': spec.needs_x, 'mode': cast(ComputeMode, spec.mode),
-                      'parameters': parameters})
+        entry: ComputeOperationItem = {'name': name, 'needs_x': spec.needs_x, 'mode': cast(ComputeMode, spec.mode),
+                                       'parameters': parameters}
+        if spec.parts is not None:                  # 一列出几部分（如基线扣除的扣除后与基线），按输出顺序
+            entry['parts'] = list(spec.parts)
+        items.append(entry)
     return items
 
 
@@ -177,33 +181,65 @@ def compute_channel_items(dataset: DataSet, samples: Sequence[int] | None) -> li
     return [{'id': channel, 'unit': channel_unit(dataset, channel) or ''} for channel in sorted(common or ())]
 
 
+# 整个框都有问题的错误：只给行和框，不给字符范围（空着、太长、太复杂，输出一个也没选）
+_WHOLE_BOX = frozenset({'formula.empty', 'formula.too_long', 'formula.too_complex', 'formula.rows_too_complex',
+                        'formula.variable_empty', 'formula.outputs_empty'})
+
+
 def formula_check_values(dataset: DataSet, samples: Sequence[int] | None, text: str) -> FormulaCheckValues:
     """
-    即时检查公式。解析错误转成库的错误键、文字和字符位置；通过解析时检查各样品是否具备所需通道。
+    即时检查单式公式。解析错误转成库的错误键、文字、字符位置和框；通过解析时检查各样品是否具备所需通道。
 
-    位置是相对原文、从 0 起、左闭右开的字符范围，库定位不了的错误（如公式为空、太长）为 None。
-    *samples* 为 None 时按全部样品检查；一个样品也没选时不算通过。用到数据集里根本没有的通道时，没有自动标题。
+    位置是相对原文、从 0 起、左闭右开的字符范围，整个公式都有问题（如为空、太长）时为 None。
+    *samples* 为 None 时按全部样品检查；一个样品也没选时不算通过。
+    用到数据集里根本没有的通道、或用了 ``y``（标题要看套用的通道）时，没有自动标题。
     """
+    return _formula_check(dataset, samples, text, None)
+
+
+def formula_rows_check_values(dataset: DataSet, samples: Sequence[int] | None, rows: Sequence[tuple[str, str]],
+                              outputs: Sequence[str]) -> FormulaCheckValues:
+    """
+    即时检查分行公式，同 `formula_check_values`；不看套用的通道（界面用共同通道约束选择）。
+
+    解析成功时给出按行规整的变量名、引用的固定通道和是否使用 ``y``。只有一个输出且未使用 ``y`` 时，
+    检查阶段返回该变量名作为默认标题。库能定位的错误带字段和相对字段的字符偏移。
+    行号从 1 起算，输出栏无行号。整框错误可只返回字段和行号。
+    """
+    return _formula_check(dataset, samples, list(rows), list(outputs))
+
+
+def _formula_check(dataset: DataSet, samples: Sequence[int] | None, formula: str | list[tuple[str, str]],
+                   outputs: list[str] | None) -> FormulaCheckValues:
+    """两种公式的即时检查：*outputs* 为 None 时是单式公式。"""
     try:
-        formula = parse_formula(text)
+        parsed = parse_formula(formula, outputs=outputs)
     except PlotlibError as error:
-        located = isinstance(error, FormulaError)
-        return {'ok': False, 'channels': [], 'missing': [], 'default_title': None,
-                'diagnostic': {'key': error.key, 'message': str(error),
-                               'start': error.start if located else None, 'end': error.end if located else None}}
+        diagnostic: FormulaDiagnosticValues = {'key': error.key, 'message': str(error), 'start': None, 'end': None}
+        if isinstance(error, FormulaError):
+            if error.key not in _WHOLE_BOX:
+                diagnostic.update(start=error.start, end=error.end)
+            diagnostic.update(row=error.row, field=cast(Literal['variable', 'expression', 'output'], error.field))
+        return {'ok': False, 'channels': [], 'missing': [], 'default_title': None, 'diagnostic': diagnostic}
     positions = dataset.column_positions
     chosen = sorted(set(dataset.sample_idx)) if samples is None else list(samples)
     missing: list[FormulaMissingChannelsItem] = []
     for sample in chosen:
-        lacking = [channel for channel in formula.channels if (sample, channel) not in positions]
+        lacking = [channel for channel in parsed.channels if (sample, channel) not in positions]
         if lacking:
             missing.append({'id': sample, 'name': sample_name(dataset, sample, positions=positions),
                             'channels': lacking})
-    known = set(dataset.channel_idx)
-    title = (formula.default_title({channel: channel_unit(dataset, channel) or '' for channel in formula.channels})
-             if known.issuperset(formula.channels) else None)
-    return {'ok': bool(chosen) and not missing, 'diagnostic': None, 'channels': list(formula.channels), 'missing': missing,
-            'default_title': title}
+    title = None                                        # 用了 y 时标题要看套用的通道，交给计算时的自动标题
+    if parsed.rows and not parsed.uses_y and len(parsed.outputs) == 1:
+        title = parsed.outputs[0]
+    elif not parsed.rows and not parsed.uses_y and set(dataset.channel_idx).issuperset(parsed.channels):
+        title = parsed.default_title({channel: channel_unit(dataset, channel) or '' for channel in parsed.channels})
+    check: FormulaCheckValues = {'ok': bool(chosen) and not missing, 'diagnostic': None,
+                                 'channels': list(parsed.channels), 'missing': missing, 'default_title': title,
+                                 'uses_y': parsed.uses_y}
+    if parsed.rows:
+        check['variables'] = list(parsed.variables)
+    return check
 
 
 def compute_preview_values(preview: ComputePreview, rows: int = 20) -> ComputePreviewValues:

@@ -4,26 +4,29 @@ from collections.abc import Sequence
 from typing import Literal
 
 from PySide6.QtCore import QRegularExpression, QSignalBlocker, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QRegularExpressionValidator, QTextCharFormat, QTextCursor
+from PySide6.QtGui import QRegularExpressionValidator
 from PySide6.QtWidgets import (
-    QAbstractItemView, QDialog, QHBoxLayout, QLineEdit, QMenu, QPlainTextEdit, QSizePolicy, QStackedWidget,
+    QAbstractItemView, QDialog, QHBoxLayout, QLineEdit, QMenu, QSizePolicy, QStackedWidget,
     QTabWidget, QTextEdit, QVBoxLayout, QWidget,
 )
 
 from plotlib import formula_functions
 from plotlib_gui.i18n import ui_count, ui_text
 from plotlib_gui.panels.data_views import FilteredNumericPreview, _CheckFilterButton
-from plotlib_gui.panels.form_fields import ChoiceField
+from plotlib_gui.panels.form_fields import ChoiceField, IntegerField, NumberField
+from plotlib_gui.panels.formula_editor import FormulaEditor
 from plotlib_gui.theme.item_badge import BADGE_LABEL_ROLE, BadgeLabel, BadgeRowDelegate
 from plotlib_gui.theme.qt_theme import (
     ElidedLabel, FormGrid, make_action_button, make_dialog_footer, make_input_row, make_label, make_panel, plain_tooltip,
 )
 from plotlib_gui.view_types import (
     ChannelItem, ComputeFormValues, ComputeOperationItem, ComputeParameterValue, ComputePreviewValues,
-    DatasetOption, FormulaCheckValues, FormulaComputeValues, FormulaDiagnosticValues, OperationComputeValues, SampleItem,
+    DatasetOption, FormulaCheckValues, FormulaComputeValues, FormulaRows, FormulaRowsComputeValues,
+    OperationComputeValues, SampleItem,
 )
 
-_OPERATIONS = ("norm", "normalize", "smooth", "derivative", "reduce")
+_OPERATIONS = ("norm", "normalize", "smooth", "derivative", "reduce", "zero", "scale", "integrate", "baseline")
+_BASELINE_PARAMETERS = {"linear": "points", "modpoly": "degree", "snip": "half_window", "arpls": "lam"}
 _EXAMPLES = (
     "c1 ** 2",
     "10 <= c0 <= 1000",
@@ -37,6 +40,7 @@ class ComputeDialog(QDialog):
     """用同一份计算草稿请求试算和创建子数据集，业务动作通过信号交给接线层。"""
 
     formula_check_requested = Signal(int, object, str)  # 数据集编号、有序样品号或 None、公式原文。
+    formula_rows_check_requested = Signal(int, object, object, object)  # 数据集编号、样品范围、行、输出。
     preview_requested = Signal(object)  # ComputeFormValues。
     create_requested = Signal(object)  # 最近一次成功试算对应的 ComputeFormValues。
 
@@ -52,6 +56,9 @@ class ComputeDialog(QDialog):
         self._has_samples = False
         self._operations: dict[str, ComputeOperationItem] = {}
         self._channel_order: list[int] = []
+        self._formula_channels: dict[int, BadgeLabel] = {}
+        self._outputs_explicit: list[str] | None = None
+        self._formula_output_keys: list[str] = []
         self._check: FormulaCheckValues | None = None
         self._confirmed: ComputeFormValues | None = None
         self._busy = False
@@ -83,8 +90,11 @@ class ComputeDialog(QDialog):
         self._title = QLineEdit()
         self._title.setAccessibleName(ui_text("compute.title"))
         self._title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self._title_by_part = make_label(ui_text("compute.title_by_part"), "status")
         title_form = FormGrid()
-        title_form.add_row(ui_text("compute.title"), make_input_row((self._title_mode, 0), (self._title, 1)))
+        title_form.add_row(
+            ui_text("compute.title"), make_input_row((self._title_mode, 0), (self._title, 1), (self._title_by_part, 1)),
+        )
         settings = QVBoxLayout()
         settings.setSpacing(12)
         settings.addWidget(self._mode, 1)
@@ -153,13 +163,15 @@ class ComputeDialog(QDialog):
         self._operation.currentIndexChanged.connect(self._change_operation)
         self._channels.selection_changed.connect(self._change_channels)
         self._x.currentIndexChanged.connect(self._draft_changed)
-        for _, field in self._parameters.values():
+        for name, (_, field) in self._parameters.items():
             if isinstance(field, ChoiceField):
-                field.currentIndexChanged.connect(self._draft_changed)
+                field.currentIndexChanged.connect(self._change_operation if name == "algorithm" else self._draft_changed)
             else:
                 field.textChanged.connect(self._draft_changed)
         self._mode.currentChanged.connect(self._change_mode)
-        self._formula.textChanged.connect(self._formula_changed)
+        self._formula_editor.changed.connect(self._formula_changed)
+        self._formula_outputs.selection_changed.connect(self._formula_outputs_changed)
+        self._formula_each.selection_changed.connect(self._draft_changed)
         self._title_mode.currentIndexChanged.connect(self._draft_changed)
         self._title.textEdited.connect(self._edit_title)
         self._change_operation()
@@ -185,36 +197,66 @@ class ComputeDialog(QDialog):
         reduce = ChoiceField([(ui_text(f"bar.reduce_{key}"), key)
                               for key in ("mean", "median", "min", "max", "first", "last")]
                              + [(ui_text("bar.std"), "std"), (ui_text("bar.sem"), "sem")])
+        reference = ChoiceField([(ui_text(f"bar.reduce_{key}"), key) for key in ("first", "min", "max", "mean")])
+        self._baseline_algorithm = ChoiceField(
+            [(ui_text(f"compute.baseline_{key}"), key) for key in _BASELINE_PARAMETERS],
+        )
         order, window = QLineEdit(), QLineEdit()
         for field in (order, window):
             field.setValidator(QRegularExpressionValidator(QRegularExpression(r"[+-]?[0-9]+"), field))
         self._parameters: dict[str, tuple[QWidget, ChoiceField | QLineEdit]] = {}
-        for name, field in (("method", method), ("how", reduce), ("order", order), ("window", window)):
+        for name, field in (
+            ("method", method), ("how", reduce), ("order", order), ("window", window),
+            ("at", reference), ("factor", NumberField("")), ("offset", NumberField("")),
+            ("algorithm", self._baseline_algorithm), ("points", IntegerField("")), ("degree", IntegerField("")),
+            ("half_window", IntegerField("")), ("lam", NumberField("")),
+        ):
             label = make_label(ui_text(f"compute.param_{name}"), "label")
             form.add_row(label, field)
             self._parameters[name] = (label, field)
         return self._tab(form)
 
     def _build_formula_tab(self) -> QWidget:
-        self._formula = QPlainTextEdit()
-        self._formula.setObjectName("computeFormula")
-        self._formula.setPlaceholderText("c1 / max(c1)")
-        self._formula.setTabChangesFocus(True)
-        self._formula.setFixedHeight(76)
+        self._formula_editor = FormulaEditor()
         self._insert_channel = make_action_button(ui_text("compute.insert_channel"), compact=True)
-        self._insert_channel.setMenu(QMenu(self._insert_channel))
+        channel_menu = QMenu(self._insert_channel)
+        channel_menu.aboutToShow.connect(self._update_channel_menu)
+        self._insert_channel.setMenu(channel_menu)
+        self._formula_editor.set_tab_end(self._insert_channel)
         functions = make_action_button(ui_text("compute.functions"), compact=True)
         functions.setAccessibleName(ui_text("compute.functions_accessible"))
         functions.setMenu(self._function_menu(functions))
+        self._add_formula_row = make_action_button("+", compact=True)
+        self._add_formula_row.setAccessibleName(ui_text("compute.add_formula_row"))
+        self._add_formula_row.setToolTip(plain_tooltip(ui_text("compute.add_formula_row")))
+        self._add_formula_row.clicked.connect(self._formula_editor.add_after_current)
+        self._formula_outputs_label = make_label(ui_text("compute.formula_outputs"), "label")
+        self._formula_outputs = _CheckFilterButton[str](
+            ui_text("compute.formula_outputs_all"), "compute.formula_outputs_empty", ui_text("compute.formula_outputs"),
+        )
+        self._formula_outputs.setObjectName("formulaOutputs")
+        self._formula_each_label = make_label(ui_text("compute.formula_each"), "label")
+        self._formula_each = _CheckFilterButton[int](
+            ui_text("data_preview.all_channels"), "data_preview.filter_none_channels", ui_text("compute.formula_each"),
+        )
         self._formula_status = make_label("", "status")
         self._formula_status.setWordWrap(True)
         self._formula_status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self._formula_status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         form = FormGrid(vertical_spacing=8)
-        form.add_row(ui_text("compute.expression"), self._formula)
-        form.add_row(None, make_input_row((self._insert_channel, 1), (functions, 1)))
-        form.add_span(self._formula_status)
-        return self._tab(form)
+        form.add_row(self._formula_outputs_label, self._formula_outputs)
+        form.add_row(self._formula_each_label, self._formula_each)
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(8)
+        layout.addWidget(self._formula_editor, 1)
+        layout.addLayout(make_input_row((self._insert_channel, 1), (functions, 1), (self._add_formula_row, 0)))
+        layout.addLayout(form)
+        layout.addWidget(self._formula_status)
+        self._sync_formula_fields()
+        self._formula_status.hide()
+        return tab
 
     @staticmethod
     def _tab(form: FormGrid) -> QWidget:
@@ -242,12 +284,40 @@ class ComputeDialog(QDialog):
         return menu
 
     def _insert(self, text: str, *, inside: bool = False):
-        cursor = self._formula.textCursor()
-        cursor.insertText(text)
-        if inside:
-            cursor.movePosition(QTextCursor.MoveOperation.PreviousCharacter)
-        self._formula.setTextCursor(cursor)
-        self._formula.setFocus()
+        self._formula_editor.insert(text, inside=inside)
+
+    @property
+    def _formula(self) -> QTextEdit:
+        """首行表达式。单式公式和分行公式复用同一编辑区。"""
+        return self._formula_editor.rows[0].expression
+
+    def set_formula_rows(self, rows: FormulaRows, *, outputs: Sequence[str] | None = None,
+                         each: Sequence[int] | None = None):
+        """回填原始行、显式输出和套用通道。输出为 None 时跟随末行变量。"""
+        self._outputs_explicit = None if outputs is None else list(outputs)
+        if each is not None:
+            with QSignalBlocker(self._formula_each):
+                self._formula_each.set_selected(each)
+        self._formula_editor.set_rows(rows)
+
+    def _update_channel_menu(self):
+        menu = self._insert_channel.menu()
+        if menu is None:
+            return
+        menu.clear()
+        for channel, label in self._formula_channels.items():
+            menu.addAction(label.text).triggered.connect(lambda _checked=False, id_=channel: self._insert(f"c{id_}"))
+        if self._formula_channels:
+            menu.addSeparator()
+        menu.addAction(ui_text("compute.formula_current_channel")).triggered.connect(lambda: self._insert("y"))
+        names = self._formula_editor.variables()
+        if self._check is not None:
+            names = self._check.get("variables", names)
+        previous = dict.fromkeys(name for name in names[:self._formula_editor.active_index] if name.isidentifier())
+        if previous:
+            menu.addSeparator()
+            for name in previous:
+                menu.addAction(name).triggered.connect(lambda _checked=False, value=name: self._insert(value))
 
     def set_operations(self, operations: Sequence[ComputeOperationItem]):
         """设置计算清单，保留仍可用的选择。"""
@@ -302,12 +372,9 @@ class ComputeDialog(QDialog):
         for row, label in enumerate(choices.values(), start=1):
             self._x.setItemData(row, label, BADGE_LABEL_ROLE)
             self._x.setItemData(row, plain_tooltip(label.text), Qt.ItemDataRole.ToolTipRole)
-        menu = self._insert_channel.menu()
-        if menu is not None:
-            menu.clear()
-            for channel, label in choices.items():
-                menu.addAction(label.text).triggered.connect(lambda _checked=False, id_=channel: self._insert(f"c{id_}"))
-        self._insert_channel.setEnabled(bool(choices))
+        self._formula_channels = choices
+        self._formula_each.set_options(choices, reset=True)
+        self._update_channel_menu()
         self._formula_changed()
 
     def set_dataset_name(self, name: str):
@@ -316,11 +383,23 @@ class ComputeDialog(QDialog):
 
     def set_formula_check(self, text: str, check: FormulaCheckValues):
         """回填当前公式的诊断、通道和默认列标题；过期的检查结果直接丢弃。"""
-        if text != self._formula.toPlainText() or self._mode.currentIndex() != 1:
+        if self._mode.currentIndex() != 1 or not self._formula_editor.single or text != self._formula.toPlainText():
             return
+        self._apply_formula_check(check)
+
+    def set_formula_rows_check(self, rows: FormulaRows, outputs: list[str], check: FormulaCheckValues):
+        """按当前分行草稿回填检查结果，跳过旧草稿的反馈。"""
+        if self._mode.currentIndex() != 1 or self._formula_editor.single:
+            return
+        if rows == self._formula_editor.values() and outputs == self._selected_formula_outputs():
+            self._apply_formula_check(check)
+
+    def _apply_formula_check(self, check: FormulaCheckValues):
         self._check = check
         diagnostic = check["diagnostic"]
-        self._highlight(diagnostic)
+        self._formula_editor.set_diagnostic(diagnostic)
+        self._mark_formula_outputs(diagnostic is not None and diagnostic.get("field") == "output")
+        self._sync_formula_fields()
         details = "\n".join(ui_text("compute.missing_channels", sample=item["name"],
                                     channels=", ".join(f"c{n}" for n in item["channels"]))
                             for item in check["missing"])
@@ -335,24 +414,43 @@ class ComputeDialog(QDialog):
         self._set_formula_status(message, details or message)
         self._sync_controls()
 
-    def _highlight(self, diagnostic: FormulaDiagnosticValues | None):
-        ranges = []
-        if diagnostic is not None and diagnostic["start"] is not None and diagnostic["end"] is not None:
-            text = self._formula.toPlainText()
-            start = len(text[:diagnostic["start"]].encode("utf-16-le")) // 2
-            end = len(text[:diagnostic["end"]].encode("utf-16-le")) // 2
-            if end > start:
-                cursor = self._formula.textCursor()
-                cursor.setPosition(start)
-                cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
-                formatting = QTextCharFormat()
-                formatting.setUnderlineStyle(QTextCharFormat.UnderlineStyle.WaveUnderline)
-                formatting.setUnderlineColor(QColor("#9f2d20"))
-                highlight = QTextEdit.ExtraSelection()
-                highlight.cursor = cursor
-                highlight.format = formatting
-                ranges.append(highlight)
-        self._formula.setExtraSelections(ranges)
+    def _mark_formula_outputs(self, invalid: bool):
+        self._formula_outputs.setProperty("invalid", invalid)
+        style = self._formula_outputs.style()
+        style.unpolish(self._formula_outputs)
+        style.polish(self._formula_outputs)
+
+    def _sync_formula_fields(self):
+        output_visible = not self._formula_editor.single
+        each_visible = self._check is not None and self._check.get("uses_y", False)
+        self._formula_outputs_label.setVisible(output_visible)
+        self._formula_outputs.setVisible(output_visible)
+        self._formula_each_label.setVisible(each_visible)
+        self._formula_each.setVisible(each_visible)
+        self._add_formula_row.setEnabled(self._formula_editor.can_add)
+
+    def _sync_formula_outputs(self):
+        """从草稿提取候选变量，同时保留待用户修正的已选输出。"""
+        names = self._formula_editor.variables()
+        choices = {name: BadgeLabel("", name) for name in names if name.isidentifier()}
+        if self._outputs_explicit is None:
+            selected = [names[-1]] if names[-1] in choices else []
+        else:
+            selected = self._outputs_explicit
+            for name in selected:
+                choices.setdefault(name, BadgeLabel("", ui_text("compute.formula_output_missing", name=name)))
+        self._formula_output_keys = list(choices)
+        with QSignalBlocker(self._formula_outputs):
+            self._formula_outputs.set_options(choices)
+            self._formula_outputs.set_selected(selected)
+
+    def _selected_formula_outputs(self) -> list[str]:
+        selected = self._formula_outputs.selected()
+        return [name for name in self._formula_output_keys if name in selected]
+
+    def _formula_outputs_changed(self):
+        self._outputs_explicit = self._selected_formula_outputs()
+        self._formula_changed()
 
     def _set_formula_status(self, text: str, details: str = ""):
         self._formula_status.setText(text)
@@ -365,16 +463,30 @@ class ComputeDialog(QDialog):
 
     def _formula_changed(self):
         self._check = None
-        self._highlight(None)
+        self._formula_editor.set_diagnostic(None)
+        self._mark_formula_outputs(False)
         self._set_formula_status("")
+        if self._formula_editor.single:
+            # 回到单式即结束本次分行编辑，下一份分行公式从默认输出开始。
+            self._outputs_explicit = None
+        self._sync_formula_outputs()
+        self._sync_formula_fields()
         self._draft_changed()
-        text = self._formula.toPlainText()
-        if self._mode.currentIndex() == 1 and self._dataset_id is not None and text.strip():
-            samples = None if self._samples is None else self._samples.copy()
-            self.formula_check_requested.emit(self._dataset_id, samples, text)
+        if self._mode.currentIndex() != 1 or self._dataset_id is None:
+            return
+        samples = None if self._samples is None else self._samples.copy()
+        if self._formula_editor.single:
+            text = self._formula.toPlainText()
+            if text.strip():
+                self.formula_check_requested.emit(self._dataset_id, samples, text)
+        else:
+            self.formula_rows_check_requested.emit(self._dataset_id, samples, self._formula_editor.values(),
+                                                   self._selected_formula_outputs())
 
     def _change_mode(self):
         self._formula_changed()
+        if self._mode.currentIndex() == 1:
+            self._formula_editor.focus_expression()
 
     def _change_channels(self):
         selected = self._channels.selected()
@@ -387,11 +499,19 @@ class ComputeDialog(QDialog):
         needs_x = item is not None and item["needs_x"]
         for widget in (self._x, self._x_label, self._x_hint):
             widget.setVisible(needs_x)
-        active = {parameter["name"] for parameter in item["parameters"]} if item else set()
+        active = self._active_parameters(item) if item is not None else ()
         for name, (label, field) in self._parameters.items():
             label.setVisible(name in active)
             field.setVisible(name in active)
         self._draft_changed()
+
+    def _active_parameters(self, item: ComputeOperationItem) -> list[str]:
+        """让可见字段和提交字段共用同一份参数清单。"""
+        names = [parameter["name"] for parameter in item["parameters"]]
+        if item["name"] == "baseline":
+            active = _BASELINE_PARAMETERS.get(self._baseline_algorithm.currentData())
+            return [name for name in names if name in ("algorithm", active)]
+        return names
 
     def _operation_values(self) -> OperationComputeValues | None:
         item = self._operations.get(self._operation.currentData())
@@ -402,8 +522,7 @@ class ComputeDialog(QDialog):
         if not channels or (item["needs_x"] and x is None):
             return None
         params: dict[str, ComputeParameterValue] = {}
-        for parameter in item["parameters"]:
-            name = parameter["name"]
+        for name in self._active_parameters(item):
             if name not in self._parameters:
                 return None
             _, field = self._parameters[name]
@@ -411,6 +530,11 @@ class ComputeDialog(QDialog):
                 if not field.has_enabled_selection():
                     return None
                 params[name] = field.currentData()
+            elif isinstance(field, NumberField):
+                number = field.number()
+                if number is None:
+                    return None
+                params[name] = number
             else:
                 if not field.hasAcceptableInput():
                     return None
@@ -423,16 +547,14 @@ class ComputeDialog(QDialog):
     def _values(self) -> ComputeFormValues | None:
         if self._dataset_id is None or not self._has_samples:
             return None
-        step: OperationComputeValues | FormulaComputeValues | None
+        step: OperationComputeValues | FormulaComputeValues | FormulaRowsComputeValues | None
         if self._mode.currentIndex() == 1:
-            if self._check is None or not self._check["ok"]:
-                return None
-            step = {"kind": "formula", "text": self._formula.toPlainText()}
+            step = self._formula_values()
         else:
             step = self._operation_values()
         if step is None:
             return None
-        title_mode = self._title_mode.currentData()
+        title_mode = "auto" if self._uses_part_titles() else self._title_mode.currentData()
         title = None
         if title_mode == "custom":
             title = self._title.text()
@@ -443,7 +565,44 @@ class ComputeDialog(QDialog):
         samples = None if self._samples is None else self._samples.copy()
         return {"dataset": self._dataset_id, "samples": samples, "step": step, "title": title}
 
+    def _selected_formula_channels(self) -> list[int]:
+        checked = self._formula_each.selected()
+        return [channel for channel in self._formula_channels if channel in checked]
+
+    def _formula_values(self) -> FormulaComputeValues | FormulaRowsComputeValues | None:
+        if self._check is None or not self._check["ok"]:
+            return None
+        each = self._selected_formula_channels() if self._check.get("uses_y") else None
+        if each == []:
+            return None
+        if self._formula_editor.single:
+            values: FormulaComputeValues = {"kind": "formula", "text": self._formula.toPlainText()}
+            if each is not None:
+                values["each"] = each
+            return values
+        outputs = self._selected_formula_outputs()
+        if not outputs:
+            return None
+        return {"kind": "formula_rows", "rows": self._formula_editor.values(), "outputs": outputs, "each": each}
+
+    def _uses_part_titles(self) -> bool:
+        """多部分算子和多列公式使用各结果的默认标题。"""
+        if self._mode.currentIndex() == 1:
+            outputs = 1 if self._formula_editor.single else len(self._selected_formula_outputs())
+            channels = len(self._selected_formula_channels()) if self._check and self._check.get("uses_y") else 1
+            return outputs * channels > 1
+        item = self._operations.get(self._operation.currentData())
+        if item is None:
+            return False
+        parts = item.get("parts")
+        # 旧的视图投影尚未提供 parts 时，基线扣除仍需保留两部分的自动标题。
+        return item["name"] == "baseline" if parts is None else len(parts) > 1
+
     def _sync_controls(self):
+        part_titles = self._uses_part_titles()
+        self._title_mode.setVisible(not part_titles)
+        self._title.setVisible(not part_titles)
+        self._title_by_part.setVisible(part_titles)
         title_mode = self._title_mode.currentData()
         suggestion = self._check["default_title"] if self._check is not None else None
         title_text = self._title_draft if title_mode == "custom" else ""
@@ -489,7 +648,7 @@ class ComputeDialog(QDialog):
     def set_preview(self, values: ComputeFormValues, preview: ComputePreviewValues):
         """确认草稿对应的试算，默认显示全部样品的输入与结果通道。
 
-        公式使用即时检查返回的通道清单，内置算子还显示参与计算的 X。
+        公式显示固定引用和套用的通道，内置算子还显示单独选择的 X。
         右栏筛选只变更显示范围，创建使用确认时的计算草稿。
         """
         if values != self._values():
@@ -506,6 +665,7 @@ class ComputeDialog(QDialog):
         else:
             assert self._check is not None  # 当前公式只有通过检查才可试算。
             inputs = set(self._check["channels"])
+            inputs.update(step.get("each") or ())
         self._result_rows = preview["row_count"]
         self._result_preview.replace(
             columns, len(rows), lambda row, sample, channel: rows[row][positions[sample, channel]],

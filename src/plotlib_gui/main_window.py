@@ -5,7 +5,7 @@
 
 from collections.abc import Callable
 
-from PySide6.QtCore import Qt, Signal, Slot
+from PySide6.QtCore import QEvent, QObject, QTimer, Qt, Signal, Slot
 from PySide6.QtGui import QAction, QKeySequence, QResizeEvent
 from PySide6.QtWidgets import (
     QFileDialog,
@@ -27,6 +27,8 @@ from plotlib_gui.panels.figure_window import FigureWindow, ZOOM_SHORTCUTS, ZOOM_
 from plotlib_gui.panels.file_dialogs import ImportDialog
 from plotlib_gui.theme.qt_theme import apply_theme, make_label, make_panel
 
+_WORKSPACE_HORIZONTAL_MARGIN = 16
+
 
 class MainWindow(QMainWindow):
     """提供菜单、快捷栏、对象目录和绘图子窗口的主工作区。"""
@@ -37,12 +39,14 @@ class MainWindow(QMainWindow):
     collect_requested = Signal()
     open_data_requested = Signal(str, int)
     data_preview_requested = Signal()
+    compute_requested = Signal(str)
+    compute_operation_requested = Signal(str)
     plot_form_requested = Signal(str)
 
     def __init__(self):
         super().__init__()
         self.resize(1240, 800)
-        self.setMinimumSize(860, 620)
+        self.setMinimumHeight(620)
 
         self._actions: dict[str, QAction] = {}
         self._compact_workspace = False
@@ -66,9 +70,23 @@ class MainWindow(QMainWindow):
         self.setStatusBar(self.status_strip)
         self.setWindowTitle("PlotLib")
         apply_theme(self)
+        self.catalog_tabs.tabBar().installEventFilter(self)
+        self._fit_toolbar()
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if watched is self.catalog_tabs.tabBar() and event.type() in (
+            QEvent.Type.FontChange, QEvent.Type.StyleChange, QEvent.Type.DevicePixelRatioChange,
+        ):
+            QTimer.singleShot(0, self, self._fit_toolbar)
+        return super().eventFilter(watched, event)
+
+    def _fit_toolbar(self):
+        """快捷栏跟随页签高度，主窗口按文案和字号保留单行宽度。"""
         tab_bar = self.catalog_tabs.tabBar()
         tab_bar.ensurePolished()
-        self.quick_toolbar.setFixedHeight(tab_bar.sizeHint().height())
+        self.quick_toolbar.ensurePolished()
+        self.quick_toolbar.setFixedHeight(max(tab_bar.sizeHint().height(), self.quick_toolbar.minimumSizeHint().height()))
+        self.setMinimumWidth(max(860, self.quick_toolbar.sizeHint().width() + 2 * _WORKSPACE_HORIZONTAL_MARGIN))
 
     def set_action_enabled(self, name: str, enabled: bool):
         """同时更新菜单及其共用快捷按钮的可用状态。"""
@@ -127,6 +145,13 @@ class MainWindow(QMainWindow):
         self._add_action(group_menu, "new_group", ui_text("workspace.new_group_action"),
                          self._start_group_creation, enabled=True)
 
+        analysis_menu = menu_bar.addMenu(ui_text("workspace.menu.analysis"))
+        self._add_action(analysis_menu, "compute_data", ui_text("workspace.compute_data_action"),
+                         lambda: self.compute_requested.emit("operation"))
+        formula = self._add_action(analysis_menu, "compute_formula", ui_text("workspace.compute_formula_action"),
+                                   lambda: self.compute_requested.emit("formula"))
+        formula.setIconText(ui_text("workspace.compute_formula_shortcut"))
+
         plot_menu = menu_bar.addMenu(ui_text("workspace.menu.plot"))
         self._add_action(
             plot_menu, "plot_line", ui_text("workspace.plot_line_action"), lambda: self.plot_form_requested.emit("line"),
@@ -158,12 +183,13 @@ class MainWindow(QMainWindow):
         view_menu.aboutToShow.connect(self._refresh_window_actions)
 
     def _add_action(
-        self, menu: QMenu, name: str, text: str, handler: Callable[[], object], *, enabled: bool = False,
-    ):
-        action = menu.addAction(text)
+        self, container: QMenu | QToolBar, name: str, text: str, handler: Callable[[], object], *, enabled: bool = False,
+    ) -> QAction:
+        action = container.addAction(text)
         action.triggered.connect(lambda: handler())
         action.setEnabled(enabled)
         self._actions[name] = action
+        return action
 
     def _refresh_window_actions(self):
         windows = self.mdi_area.subWindowList()
@@ -212,7 +238,7 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(workspace)
 
         workspace_layout = QVBoxLayout(workspace)
-        workspace_layout.setContentsMargins(24, 8, 24, 12)
+        workspace_layout.setContentsMargins(_WORKSPACE_HORIZONTAL_MARGIN, 8, _WORKSPACE_HORIZONTAL_MARGIN, 12)
         workspace_layout.setSpacing(8)
 
         self.quick_toolbar = QToolBar()
@@ -221,12 +247,16 @@ class MainWindow(QMainWindow):
         self.quick_toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
         self.quick_toolbar.setMovable(False)
         self.quick_toolbar.addActions([self._actions[name] for name in ("import_data", "data_preview", "new_group")])
+        for name in ("normalize", "smooth"):
+            self._add_action(self.quick_toolbar, f"compute_{name}", ui_text(f"workspace.compute_{name}_action"),
+                             lambda operation=name: self.compute_operation_requested.emit(operation))
+        self.quick_toolbar.addAction(self._actions["compute_formula"])
         self.quick_toolbar.addSeparator()
         self.quick_toolbar.addActions([self._actions[name] for name in ("plot_line", "plot_scatter", "plot_bar")])
         workspace_layout.addWidget(self.quick_toolbar)
 
         body = QHBoxLayout()
-        body.setSpacing(24)
+        body.setSpacing(16)
         workspace_layout.addLayout(body, 1)
 
         body.addWidget(self.build_settings_panel(), 3)
@@ -288,7 +318,7 @@ class MainWindow(QMainWindow):
 
         header = make_panel("plotHeader")
         header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(24, 12, 24, 12)
+        header_layout.setContentsMargins(16, 8, 16, 8)
         header_layout.addWidget(make_label(ui_text("workspace.plot_area"), "heading"))
         layout.addWidget(header)
         layout.addWidget(self.mdi_area, 1)

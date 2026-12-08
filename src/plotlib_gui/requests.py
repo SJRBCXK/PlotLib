@@ -21,7 +21,7 @@ from typing import Any, Literal
 from plotlib.plot_spec import (AxisStyle, BarDimension, BarMode, BarStyle, ColorbarStyle, FrameStyle, Layer,
                                LegendStyle, LineStyle, Members, TickStyle)
 from plotlib.plotter import DataPlotter
-from plotlib.processor import Reduction
+from plotlib.compute import Reduction
 from plotlib.style import Backend
 
 
@@ -118,3 +118,73 @@ def uses_groups(request: PlotRequest) -> bool:
     if isinstance(request, CurveRequest):
         return request.by == 'group'
     return 'group' in (request.x, request.series)
+
+
+# ============================================================================
+# 计算设置：计算窗口提交的内容，也是子数据集的配方
+# ============================================================================
+
+@dataclass(frozen=True)
+class OperationStep:
+    """
+    用库里登记的计算（`plotlib.operations`）。
+
+    Attributes
+    ----------
+    name : str
+        登记名，如 ``'normalize'``、``'derivative'``。
+    channels : tuple of int
+        参与计算的通道（原通道号），按这个顺序交给计算。
+    x : int or None
+        x 的通道号，需要 x 的计算（如求导）才给。
+    params : tuple of (str, object)
+        交给计算的参数，如 ``(('window', 5),)``；值只用数、字符串这类能写进工程文件的东西。
+    """
+
+    name: str
+    channels: tuple[int, ...]
+    x: int | None = None
+    params: tuple[tuple[str, Any], ...] = ()
+
+
+@dataclass(frozen=True)
+class FormulaStep:
+    """
+    用公式（`plotlib.run_formula`），每个样品算出一列。用到哪些通道由公式里的 ``cN`` 决定。
+
+    Attributes
+    ----------
+    text : str
+        公式原文，如 ``'c1 / max(c1)'``。
+    """
+
+    text: str
+
+
+type ComputeStep = OperationStep | FormulaStep
+
+
+@dataclass(frozen=True)
+class ComputeRequest:
+    """
+    一次计算的全部设置：从哪个数据集的哪些样品算、怎么算、结果列叫什么。
+
+    同时是子数据集的配方（存在 `~plotlib_gui.records.DerivedSource.compute`），里面只有编号、计算名、参数和公式文本，
+    能写进工程文件，也能照它重新计算。
+
+    Attributes
+    ----------
+    dataset_id : int
+        父数据集编号。
+    samples : tuple of int or None
+        参与计算的样品号，按这个顺序；None 表示全部样品（按样品号排序）。
+    step : OperationStep or FormulaStep
+        怎么算。
+    title : str or None
+        结果列的标题（实际单位）；None 用自动生成的标题，``''`` 表示明确不写标题。
+    """
+
+    dataset_id: int
+    samples: tuple[int, ...] | None
+    step: ComputeStep
+    title: str | None = None

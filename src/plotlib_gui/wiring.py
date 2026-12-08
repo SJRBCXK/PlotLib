@@ -13,7 +13,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from functools import partial
 from types import TracebackType
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import shiboken6
 from PySide6.QtCore import QEventLoop, QObject, Qt, Signal
@@ -28,12 +28,13 @@ from plotlib.figure_editor import BarOrigin, CurveOrigin
 from plotlib.group import GroupBuilder
 from plotlib.plot_spec import CurveKind, FigureRef
 from plotlib_prep import CollectConfig, collect, list_files, write_table
-from plotlib_gui.forms import (bar_request, bar_values, curve_request, curve_values, figure_patch, figure_ref,
-                               figure_ref_values, initial_bar_values, initial_curve_values)
+from plotlib_gui.forms import (bar_request, bar_values, compute_request, curve_request, curve_values, figure_patch,
+                               figure_ref, figure_ref_values, initial_bar_values, initial_curve_values)
 from plotlib_gui.i18n import ui_count, ui_text
 from plotlib_gui.main_window import MainWindow
 from plotlib_gui.panels.bar_plot_form import BarPlotForm
 from plotlib_gui.panels.collect import CollectWizard
+from plotlib_gui.panels.compute import ComputeDialog
 from plotlib_gui.panels.curve_plot_form import CurvePlotForm
 from plotlib_gui.panels.data_views import CellReader, DataPreview
 from plotlib_gui.panels.edit_dialogs import BatchEditConflictDialog, FigurePageDialog
@@ -41,20 +42,22 @@ from plotlib_gui.panels.figure_edit import FigureEditDialog
 from plotlib_gui.panels.feedback import ErrorDialog
 from plotlib_gui.panels.reorder import GroupWorkbenchDialog, ReorderDialog
 from plotlib_gui.records import Batch, BatchProposal, FigureEditOutcome
-from plotlib_gui.requests import PlotRequest
+from plotlib_gui.requests import FormulaStep, PlotRequest
 from plotlib_gui.session import Session, Topic
 from plotlib_gui.view_types import (BarFormValues, BatchEditConflictValues, BatchEditSubmitValues,
-                                    BatchEditTargetValues, CollectValues, CurveFormValues, EditIssueTarget,
-                                    EditIssueValues, FigureEditSubmitValues, FigureEditTargetValues, FigureKey,
-                                    GroupConfigValues, PageMismatchValues, PreviewColumnItem)
+                                    BatchEditTargetValues, CollectValues, ComputeFormValues, CurveFormValues,
+                                    EditIssueTarget, EditIssueValues, FigureEditSubmitValues, FigureEditTargetValues,
+                                    FigureKey, GroupConfigValues, PageMismatchValues, PreviewColumnItem)
 from plotlib_gui.views import (
-    batch_edit_view, channel_items, dataset_items, dataset_options, edit_issue_values, figure_edit_view, figure_titles,
+    batch_edit_view, channel_items, compute_channel_items, compute_operation_items, compute_preview_values,
+    dataset_items, dataset_options, edit_issue_values, figure_edit_view, figure_titles, formula_check_values,
     group_planner, group_scheme_items, preview_column_items, result_items, sample_items, WindowKey,
 )
 
 type PlotForm = CurvePlotForm | BarPlotForm
 
-_DATASET_ACTIONS = ('data_preview',)                        # 要先选中一个数据集
+_DATASET_ACTIONS = ('data_preview', 'compute_data', 'compute_formula',     # 要先选中一个数据集
+                    'compute_normalize', 'compute_smooth')
 _PLOT_ACTIONS = ('plot_line', 'plot_scatter', 'plot_bar')   # 有数据集就能打开（表单里再选）
 # 图窗右键「定位编辑」可直达的大类（单图编辑窗口的页签），按图的种类给；翻页结果要先选页，不给
 _CURVE_SECTIONS = ('page', 'axes', 'appearance', 'members', 'curves')
@@ -107,6 +110,7 @@ class Wiring(QObject):
         self._workbench_scheme: str | None = None              # 它绑定的分组方案；开着时为 None 表示首次保存才建方案
         self._workbench_base: dict[str, dict] = {}             # 工作台载入时这套方案的分组配置，保存时交给 Session 核对
         self._reorder_dialogs: dict[ReorderDialog, int] = {}        # 开着的重排窗口 → 父数据集（同一数据集可开多个）
+        self._compute_dialogs: dict[ComputeDialog, int] = {}        # 开着的计算窗口 → 父数据集（同一数据集可开多个）
         self._preview: DataPreview | None = None
         self._preview_id: int | None = None
         self._plotting = False      # 正在绘图（防重入，见 _plot）
@@ -135,12 +139,17 @@ class Wiring(QObject):
         window.dataset_list.delete_requested.connect(self._delete_dataset)
         window.dataset_list.delete_many_requested.connect(self._delete_datasets)
         window.dataset_list.reorder_requested.connect(self._open_reorder)
+        window.dataset_list.compute_requested.connect(self._open_compute)
         # 「样品」文件夹的动作：参数是所属数据集和按目录顺序去重的样品号
         window.dataset_list.samples_preview_requested.connect(self._preview_samples)
         window.dataset_list.samples_group_requested.connect(self._group_samples)
         window.dataset_list.samples_derive_requested.connect(self._derive_samples)
+        window.dataset_list.samples_compute_requested.connect(self._open_compute)
         window.collect_requested.connect(self._open_collect)
         window.data_preview_requested.connect(lambda: self._open_preview(window.dataset_list.current_id()))
+        window.compute_requested.connect(self._open_current_compute)            # 「分析」菜单：载荷是页签
+        window.compute_operation_requested.connect(                             # 快捷栏：载荷是计算登记名
+            lambda name: self._open_current_compute('operation', name))
         groups = window.group_list      # 两级目录「方案 → 组」：组动作都带方案名
         groups.add_scheme_requested.connect(self._add_scheme)
         groups.copy_scheme_requested.connect(self._copy_scheme)
@@ -186,6 +195,12 @@ class Wiring(QObject):
                 dialog.reject()
             else:
                 dialog.set_dataset(dataset_id, entry.name)
+        # 计算窗口：父数据集没了就关掉；还在就只换来源名（数据集的内容不会变，草稿和预览照旧有效）
+        for compute_dialog, dataset_id in list(self._compute_dialogs.items()):
+            if dataset_id in self._session.datasets:
+                compute_dialog.set_dataset_name(self._dataset_label(dataset_id))
+            else:
+                compute_dialog.reject()
         # 编组工作台同理：改名只换标题、草稿不动；绑定的数据集没了就先清空失效的草稿再关窗（不再询问）
         if self._workbench is not None and self._workbench_id is not None:
             if self._workbench_id in self._session.datasets:
@@ -552,6 +567,83 @@ class Wiring(QObject):
         dialog.accept()
         self._make_current(dataset_id)
         self._report_success(ui_text('status.reordered', name=self._session.entry(dataset_id).name))
+
+    # ------------------------------------------------------------------
+    # 计算请求来自窗口草稿。成功登记子数据集后才关闭窗口，试算只回填预览。
+    # ------------------------------------------------------------------
+
+    def _open_current_compute(self, mode: Literal['operation', 'formula'], operation: str | None = None) -> None:
+        """「分析」菜单和快捷栏的入口：按目录当前选中的数据集、全部样品打开计算窗口；没有选中时不打开。"""
+        dataset_id = self._window.dataset_list.current_id()
+        if dataset_id is not None and dataset_id in self._session.datasets:
+            self._open_compute(dataset_id, mode=mode, operation=operation)
+
+    def _open_compute(self, dataset_id: int, samples: list[int] | None = None, *,
+                      mode: Literal['operation', 'formula'] = 'operation', operation: str | None = None,
+                      ) -> ComputeDialog:
+        """打开计算窗口，绑定父数据集和样品范围（None 为全部样品，否则按目录顺序），返回这个窗口。
+
+        计算清单和可选通道由这里按范围准备好交给窗口，面板不直接调库。回填后切到 *mode* 页签；
+        给了 *operation*（计算登记名）时在内置计算页预选它，没登记的名字由窗口忽略。
+        """
+        entry = self._session.entry(dataset_id)
+        dataset = entry.dataset
+        dialog = ComputeDialog(self._window)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.set_operations(compute_operation_items())
+        dialog.set_source({'id': dataset_id, 'name': self._dataset_label(dataset_id)}, sample_items(dataset),
+                          compute_channel_items(dataset, samples), selected_samples=samples)
+        dialog.set_mode('operation' if operation is not None else mode)
+        if operation is not None:
+            dialog.set_operation(operation)
+        dialog.formula_check_requested.connect(partial(self._check_formula, dialog))
+        dialog.preview_requested.connect(partial(self._preview_compute, dialog))
+        dialog.create_requested.connect(partial(self._compute, dialog))
+        dialog.finished.connect(lambda _result: self._compute_dialogs.pop(dialog, None))
+        self._compute_dialogs[dialog] = dataset_id
+        _bring_up(dialog)
+        return dialog
+
+    def _check_formula(self, dialog: ComputeDialog, dataset_id: int, samples: list[int] | None, text: str) -> None:
+        """公式即时检查：只读，写错的公式作为检查结果回填，不弹窗。"""
+        entry = self._session.datasets.get(dataset_id)
+        if entry is not None:       # 数据集刚删掉时窗口也在关，不用回填
+            dialog.set_formula_check(text, formula_check_values(entry.dataset, samples, text))
+
+    def _preview_compute(self, dialog: ComputeDialog, values: ComputeFormValues) -> None:
+        """用完整输入试算，回填前若干行和对应的请求草稿，以便窗口丢弃过期结果。"""
+        dialog.set_busy(True)
+        try:
+            preview = self._session.preview_compute(compute_request(values))
+        except Exception as exc:
+            self._report_failure('error.compute_preview_failed', exc)
+            return
+        finally:
+            dialog.set_busy(False)
+        dialog.set_preview(values, compute_preview_values(preview))
+
+    def _compute(self, dialog: ComputeDialog, values: ComputeFormValues) -> None:
+        """登记子数据集（名字、来源说明跟界面语言，公式折成单行），成功后关掉窗口、子数据集设为当前。"""
+        dialog.set_busy(True)
+        try:
+            request = compute_request(values)
+            parent = self._session.entry(request.dataset_id)
+            step = request.step
+            if isinstance(step, FormulaStep):
+                description = ui_text('compute.source_formula', formula=' '.join(step.text.split()))
+            else:
+                description = ui_text('compute.source_operation', operation=ui_text(f'compute.op_{step.name}'))
+            dataset_id = self._session.compute_dataset(
+                request, name=ui_text('compute.dataset_name', name=parent.name, description=description),
+                description=description)
+        except Exception as exc:
+            self._report_failure('error.compute_failed', exc)
+            return
+        finally:
+            dialog.set_busy(False)
+        dialog.accept()
+        self._make_current(dataset_id)
+        self._report_success(ui_text('status.computed', name=self._session.entry(dataset_id).name))
 
     def _open_collect(self) -> None:
         """打开收集向导。配置 JSON 的读写也走这里，向导不导入 plotlib_prep。"""

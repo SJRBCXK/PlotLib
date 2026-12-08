@@ -7,23 +7,29 @@
 """
 
 import copy
+import inspect
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import fields as dataclass_fields
 from dataclasses import is_dataclass
 from pathlib import Path
 from typing import Any, cast
 
+from plotlib.compute import operations
 from plotlib.dataset import DataSet
+from plotlib.errors import PlotlibError
+from plotlib.formula import FormulaError, parse_formula
 from plotlib.group import Group, GroupBuilder
 from plotlib.plan import channel_unit, sample_name
 from plotlib.plot_spec import AxisStyle, FigureRef
 
 from .forms import bar_values, curve_values, figure_ref_values
 from .i18n import ui_count, ui_text
-from .records import Batch, DatasetEntry, DerivedSource, EditIssue, FileSource
+from .records import Batch, ComputePreview, DatasetEntry, DerivedSource, EditIssue, FileSource
 from .requests import BarRequest, PlotRequest
 from .session import Session
-from .view_types import (AxisRangeMode, BatchEditDataValues, BatchEditViewValues, ChannelItem, DatasetItem,
+from .view_types import (AxisRangeMode, BatchEditDataValues, BatchEditViewValues, ChannelItem, ComputeMode,
+                         ComputeNonfiniteItem, ComputeOperationItem, ComputeParameterItem, ComputePreviewColumnItem,
+                         ComputePreviewValues, DatasetItem, FormulaCheckValues, FormulaMissingChannelsItem,
                          DatasetOption, EditAxisKey, EditIssueTarget, EditIssueValues, FigureEditViewValues, FigureKey,
                          GroupConfigValues, GroupItem, GroupOptions, GroupPlanner, GroupSchemeItem, PreviewColumnItem,
                          ResultFigureItem, ResultItem, SampleItem, WindowState)
@@ -133,6 +139,95 @@ def preview_column_items(dataset: DataSet) -> list[PreviewColumnItem]:
                       'title': f"{name} · {unit or ui_text('common.channel_no', channel=channel)}",
                       'sample_name': name, 'unit': unit})
     return items
+
+
+# ============================================================================
+# 计算窗口（D06）
+# ============================================================================
+
+def compute_operation_items() -> list[ComputeOperationItem]:
+    """
+    库里登记的计算，按登记顺序：计算名、是否需要 x、归并方式、参数名和默认值。
+
+    参数取自算子签名里除数值和 ``x`` 以外的关键字参数；没有默认值的参数不写 ``default``（调用时必须给）。
+    参数的界面称呼和可选值由前端按计算名提供。
+    """
+    items: list[ComputeOperationItem] = []
+    for name, spec in operations().items():
+        parameters: list[ComputeParameterItem] = []
+        for parameter in list(inspect.signature(spec.kernel).parameters.values())[1:]:
+            if parameter.name == 'x' or parameter.kind not in (parameter.POSITIONAL_OR_KEYWORD, parameter.KEYWORD_ONLY):
+                continue
+            item: ComputeParameterItem = {'name': parameter.name}
+            if parameter.default is not parameter.empty:
+                item['default'] = parameter.default
+            parameters.append(item)
+        items.append({'name': name, 'needs_x': spec.needs_x, 'mode': cast(ComputeMode, spec.mode),
+                      'parameters': parameters})
+    return items
+
+
+def compute_channel_items(dataset: DataSet, samples: Sequence[int] | None) -> list[ChannelItem]:
+    """登记的计算可选的通道：*samples*（None 为全部样品）都有的通道，按通道号排序，单位同 `channel_items`。"""
+    chosen = set(dataset.sample_idx) if samples is None else set(samples)
+    common: set[int] | None = None
+    for sample in chosen:
+        own = {channel for owner, channel in zip(dataset.sample_idx, dataset.channel_idx) if owner == sample}
+        common = own if common is None else common & own
+    return [{'id': channel, 'unit': channel_unit(dataset, channel) or ''} for channel in sorted(common or ())]
+
+
+def formula_check_values(dataset: DataSet, samples: Sequence[int] | None, text: str) -> FormulaCheckValues:
+    """
+    即时检查公式。解析错误转成库的错误键、文字和字符位置；通过解析时检查各样品是否具备所需通道。
+
+    位置是相对原文、从 0 起、左闭右开的字符范围，库定位不了的错误（如公式为空、太长）为 None。
+    *samples* 为 None 时按全部样品检查；一个样品也没选时不算通过。用到数据集里根本没有的通道时，没有自动标题。
+    """
+    try:
+        formula = parse_formula(text)
+    except PlotlibError as error:
+        located = isinstance(error, FormulaError)
+        return {'ok': False, 'channels': [], 'missing': [], 'default_title': None,
+                'diagnostic': {'key': error.key, 'message': str(error),
+                               'start': error.start if located else None, 'end': error.end if located else None}}
+    positions = dataset.column_positions
+    chosen = sorted(set(dataset.sample_idx)) if samples is None else list(samples)
+    missing: list[FormulaMissingChannelsItem] = []
+    for sample in chosen:
+        lacking = [channel for channel in formula.channels if (sample, channel) not in positions]
+        if lacking:
+            missing.append({'id': sample, 'name': sample_name(dataset, sample, positions=positions),
+                            'channels': lacking})
+    known = set(dataset.channel_idx)
+    title = (formula.default_title({channel: channel_unit(dataset, channel) or '' for channel in formula.channels})
+             if known.issuperset(formula.channels) else None)
+    return {'ok': bool(chosen) and not missing, 'diagnostic': None, 'channels': list(formula.channels), 'missing': missing,
+            'default_title': title}
+
+
+def compute_preview_values(preview: ComputePreview, rows: int = 20) -> ComputePreviewValues:
+    """
+    从完整试算中取前 *rows* 行，保留全部列的原顺序和总行数。
+
+    用列位置标记结果列，避免不同样品恰好共用同一通道号时把原列也标成结果。
+    对拼接填充的格子写入 None，计算得到的 NaN 和无穷大原样保留。
+    非有限值统计来自完整试算，截取可见行不影响统计。
+    """
+    dataset = preview.dataset
+    results = set(preview.new_columns)
+    columns: list[ComputePreviewColumnItem] = [{**item, 'is_result': i in results}
+                                               for i, item in enumerate(preview_column_items(dataset))]
+    total = int(dataset.data.shape[0])
+    limits: dict[int, int] = dict(preview.sample_rows)
+    column_rows = [limits.get(owner, total) for owner in dataset.sample_idx]     # 每列所属样品的结果行数
+    table = [[dataset.data[row, i].item() if row < limit else None for i, limit in enumerate(column_rows)]
+             for row in range(min(rows, total))]
+    positions = dataset.column_positions
+    nonfinite: list[ComputeNonfiniteItem] = [
+        {'id': sample, 'name': sample_name(dataset, sample, positions=positions), 'rows': count}
+        for sample, count in preview.nonfinite]
+    return {'columns': columns, 'rows': table, 'row_count': total, 'nonfinite': nonfinite}
 
 
 # ============================================================================

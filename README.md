@@ -54,29 +54,65 @@ plt.show()
 
 ### 选择与变换
 
-`DataProcessLayer.select()` 选择数据列，`by()` 可对本次选择的结果继续筛选。通过 `Selected_data` 取得结果。
+`select()` 选择数据列，返回不可修改的选区；`by()` 在选区的结果里继续筛选，返回新的选区。用 `to_dataset()` 导出子数据集。
 
 ```python
-from plotlib import DataProcessLayer
+from plotlib import select
 
-layer = DataProcessLayer(data)
-selected = layer.select("samples", [0, 1]).by("Ohm").Selected_data
+selected = select(data, "samples", [0, 1]).by("Ohm").to_dataset()
 ```
 
-选择条件可以是 `"all"`、`"samples"` 加样品号序列、列名、单位或列索引。传入多个条件时按输入顺序组合选列。
+选择条件可以是 `"all"`、`"samples"` 加样品号列表、列名、单位或列索引。传入多个条件时按输入顺序组合选列。
 
 `for sample in dataset` 逐样品返回子数据集，等同于 `dataset.iter("samples")`。`dataset.column` 提供按列访问的视图，也可以通过 `dataset.iter()` 按名称、单位或通道遍历。
 
-```python
-from plotlib import DataSet, DataTransformer
+计算写成脚本里的显式循环：`sample_views()` 逐样品给出选中通道的数值（`values`，已去掉末尾补齐的 NaN），回调算出结果，`merge()` 把结果组成新的数据集，原数据集不变。
 
-impedance = DataSet()
-for sample in selected:
-    result = DataTransformer(sample).Norm(norm_unit="|Z|(ohm)")
-    impedance.expandata(result)
+```python
+from plotlib import merge, norm, sample_views, select
+
+sel = select(data, "Zs'(ohm)", "Zs''(ohm)")
+results = {sample.id: norm(sample.values) for sample in sample_views(sel)}
+data_with_z = merge(sel, results, units="|Z|(ohm)", label="norm")
 ```
 
-`DataTransformer.apply()` 接受自定义计算函数。需要把同一分组中的多个样品作为一组输入时，可使用 `Group.apply()`，每个分组生成一个结果样品。
+- `merge()` 默认保留每个样品的全部原通道，把结果追加为新通道；行数会变的结果（如找峰）用 `mode="extract"`，只留结果列。
+- 自定义回调的结果要写明单位（`units=`，无量纲写 `''`），也可以返回 `ResultColumns(data, units=..., names=...)` 逐列给出。
+- 新列默认以样品名命名，`label` 会接在后面，如 `S0_norm`。
+- 需要把同一分组的几个样品放在一起算时，用 `group_views()` 逐组循环，再用 `merge_groups()` 组成每组一个新样品；给出 `x=` 时自动带上 x 通道，并检查组内各样品的 x 一致。组内汇总（均值、标准误差等）用 `reduce_groups()`。
+
+常用计算已登记在库里，按名字调用，库内部走同样的循环和归并：
+
+```python
+from plotlib import run_operation, select
+
+data_with_z = run_operation(select(data, "Zs'(ohm)", "Zs''(ohm)"), "norm", units="|Z|(ohm)")
+```
+
+- 结果列的标题默认按登记的占位模板生成（如 `|Zs'(ohm), Zs''(ohm)|`），用 `units=` 写成实际单位。
+- 需要 x 的计算用 `x=` 给出原表的通道号；x 本身不参与计算。
+- 内置的计算：`norm`（逐行求模）、`normalize`（`method='max'` 或 `'minmax'`）、`smooth`（`window=5`，居中滑动平均）、`derivative`（要 `x=`）追加为新通道；`reduce`（`how='mean'` 等）每个样品汇总成一行。
+- `operations()` 列出已登记的计算，`register_operation()` 登记新的计算。
+
+也可以直接写公式，`cN` 是原通道号，每个样品算出一列新通道：
+
+```python
+from plotlib import run_formula
+
+data_with_z = run_formula(data, "sqrt(c1**2 + c2**2)", units="|Z|(ohm)")
+```
+
+- 能写数字、`cN`、常数 `pi`、`e`、`inf`、`nan`，`+ - * / **`、正负号，
+  比较（可以连写，如 `10 <= c0 <= 1000`）、`and`、`or`、`not`、`a if 条件 else b`，
+  以及 `formula_functions()` 列出的函数（返回最少、最多参数个数）：
+  - 逐点的 `sqrt`、`ln`、`log10`、`arctan2`、`round`、`clip`、`erf`、`gamma` 等；
+  - 整列的 `cumsum`、`derivative(y, x)`、`cumtrapz(y, x)`、`smooth(y, 窗口)`、`unwrap`；
+  - 筛选和分段的 `where(条件, 是, 否)`、`isnan`、`xor` 等，如 `where(isnan(c1), 0, c1)`；
+  - 跳过 NaN 的样品内汇总 `max`、`first`、`std`、`percentile`、`trapz(y, x)` 等（如 `c1 / first(c1)`）。
+- 比较和判断的结果存成 1、0。别的写法一律报错，不会当作代码执行。
+- `parse_formula()` 只检查表达式。能定位的错误通过 `FormulaError.start`、`FormulaError.end` 给出原文字符范围，从 0 起，含起点、不含终点。
+
+桌面程序可从 **分析** 菜单打开内置计算或公式页。试算默认显示参与计算的通道和结果列，预览筛选只影响查看范围。确认后可把完整计算结果保存为子数据集。 [数据处理指南](docs/api/data.rst) · [桌面程序指南](docs/api/desktop.rst)
 
 ## 绘图
 
@@ -216,7 +252,7 @@ plotter.plot_bars([1, 2], reduce="mean", mode="stack", styles={   # 黑白堆叠
 })
 ```
 
-- `reduce` 将每格的多行数据汇总为柱高，可选值见 `DataTransformer.Reduce`。省略时每格至多一个有效值。涉及分组时，先汇总每个样品，再对组内各样品取均值。
+- `reduce` 将每格的多行数据汇总为柱高，可选值见 `plotlib.compute.reduce_values`。省略时每格至多一个有效值。涉及分组时，先汇总每个样品，再对组内各样品取均值。
 - `errors` 绘制对称误差棒。`'std'` 和 `'sem'` 在分组时以组内各样品的汇总值计算，按样品绘制时以同一列的多行数据计算，并要求 `reduce='mean'`。按样品绘制还可以用 `{值通道: 误差通道}` 指定误差来源。
 - `mode='stack'` 时正负值分别累加。叠加的通道应单位相同。
 - `styles` 传入一个 `BarStyle` 时作用于全部系列，传入 `{系列键: BarStyle}` 时逐个指定。键为样品号、通道号或组名。误差棒端帽长度 `capsize` 只能在这里设置。

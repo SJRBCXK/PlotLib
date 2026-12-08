@@ -23,7 +23,7 @@ from PySide6.QtCore import (
     SignalInstance,
 )
 from PySide6.QtGui import (
-    QBrush, QColor, QFont, QFontDatabase, QIcon, QKeyEvent, QMouseEvent, QPainter, QPalette, QPen, QPolygonF,
+    QBrush, QColor, QFont, QFontDatabase, QFontMetrics, QIcon, QKeyEvent, QMouseEvent, QPainter, QPalette, QPen, QPolygonF,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QStackedWidget,
     QStyle,
     QStyleOptionViewItem,
@@ -49,7 +50,8 @@ from PySide6.QtWidgets import (
 )
 
 from plotlib_gui.i18n import ui_count, ui_text
-from plotlib_gui.panels.form_fields import style_icon
+from plotlib_gui.panels.form_fields import preview_color, style_icon
+from plotlib_gui.theme.item_badge import draw_number_badge
 from plotlib_gui.theme.qt_theme import ElidedLabel, make_label, plain_tooltip, render_hidpi_icon
 from plotlib_gui.view_types import (
     DatasetItem, ExportScope, FigureKey, GroupItem, GroupSchemeItem, ResultExportSelection, ResultItem,
@@ -131,21 +133,12 @@ def _many_removal_dialog(parent: QWidget, kind: str, labels: Sequence[str], note
 _CATALOG_ROW_INSET = 8
 
 
-def _draw_sample_number(painter: QPainter, row: QRect, sample: int, selected: bool) -> QRect:
-    """在目录和分组摘要中共用固定宽度的样品编号徽标。"""
-    badge = QRect(row.x(), row.y() + (row.height() - 18) // 2, 28, 18)
-    painter.save()
-    painter.fillRect(badge, QColor(255, 255, 255, 42) if selected else QColor("#e9eff6"))
-    mono = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
-    mono.setPixelSize(11)
-    mono.setWeight(QFont.Weight.DemiBold)
-    painter.setFont(mono)
-    painter.setPen(QColor("#ffffff" if selected else "#1e40af"))
-    label = badge.adjusted(2, 0, -2, 0)
-    number = painter.fontMetrics().elidedText(str(sample), Qt.TextElideMode.ElideLeft, label.width())
-    painter.drawText(label, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, number)
-    painter.restore()
-    return badge
+def _detail_font(base: QFont) -> QFont:
+    """目录计数沿用正文字族，保持各目录页的视觉分量。"""
+    font = QFont(base)
+    font.setPixelSize(12)
+    font.setWeight(QFont.Weight.Medium)
+    return font
 
 
 class _CatalogTree(QTreeWidget):
@@ -258,18 +251,15 @@ class _DatasetRow(QStyledItemDelegate):
                 self._draw_folder_icon(painter, rect, kind, selected)
                 rect.adjust(20, 0, 0, 0)
                 if count is not None:
-                    mono = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
-                    mono.setPixelSize(12)
-                    mono.setWeight(QFont.Weight.Normal)
-                    painter.setFont(mono)
-                    painter.setPen(QColor("#dbeafe" if selected else "#64748b"))
+                    painter.setFont(_detail_font(item.font))
+                    painter.setPen(QColor("#dbeafe" if selected else "#475569" if count else "#64748b"))
                     painter.drawText(rect, Qt.AlignmentFlag.AlignRight | align, str(count))
                     rect.adjust(0, 0, -painter.fontMetrics().horizontalAdvance(str(count)) - 8, 0)
                 font.setPixelSize(12)
                 font.setWeight(QFont.Weight.Medium)
                 ink = "#64748b" if count == 0 else "#475569"
             elif key[0] == "sample":
-                badge = _draw_sample_number(painter, rect, key[2], selected)
+                badge = draw_number_badge(painter, rect, str(key[2]), selected)
                 rect.setLeft(badge.right() + 1 + 8)
 
             painter.setFont(font)
@@ -298,16 +288,18 @@ class _DatasetRow(QStyledItemDelegate):
 class DataSetList(QWidget):
     """展示数据集、样品及派生层级，按稳定编号提交目录动作。
 
-    样品展开时生成行。三项样品动作都提交所属数据集编号及按目录顺序去重的实际样品号。
+    样品展开时生成行。样品动作提交所属数据集编号及按目录顺序去重的实际样品号。
     """
     current_changed = Signal(object)  # int or None
     preview_requested = Signal(int)
     reorder_requested = Signal(int)
     manage_groups_requested = Signal(int)
     create_group_requested = Signal(int)
+    compute_requested = Signal(int)
     samples_preview_requested = Signal(int, list)
     samples_group_requested = Signal(int, list)
     samples_derive_requested = Signal(int, list)
+    samples_compute_requested = Signal(int, list)
     delete_requested = Signal(int)
     delete_many_requested = Signal(list)
 
@@ -527,6 +519,7 @@ class DataSetList(QWidget):
             ("catalog.samples_preview", self.samples_preview_requested),
             ("catalog.samples_group", self.samples_group_requested),
             ("catalog.samples_derive", self.samples_derive_requested),
+            ("catalog.samples_compute", self.samples_compute_requested),
         ):
             action = menu.addAction(ui_text(label))
             action.setEnabled(targets is not None and _connected(self, signal))
@@ -542,6 +535,8 @@ class DataSetList(QWidget):
                        lambda: self._request_group_action(dataset_id, self.manage_groups_requested))
         menu.addAction(ui_text("workspace.new_group_action"),
                        lambda: self._request_group_action(dataset_id, self.create_group_requested))
+        compute = menu.addAction(ui_text("catalog.compute"), lambda: self.compute_requested.emit(dataset_id))
+        compute.setEnabled(_connected(self, self.compute_requested))
         menu.addSeparator()
         menu.addAction(ui_text("catalog.delete_dataset"), lambda: self._confirm_delete(dataset_id))
         return menu
@@ -603,7 +598,7 @@ _MEMBERS_ROLE = Qt.ItemDataRole.UserRole
 _ICONS_ROLE = Qt.ItemDataRole.UserRole + 1
 _SAMPLE_NUMBER_ROLE = Qt.ItemDataRole.UserRole
 _SAMPLE_NAME_ROLE = Qt.ItemDataRole.UserRole + 1
-_SAMPLE_GROUP_START_ROLE = Qt.ItemDataRole.UserRole + 2
+_SUMMARY_SECTION_ROLE = Qt.ItemDataRole.UserRole + 2
 _STYLE_LABELS = {
     "color": "common.color", "linestyle": "common.line_style", "marker": "common.marker", "hatch": "common.hatch",
 }
@@ -651,27 +646,63 @@ class _GroupRow(QStyledItemDelegate):
             painter.restore()
 
 
-class _GroupSummaryMember(QStyledItemDelegate):
-    """将实际样品编号与名称分列，并画出预览中的分组边界。"""
+class _GroupSummaryRow(QStyledItemDelegate):
+    """绘制分组小节标题与带编号的样品行。"""
 
     def sizeHint(self, option: QStyleOptionViewItem, index: QModelIndex | QPersistentModelIndex) -> QSize:
-        return QSize(0, 24)
+        if index.data(_SUMMARY_SECTION_ROLE) is not None:
+            return QSize(0, max(20, QFontMetrics(_detail_font(option.font)).height() + 3))
+        return QSize(0, max(24, option.fontMetrics.height() + 4))
 
     def paint(self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex | QPersistentModelIndex):
         row = option.rect
         painter.save()
         painter.setClipRect(row)
-        painter.fillRect(row.left(), row.bottom(), row.width(), 1, QColor("#e5e7eb"))
-        if index.data(_SAMPLE_GROUP_START_ROLE):
-            painter.fillRect(row.left(), row.top(), row.width(), 2, QColor("#64748b"))
         content = row.adjusted(_CATALOG_ROW_INSET, 0, -_CATALOG_ROW_INSET, 0)
-        badge = _draw_sample_number(painter, content, index.data(_SAMPLE_NUMBER_ROLE), selected=False)
-        painter.setFont(option.font)
-        painter.setPen(QColor("#0f172a"))
-        content.setLeft(badge.right() + 1 + 8)
-        name = painter.fontMetrics().elidedText(index.data(_SAMPLE_NAME_ROLE), Qt.TextElideMode.ElideRight, max(0, content.width()))
+        section = index.data(_SUMMARY_SECTION_ROLE)
+        if section is None:
+            painter.fillRect(row.left(), row.bottom(), row.width(), 1, QColor("#e5e7eb"))
+            badge = draw_number_badge(painter, content, str(index.data(_SAMPLE_NUMBER_ROLE)), selected=False)
+            painter.setFont(option.font)
+            painter.setPen(QColor("#0f172a"))
+            content.setLeft(badge.right() + 1 + 8)
+            title = index.data(_SAMPLE_NAME_ROLE)
+        else:
+            count, color = section
+            self._draw_section(painter, row, content, option.font, str(count), color)
+            title = index.data()
+        name = painter.fontMetrics().elidedText(title, Qt.TextElideMode.ElideRight, max(0, content.width()))
         painter.drawText(content, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, name)
         painter.restore()
+
+    @staticmethod
+    def _draw_section(painter: QPainter, row: QRect, content: QRect, base: QFont, count: str, color: QColor):
+        painter.fillRect(row, QColor("#f1f5f9"))
+        painter.fillRect(row.left(), row.top(), row.width(), 1, QColor("#cbd5e1"))
+        font = _detail_font(base)
+        painter.setFont(font)
+        painter.setPen(QColor("#475569"))
+        painter.drawText(content, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, count)
+        content.adjust(0, 0, -painter.fontMetrics().horizontalAdvance(count) - 8, 0)
+        if color.isValid():
+            swatch = QRect(content.right() - 9, content.center().y() - 4, 10, 10)
+            painter.fillRect(swatch, color)
+            content.adjust(0, 0, -18, 0)
+        font.setWeight(QFont.Weight.DemiBold)
+        painter.setFont(font)
+        painter.setPen(QColor("#334155"))
+
+
+class _GroupSummaryList(QListWidget):
+    """让摘要按实际行高增长，超过上限时保留滚动。"""
+
+    def sizeHint(self) -> QSize:
+        height = 4
+        for row in range(self.count()):
+            height += self.sizeHintForRow(row)
+            if height >= self.maximumHeight():
+                break
+        return QSize(super().sizeHint().width(), max(52, min(height, self.maximumHeight())))
 
 
 type _SchemeRowKey = tuple[str] | tuple[str, str]
@@ -727,14 +758,15 @@ class GroupList(QWidget):
         self._summary_name.setObjectName("groupSummaryName")
         self._summary_count = QLabel()
         self._summary_count.setObjectName("groupSummaryCount")
-        self._summary_members = QListWidget()
+        self._summary_members = _GroupSummaryList()
         self._summary_members.setObjectName("groupSummaryMembers")
         self._summary_members.setAccessibleName(ui_text("group_workbench.members"))
         self._summary_members.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._summary_members.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._summary_members.setSelectionMode(QListWidget.SelectionMode.NoSelection)
-        self._summary_members.setUniformItemSizes(True)
-        self._summary_members.setItemDelegate(_GroupSummaryMember(self._summary_members))
+        self._summary_members.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._summary_members.setMinimumHeight(52)
+        self._summary_members.setItemDelegate(_GroupSummaryRow(self._summary_members))
         self._summary_styles = QHBoxLayout()
         self._summary_styles.setSpacing(4)
         self._style_swatches: list[QLabel] = []
@@ -757,11 +789,11 @@ class GroupList(QWidget):
 
         self._new = QPushButton(ui_text("group_workbench.new"))
         self._new.setObjectName("groupNewCard")
-        self._new.setFixedHeight(48)
+        self._new.setProperty("density", "compact")
         self._new.clicked.connect(self._new_group)
         self._new_scheme = QPushButton(ui_text("group_scheme.new"))
         self._new_scheme.setObjectName("groupNewScheme")
-        self._new_scheme.setFixedHeight(self._new.height())
+        self._new_scheme.setProperty("density", "compact")
         self._new_scheme.setProperty("variant", "neutral")
         self._new_scheme.clicked.connect(self._add_scheme)
         layout = QVBoxLayout(self)
@@ -883,31 +915,40 @@ class GroupList(QWidget):
         if not groups:
             return
         group = groups[0] if len(groups) == 1 else None
-        samples: dict[int, bool] = {}
-        for details in groups:
-            starts_group = bool(samples)
-            for sample in details["num"]:
-                if sample not in samples:
-                    samples[sample] = starts_group
-                    starts_group = False
+        samples = {sample for details in groups for sample in details["num"]}
         title = group["name"] if group is not None else ui_count("groups.selected", len(groups))
         self._summary_name.set_full_text(title)
         self._summary_count.setText(ui_count("group_workbench.sample_count", len(samples)))
-        self._summary_members.setFixedHeight(min(96, max(52, len(samples) * 24 + 4)))
-        for sample, starts_group in samples.items():
-            sample_name = self._sample_names.get(sample)
-            label = f"{sample} · {sample_name}" if sample_name is not None else ui_text("common.sample_no", sample=sample)
-            item = QListWidgetItem(label, self._summary_members)
-            item.setData(_SAMPLE_NUMBER_ROLE, sample)
-            item.setData(_SAMPLE_NAME_ROLE, sample_name or "")
-            item.setData(_SAMPLE_GROUP_START_ROLE, starts_group)
-            item.setToolTip(plain_tooltip(label))
+        for details in groups:
+            if group is None:
+                self._add_summary_section(details)
+            for sample in details["num"]:
+                self._add_summary_sample(sample)
+        self._summary_members.setMaximumHeight(136 if group is None else 96)
+        self._summary_members.updateGeometry()
         for field, swatch in zip(_STYLE_LABELS, self._style_swatches, strict=True):
             value = group.get(field) if group is not None else None
             swatch.setVisible(value is not None)
             if value is not None:
                 swatch.setPixmap(style_icon(field, value).pixmap(swatch.size(), max(2.0, swatch.devicePixelRatioF())))
                 swatch.setToolTip(plain_tooltip(f"{ui_text(_STYLE_LABELS[field])} · {value}"))
+
+    def _add_summary_section(self, group: GroupItem):
+        count = len(group["num"])
+        item = QListWidgetItem(group["name"], self._summary_members)
+        item.setFlags(Qt.ItemFlag.ItemIsEnabled)
+        item.setData(_SUMMARY_SECTION_ROLE, (count, preview_color(group.get("color"))))
+        label = ui_text("groups.accessible_separator").join((group["name"], ui_count("group_workbench.sample_count", count)))
+        item.setData(Qt.ItemDataRole.AccessibleTextRole, label)
+        item.setToolTip(plain_tooltip(label))
+
+    def _add_summary_sample(self, sample: int):
+        name = self._sample_names.get(sample)
+        label = f"{sample} · {name}" if name is not None else ui_text("common.sample_no", sample=sample)
+        item = QListWidgetItem(label, self._summary_members)
+        item.setData(_SAMPLE_NUMBER_ROLE, sample)
+        item.setData(_SAMPLE_NAME_ROLE, name or "")
+        item.setToolTip(plain_tooltip(label))
 
     def _new_group(self):
         if self._dataset_id is not None and (scheme := self.current_scheme()) is not None:
@@ -1053,10 +1094,7 @@ class _ResultBatchRow(QStyledItemDelegate):
 
             text_x = tag.x() + tag.width() + 8
             available = max(0, content.right() + 1 - text_x)
-            detail_font = QFont(item.font)
-            detail_font.setPixelSize(12)
-            detail_font.setWeight(QFont.Weight.Normal)
-            painter.setFont(detail_font)
+            painter.setFont(_detail_font(item.font))
             detail_width = min(available, painter.fontMetrics().horizontalAdvance(detail))
             if detail_width:
                 suffix = QRect(content.right() + 1 - detail_width, content.y(), detail_width, content.height())

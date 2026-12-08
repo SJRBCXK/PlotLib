@@ -13,7 +13,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 
 from PySide6.QtCore import QEvent, QItemSelectionModel, QPoint, QPointF, QRect, QRectF, QSize, Qt
-from PySide6.QtGui import QAction, QContextMenuEvent, QIcon, QImage, QMouseEvent, QPainter, QPalette, QTextDocument, QWheelEvent
+from PySide6.QtGui import (
+    QAction, QColor, QContextMenuEvent, QIcon, QImage, QMouseEvent, QPainter, QPalette, QTextDocument, QWheelEvent,
+)
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFrame, QLabel, QListWidget, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
@@ -23,7 +25,7 @@ from PySide6.QtWidgets import (
 from plotlib_gui import i18n
 from plotlib_gui.i18n import ui_text
 from plotlib_gui.main_window import MainWindow
-from plotlib_gui.panels import catalog
+from plotlib_gui.panels import catalog, data_views
 from plotlib_gui.panels import plot_style_dialog
 from plotlib_gui.panels.bar_plot_form import BarPlotForm
 from plotlib_gui.panels.catalog import DataSetList, GroupList, ResultTree
@@ -33,10 +35,10 @@ from plotlib_gui.panels.feedback import ErrorDialog, StatusStrip
 from plotlib_gui.panels.figure_window import FigureWindow, _window_icon
 from plotlib_gui.panels.form_fields import ColorField, style_icon
 from plotlib_gui.panels.plot_style_dialog import AppearanceForm, AxisForm
-from plotlib_gui.theme.qt_theme import apply_theme, configure_fonts, plain_tooltip, qt_application_args
+from plotlib_gui.theme.qt_theme import apply_theme, configure_fonts, draw_marked_cell_frame, plain_tooltip, qt_application_args
 from plotlib_gui.view_types import (
-    AppearanceValues, BatchEditDataValues, ChannelItem, CurveEditStateValues, DatasetItem, EditIssueTarget, ExportScope, FigureEditViewValues,
-    FigureKey, GroupItem, GroupSchemeItem, LayerValues,
+    AppearanceValues, BatchEditDataValues, ChannelItem, ComputePreviewColumnItem, CurveEditStateValues, DatasetItem,
+    EditIssueTarget, ExportScope, FigureEditViewValues, FigureKey, GroupItem, GroupSchemeItem, LayerValues,
     PreviewColumnItem, ResultItem,
 )
 
@@ -52,6 +54,7 @@ from plotlib_gui.view_types import (
 def test_qt_application_args_respect_platform_overrides(monkeypatch, system, platform, extra_args, use_freetype):
     """平台由参数或环境变量显式指定时，启动器沿用该设置。"""
     monkeypatch.setattr(sys, "platform", system)
+    monkeypatch.delenv("PLOTLIB_GUI_FONT_MODE", raising=False)
     if platform is None:
         monkeypatch.delenv("QT_QPA_PLATFORM", raising=False)
     else:
@@ -59,6 +62,11 @@ def test_qt_application_args_respect_platform_overrides(monkeypatch, system, pla
     argv = ["plotlib-gui", *extra_args]
     expected = [*argv, "-platform", "windows:fontengine=freetype"] if use_freetype else argv
     assert qt_application_args(argv) == expected
+    if use_freetype:
+        monkeypatch.setenv("PLOTLIB_GUI_FONT_MODE", "native")
+        assert qt_application_args(argv) == argv
+        monkeypatch.setenv("PLOTLIB_GUI_FONT_MODE", "hinted")
+        assert qt_application_args(argv) == expected
 
 
 @pytest.fixture
@@ -223,6 +231,7 @@ def test_batch_group_choices_use_only_the_recorded_scheme(app):
 def test_single_figure_edits_only_submit_intentional_overrides(app):
     """单图使用稳定目标，宽高锁、自动范围和空图例各有明确语义。"""
     from plotlib_gui.panels.figure_edit import FigureEditDialog
+    from plotlib_gui.panels.dash_pattern import DashPatternField
 
     view: FigureEditViewValues = {
         "batch_id": 5, "revision": 2, "ref": {"kind": "sample", "key": 7}, "can_undo": True,
@@ -243,7 +252,7 @@ def test_single_figure_edits_only_submit_intentional_overrides(app):
     }
     dialog = FigureEditDialog(view)
     assert dialog.minimumSize() == QSize(560, 460)
-    assert dialog.size() == QSize(620, 520)
+    assert dialog.size() == QSize(620, 552)
     assert dialog.patch() == {}
     dialog._size.lock.setChecked(True)
     dialog._size.width_field.set_number(12)
@@ -290,8 +299,15 @@ def test_single_figure_edits_only_submit_intentional_overrides(app):
                 # 紧凑主题两侧各留 10 px 内边距和 2 px 边框。
                 assert button.width() >= button.fontMetrics().horizontalAdvance(button.text()) + 24
             origin = QPoint(0, 0)
+            def edges(field: QWidget) -> tuple[int, int]:
+                left = field.mapTo(compact, origin).x()
+                return left, left + field.width()
+
             assert compact._size.width_field.mapTo(compact, origin).x() == (
                 compact._titles["name"].mode.mapTo(compact, origin).x()
+            )
+            assert edges(compact._titles["name"]) == edges(compact._cmap) == (
+                edges(compact._size.width_field)[0], edges(compact._size.height_field)[1]
             )
             compact.select_section("axes")
             app.processEvents()
@@ -300,13 +316,38 @@ def test_single_figure_edits_only_submit_intentional_overrides(app):
             controls = (axis.mode, axis.lower_field, axis._style._scale, axis._style._format,
                         axis._style._scaler, axis._style._color)
             assert len({field.mapTo(compact, origin).x() for field in controls}) == 1
+            assert edges(axis.mode) == edges(axis._style._color) == (edges(axis.lower_field)[0], edges(axis.upper)[1])
+            compact.select_section("members")
+            sample = compact._member_editors.get(7)
+            for mode in ("first", "interval"):
+                sample.mode.set_value(mode)
+                app.processEvents()
+                last = sample.first if mode == "first" else sample.last
+                assert edges(sample.mode) == edges(sample._color) == (edges(sample.first)[0], edges(last)[1])
+            compact.select_section("curves")
+            app.processEvents()
+            series = compact._curve_editors.get((7, "layer-7"))
+            assert len({edges(field) for field in (series.label, series._style_fields["color"],
+                                                  series._style_fields["width"])}) == 1
+            dash = series._style_fields["linestyle"]
+            assert isinstance(dash, DashPatternField)
+            dash.mode.set_value("custom")
+            app.processEvents()
+            page = compact._curve_editors._pages[(7, "layer-7")]
+            page.ensureWidgetVisible(dash._add)
+            for _ in range(3):
+                dash._add.click()
+                QTest.qWait(10)
+                viewport = page.viewport()
+                pos = dash._add.mapTo(viewport, origin)
+                assert viewport.rect().contains(pos + QPoint(0, dash._add.height() - 1))
             compact.close()
     finally:
         i18n.set_language(i18n.DEFAULT_LANGUAGE)
 
 
 def test_single_figure_appearance_splits_ticks_without_changing_payload(app):
-    """独立图分别显示主次刻度，批次保持合页，两边继续提交同一份刻度值。"""
+    """主次刻度按模式展示并在子页内滚动，两种布局提交相同设置。"""
     settings: AppearanceValues = {"ticks": {"direction": "in", "length": 3.0, "minor": True, "minor_length": 1.5}}
     roundtrips = []
     for batch_fields, page_count in ((True, 5), (False, 6)):
@@ -321,6 +362,21 @@ def test_single_figure_appearance_splits_ticks_without_changing_payload(app):
         assert {key: value for key, value in ticks.items() if value is not None} == settings["ticks"]
         roundtrips.append(ticks)
         assert form.input_complete()
+        apply_theme(form)
+        form.resize(660, 200)
+        form.show()
+        form._sections.setCurrentRow(page_count - 1)
+        app.processEvents()
+        ticks_page = form._pages.currentWidget()
+        assert isinstance(ticks_page, QScrollArea) and ticks_page.verticalScrollBar().maximum() > 0
+        nav = form._sections.geometry()
+        ticks_page.verticalScrollBar().setValue(ticks_page.verticalScrollBar().maximum())
+        assert form._sections.geometry() == nav
+        form._sections.setCurrentRow(2)
+        app.processEvents()
+        frame_page = form._pages.currentWidget()
+        assert isinstance(frame_page, QScrollArea) and frame_page.verticalScrollBar().maximum() == 0
+        form.close()
     assert roundtrips[0] == roundtrips[1]
 
 
@@ -371,6 +427,7 @@ def test_line_marker_fields_keep_drafts_and_only_accept_no_marker_on_lines(app):
     editor._reset.setChecked(True)
     marker.set_value("cross")
     assert editor.changes() is None and not size.isEnabled() and not color.isEnabled()
+    assert editor.label.mode.isEnabled()
     editor._reset.setChecked(False)
     assert size.isEnabled() and color.isEnabled() and color.value() == "#008080"
     marker.set_value(None)
@@ -827,6 +884,7 @@ def test_dataset_catalog_folders_and_sample_actions_preserve_identity(app, monke
     panel.samples_preview_requested.connect(lambda *args: actions.append(("preview", *args)))
     panel.samples_group_requested.connect(lambda *args: actions.append(("group", *args)))
     panel.samples_derive_requested.connect(lambda *args: actions.append(("derive", *args)))
+    panel.samples_compute_requested.connect(lambda *args: actions.append(("compute", *args)))
     panel.preview_requested.connect(lambda dataset_id: actions.append(("dataset_preview", dataset_id)))
     panel.delete_requested.connect(lambda dataset_id: actions.append(("delete", dataset_id)))
     monkeypatch.setattr(catalog, "_confirmed_removal", lambda _dialog: True)
@@ -844,7 +902,9 @@ def test_dataset_catalog_folders_and_sample_actions_preserve_identity(app, monke
     assert menu is not None
     for action in menu.actions():
         action.trigger()
-    assert actions[1:] == [("preview", 7, [8, 3]), ("group", 7, [8, 3]), ("derive", 7, [8, 3])]
+    assert actions[1:] == [
+        ("preview", 7, [8, 3]), ("group", 7, [8, 3]), ("derive", 7, [8, 3]), ("compute", 7, [8, 3]),
+    ]
 
     samples.setExpanded(False)
     panel.set_datasets(entries)
@@ -864,7 +924,7 @@ def test_dataset_catalog_folders_and_sample_actions_preserve_identity(app, monke
     panel._items[7].setSelected(False)
     child_samples.child(0).setSelected(True)
     menu = panel._selection_menu(panel._selected_keys())
-    assert menu is not None and len(menu.actions()) == 3
+    assert menu is not None and len(menu.actions()) == 4
     assert all(not action.isEnabled() for action in menu.actions())
     panel.set_datasets(entries[1:])
     assert tree.topLevelItem(0) is panel._items[9]
@@ -893,6 +953,7 @@ def test_dataset_catalog_actions_keep_their_target(app, monkeypatch):
     panel.preview_requested.connect(lambda dataset_id: operations.append(("preview", dataset_id)))
     panel.manage_groups_requested.connect(lambda dataset_id: operations.append(("groups", dataset_id)))
     panel.create_group_requested.connect(lambda dataset_id: operations.append(("create", dataset_id)))
+    panel.compute_requested.connect(lambda dataset_id: operations.append(("compute", dataset_id)))
     panel.delete_requested.connect(lambda dataset_id: operations.append(("delete", dataset_id)))
     QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=first_pos)
     assert panel.current_id() == 4 and not operations
@@ -910,7 +971,7 @@ def test_dataset_catalog_actions_keep_their_target(app, monkeypatch):
         def exec(self, *args, **kwargs) -> QAction:
             menu_targets.append(panel.current_id())
             action = next(action for action in self.actions() if action.text() == action_label)
-            if action_label == ui_text("workspace.new_group_action"):
+            if action_label in (ui_text("workspace.new_group_action"), ui_text("catalog.compute")):
                 panel.set_current(4)
             action.trigger()
             return action
@@ -932,7 +993,8 @@ def test_dataset_catalog_actions_keep_their_target(app, monkeypatch):
 
     monkeypatch.setattr(catalog, "QMenu", MenuProbe)
     monkeypatch.setattr(catalog, "QMessageBox", ConfirmationProbe)
-    for key in ("common.data_preview", "catalog.manage_groups", "workspace.new_group_action", "catalog.delete_dataset"):
+    for key in ("common.data_preview", "catalog.manage_groups", "workspace.new_group_action", "catalog.compute",
+                "catalog.delete_dataset"):
         window.catalog_tabs.setCurrentWidget(window._dataset_page)
         panel.set_current(4)
         action_label = ui_text(key)
@@ -949,15 +1011,17 @@ def test_dataset_catalog_actions_keep_their_target(app, monkeypatch):
                 ui_text("group_scheme.new"),
             ]
 
-    assert menu_targets == [9, 9, 9, 9]
+    assert menu_targets == [9, 9, 9, 9, 9]
     assert panel.current_id() == 9
-    assert operations == [("preview", 4), ("preview", 9), ("preview", 9), ("groups", 9), ("create", 9)]
+    assert operations == [
+        ("preview", 4), ("preview", 9), ("preview", 9), ("groups", 9), ("create", 9), ("compute", 9),
+    ]
     assert len(confirmations) == 1 and all(part in confirmations[0] for part in ("data.csv", "A & B", "#9"))
 
     confirm = True
     tree.customContextMenuRequested.emit(second_pos)
     tree.customContextMenuRequested.emit(QPoint(second_pos.x(), tree.viewport().height() - 2))
-    assert menu_targets == [9, 9, 9, 9, 9]
+    assert menu_targets == [9, 9, 9, 9, 9, 9]
     assert operations[-1] == ("delete", 9) and operations.count(("delete", 9)) == 1
     assert selection[:2] == [4, 9]
     last_selection = selection[:]
@@ -1164,7 +1228,7 @@ def test_group_scheme_directory_scopes_same_named_groups_and_preserves_selection
     root = tree.topLevelItem(1)
     assert root is not None and not root.isExpanded()
     assert [item.text(0) for item in tree.selected_in_order()] == ["Control", "Stress"]
-    assert [panel._summary_members.item(row).data(catalog._SAMPLE_NUMBER_ROLE) for row in range(2)] == [8, 3]
+    assert [panel._summary_members.item(row).data(catalog._SAMPLE_NUMBER_ROLE) for row in (1, 3)] == [8, 3]
     menu = panel._scheme_menu()
     assert menu is not None
     menu.actions()[0].trigger()
@@ -1207,13 +1271,14 @@ def test_group_scheme_button_leaves_room_for_the_label(app, monkeypatch):
         panel.close()
 
 
-def test_group_preview_draws_heavier_rules_at_group_boundaries(app):
-    """成员去重后，只在开始显示下一组成员时画两像素粗线。"""
+def test_group_preview_draws_sections_and_keeps_all_members(app):
+    """每组有可读标题和完整成员，只有顶栏对重叠样品去重。"""
     panel = GroupList()
     apply_theme(panel)
     panel.resize(272, 380)
     panel.set_schemes(14, [{"name": "Reference", "groups": [
-        {"name": "First", "num": [0, 1]}, {"name": "Overlap", "num": [0]},
+        {"name": "Long & overlapping group name", "num": [0, 1], "color": "#008080"},
+        {"name": "Overlap", "num": [0]},
         {"name": "Last", "num": [1, 2, 3]},
     ]}])
     tree = panel._scheme_tree
@@ -1224,20 +1289,27 @@ def test_group_preview_draws_heavier_rules_at_group_boundaries(app):
     panel.show()
     app.processEvents()
     members = panel._summary_members
-    assert [members.item(i).data(catalog._SAMPLE_NUMBER_ROLE) for i in range(members.count())] == [0, 1, 2, 3]
+    assert [members.item(i).data(catalog._SAMPLE_NUMBER_ROLE) for i in range(members.count())] == [
+        None, 0, 1, None, 0, None, 1, 2, 3,
+    ]
+    assert panel._summary_count.text() == i18n.ui_count("group_workbench.sample_count", 4)
+    assert members.height() == 136
+    first = members.item(0)
+    title = first.data(Qt.ItemDataRole.AccessibleTextRole)
+    assert "Long & overlapping group name" in title and i18n.ui_count("group_workbench.sample_count", 2) in title
+    assert first.toolTip() == plain_tooltip(title)
+    assert not first.flags() & Qt.ItemFlag.ItemIsSelectable
     image = members.viewport().grab().toImage()
     scale = image.devicePixelRatio()
     x = int((members.viewport().width() - 4) * scale)
-    for i in range(members.count()):
+    for i in (0, 3):
         top = members.visualItemRect(members.item(i)).top()
-        separator = [
-            image.pixelColor(x, int((top + offset + 0.5) * scale)).name() == "#64748b" for offset in range(3)
-        ]
-        assert separator == ([True, True, False] if i == 2 else [False, False, False])
+        assert image.pixelColor(x, int((top + 0.5) * scale)).name() == "#cbd5e1"
+        assert image.pixelColor(x, int((top + 1.5) * scale)).name() == "#f1f5f9"
 
 
 def test_group_multiselect_merges_summary_and_emits_ordered_names(app, monkeypatch):
-    """组摘要按组序合并样品，刷新保选，切换数据集清除旧选区。"""
+    """组摘要按组序显示样品，刷新保选，切换数据集清除旧选区。"""
     panel = GroupList()
     groups: list[GroupItem] = [{"name": "Ref", "num": [8, 2], "linestyle": "solid"}, {"name": "Run", "num": [2, 6]}]
     schemes: list[GroupSchemeItem] = [{"name": "Scheme", "groups": groups}]
@@ -1250,7 +1322,7 @@ def test_group_multiselect_merges_summary_and_emits_ordered_names(app, monkeypat
     panel.set_schemes(17, schemes)
     root = view.topLevelItem(0)
     assert root is not None and view.currentItem() is root.child(1) and len(view.selectedItems()) == 2
-    assert [panel._summary_members.item(i).data(catalog._SAMPLE_NUMBER_ROLE) for i in range(3)] == [8, 2, 6]
+    assert [panel._summary_members.item(i).data(catalog._SAMPLE_NUMBER_ROLE) for i in range(6)] == [None, 8, 2, None, 2, 6]
     assert all(swatch.isHidden() for swatch in panel._style_swatches)
     previews, deletions, prompts = [], [], []
     panel.scheme_group_values_requested.connect(lambda *args: previews.append(args))
@@ -1624,7 +1696,7 @@ def test_group_catalog_previews_and_targets_actions_for_the_selected_dataset(app
     panel.scheme_group_values_requested.connect(lambda *args: values.append(args))
     panel.new_group_in_scheme_requested.connect(lambda *args: creates.append(args))
     assert [panel._summary_members.item(row).text() for row in range(2)] == ["2 · Run 2", "5 · Run 5"]
-    assert panel._summary_members.height() == 52
+    assert 52 <= panel._summary_members.sizeHint().height() <= panel._summary_members.height() <= 96
     QTest.keyClick(tree, Qt.Key.Key_Return)
     assert edits == [(17, "Reference", "A & B")]
     tree.setCurrentItem(root.child(3), 0, QItemSelectionModel.SelectionFlag.ClearAndSelect)
@@ -1656,7 +1728,8 @@ def test_group_catalog_previews_and_targets_actions_for_the_selected_dataset(app
     tree.setCurrentItem(many, 0, QItemSelectionModel.SelectionFlag.ClearAndSelect)
     app.processEvents()
     summary_bar = panel._summary_members.verticalScrollBar()
-    assert panel._summary_members.height() == 96 and summary_bar.isVisible() and summary_bar.width() == 8
+    assert panel._summary_members.sizeHint().height() == 96
+    assert 52 <= panel._summary_members.height() <= 96 and summary_bar.isVisible() and summary_bar.width() == 8
 
 
 def test_scheme_removal_uses_named_single_and_counted_multi_actions(app, monkeypatch):
@@ -1723,6 +1796,131 @@ def test_menu_fields_align_with_combo_labels_and_keep_the_arrow(app):
         assert (ink_box(button, 0, 45), ink_box(button, 125, 145)) == expected
 
 
+def test_filter_checklist_keeps_selection_separate_from_checks(app, monkeypatch):
+    """行多选、区间勾选、空格及右键都按各自的操作目标更新。"""
+    from plotlib_gui.theme.item_badge import BadgeLabel
+
+    field = _CheckFilterButton("All", "data_preview.filter_none_channels", "Channels")
+    apply_theme(field)
+    choices = {channel: BadgeLabel(f"c{channel}", "Voltage (V)" if channel != 12 else "")
+               for channel in (0, 1, 3, 10, 12)}
+    field.set_options(choices)
+    field.set_selected([])
+    field.show()
+    menu = field.menu()
+    assert menu is not None
+    menu.popup(field.mapToGlobal(QPoint(0, field.height())))
+    app.processEvents()
+    view = field._list
+    viewport = view.viewport()
+    assert view.item(3).text() == "c10 · Voltage (V)" and view.item(4).text() == "c12"
+    assert view.item(3).data(Qt.ItemDataRole.AccessibleTextRole) == "c10 · Voltage (V)"
+    assert view.item(4).toolTip() == plain_tooltip("c12")
+    changes = []
+    field.selection_changed.connect(lambda: changes.append(field.selected()))
+
+    def rows() -> list[int]:
+        return sorted(view.row(item) for item in view.selectedItems())
+
+    def click(row, modifiers=Qt.KeyboardModifier.NoModifier, *, check=False):
+        pos = (view.check_rect(view.model().index(row, 0)).center() if check
+               else view.visualItemRect(view.item(row)).center())
+        QTest.mouseClick(viewport, Qt.MouseButton.LeftButton, modifiers, pos)
+
+    click(0)
+    click(2, Qt.KeyboardModifier.ControlModifier)
+    assert rows() == [0, 2] and changes == []
+    click(2, check=True)
+    assert rows() == [0, 2] and changes == [{0, 3}]
+    click(4, Qt.KeyboardModifier.ShiftModifier, check=True)
+    assert rows() == [2, 3, 4] and changes[-1] == {0, 3, 10, 12}
+    QTest.keyClick(view, Qt.Key.Key_Space)
+    assert changes[-1] == {0} and rows() == [2, 3, 4]
+    QTest.keyClick(view, Qt.Key.Key_Space)
+    assert changes[-1] == {0, 3, 10, 12} and len(changes) == 4
+
+    click(0)
+    click(2, Qt.KeyboardModifier.ShiftModifier)
+    assert rows() == [0, 1, 2]
+    QTest.keyClick(view, Qt.Key.Key_Down, Qt.KeyboardModifier.ShiftModifier)
+    assert rows() == [0, 1, 2, 3]
+    QTest.keyClick(view, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+    assert rows() == [0, 1, 2, 3, 4] and len(changes) == 4
+
+    click(1)
+    click(3, Qt.KeyboardModifier.ControlModifier)
+    menus: list[QMenu] = []
+
+    class MenuProbe(QMenu):
+        def exec(self, *args, **kwargs) -> QAction:
+            menus.append(self)
+            return self.actions()[0]
+
+    monkeypatch.setattr(data_views, "QMenu", MenuProbe)
+    position = view.visualItemRect(view.item(1)).center()
+    QTest.mouseClick(viewport, Qt.MouseButton.RightButton, pos=position)
+    if not menus:
+        QApplication.sendEvent(viewport, QContextMenuEvent(
+            QContextMenuEvent.Reason.Mouse, position, viewport.mapToGlobal(position),
+        ))
+    assert rows() == [1, 3] and len(menus) == 1
+    actions = menus[0].actions()
+    assert [action.text() for action in actions] == [
+        ui_text(key, count=2) for key in (
+            "reorder.check_selected.other", "reorder.uncheck_selected.other", "reorder.check_only_selected.other",
+        )
+    ]
+    actions[0].trigger()
+    assert changes[-1] == {0, 1, 3, 10, 12}
+    actions[1].trigger()
+    assert changes[-1] == {0, 3, 12}
+    actions[2].trigger()
+    assert changes[-1] == {1, 10}
+    assert len(changes) == 7 and menu.isVisible()
+    click(0)
+    click(1, Qt.KeyboardModifier.ControlModifier)
+    QTest.keyClick(view, Qt.Key.Key_Space)
+    assert changes[-1] == {0, 1, 10} and len(changes) == 8
+    menu.close()
+
+
+def test_filter_checkbox_range_follows_navigation(app):
+    """正文和方向键移动后，Shift 点击复选框从新的当前行扩选。"""
+    from plotlib_gui.theme.item_badge import BadgeLabel
+
+    field = _CheckFilterButton("All", "data_preview.filter_none_channels", "Channels")
+    apply_theme(field)
+    field.set_options({row: BadgeLabel(f"c{row}", "Voltage (V)") for row in range(7)})
+    field.set_selected([])
+    field.show()
+    menu = field.menu()
+    assert menu is not None
+    menu.popup(field.mapToGlobal(QPoint(0, field.height())))
+    app.processEvents()
+    view = field._list
+
+    def click(row: int, *, check: bool = False, shift: bool = False):
+        index = view.model().index(row, 0)
+        rect = view.check_rect(index) if check else view.visualRect(index)
+        modifiers = Qt.KeyboardModifier.ShiftModifier if shift else Qt.KeyboardModifier.NoModifier
+        QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, modifiers, rect.center())
+
+    click(0)
+    click(3, check=True, shift=True)
+    assert field.selected() == {0, 1, 2, 3}
+    field.set_selected([])
+    click(6, check=True)
+    click(0)
+    click(2, check=True, shift=True)
+    assert field.selected() == {0, 1, 2, 6}
+    field.set_selected([])
+    click(0)
+    QTest.keyClick(view, Qt.Key.Key_Down)
+    click(3, check=True, shift=True)
+    assert field.selected() == {1, 2, 3}
+    menu.close()
+
+
 def test_data_preview_multiselect_keeps_source_ids_and_resets_per_dataset(app):
     """筛选只改变可见列，点击与键盘可连续勾选，回填不误选新项。"""
     dialog = DataPreview()
@@ -1769,10 +1967,12 @@ def test_data_preview_multiselect_keeps_source_ids_and_resets_per_dataset(app):
     first = items.item(0)
     assert first is not None
     QTest.mouseClick(items.viewport(), Qt.MouseButton.LeftButton, pos=items.visualItemRect(first).center())
+    assert dialog._sample.selected() == set()
+    QTest.mouseDClick(items.viewport(), Qt.MouseButton.LeftButton, pos=items.visualItemRect(first).center())
     assert dialog._sample.selected() == {9} and menu.isVisible()
-    QTest.mouseClick(items.viewport(), Qt.MouseButton.LeftButton, pos=items.visualItemRect(first).center())
+    QTest.mouseDClick(items.viewport(), Qt.MouseButton.LeftButton, pos=items.visualItemRect(first).center())
     assert dialog._sample.selected() == set() and menu.isVisible()
-    QTest.mouseClick(items.viewport(), Qt.MouseButton.LeftButton, pos=items.visualItemRect(first).center())
+    QTest.mouseDClick(items.viewport(), Qt.MouseButton.LeftButton, pos=items.visualItemRect(first).center())
     items.setCurrentRow(1)
     QTest.keyClick(items, Qt.Key.Key_Space)
     assert dialog._sample.selected() == {9, 29} and menu.isVisible()
@@ -1799,6 +1999,104 @@ def test_data_preview_multiselect_keeps_source_ids_and_resets_per_dataset(app):
     ]
 
 
+def test_numeric_preview_header_draws_badges_and_two_lines_for_result_columns(app):
+    """蓝线叠在共用灰色表头网格上，样品切换保留竖分隔线。"""
+    table = data_views.NumericPreviewTable()
+    try:
+        columns: list[ComputePreviewColumnItem] = [
+            {"sample": 9, "sample_name": "Run 9", "title": "Voltage", "channel": 1234, "is_result": False},
+            {"sample": 9, "sample_name": "Run 9", "title": "Voltage squared", "channel": 2,
+             "unit": "Voltage squared (V²)", "is_result": True},
+            {"sample": 11, "sample_name": "Run 11", "title": "Voltage squared", "channel": 2,
+             "unit": "Voltage squared (V²)", "is_result": True},
+            {"sample": 12, "sample_name": "Run 12", "title": "Voltage", "channel": 1, "is_result": False},
+        ]
+        table.replace(1, columns, lambda row, sample, channel: 1)
+        header = table.horizontalHeader()
+        assert isinstance(header, data_views._PreviewHeader)
+        header.resizeSection(0, 1)
+        assert header.sectionSize(0) >= 54
+        height = header.sizeHint().height()
+        top, _ = header._row_heights()
+        blue, background, badge = QColor("#1e40af"), QColor("#f1f5f9"), QColor("#e9eff6")
+        divider = QColor("#94a3b8")
+        grid, bottom_border = QColor("#e5e7eb"), QColor("#cbd5e1")
+        inset_at_2x = 2 * 4
+
+        for section in range(len(columns)):
+            width = header.sectionSize(section)
+            image = QImage(width * 2, height * 2, QImage.Format.Format_ARGB32_Premultiplied)
+            image.setDevicePixelRatio(2)
+            image.fill(Qt.GlobalColor.transparent)
+            with QPainter(image) as painter:
+                header.paintSection(painter, QRect(0, 0, width, height), section)
+            assert image.pixelColor(2 * 9, 2 * (top + 6)) == badge
+            new_sample = section > 0 and columns[section]["sample"] != columns[section - 1]["sample"]
+            assert image.pixelColor(0, 2 * (top + 10)) == (divider if new_sample else background)
+            assert image.pixelColor(width, 2 * top) == grid
+            assert image.pixelColor(2 * (width - 1), 2 * (top + 10)) == grid
+            if not columns[section]["is_result"]:
+                assert image.pixelColor(width, 0) == background
+                assert image.pixelColor(width, 2 * (height - 1)) == bottom_border
+                continue
+            for y in (0, 3, 2 * height - 4, 2 * height - 1):
+                assert image.pixelColor(inset_at_2x - 1, y) == background
+                assert image.pixelColor(inset_at_2x, y) == blue
+                assert image.pixelColor(image.width() - inset_at_2x - 1, y) == blue
+                assert image.pixelColor(image.width() - inset_at_2x, y) == background
+            assert image.pixelColor(inset_at_2x - 1, 2 * (height - 1)) == bottom_border
+            assert image.pixelColor(image.width() - inset_at_2x, 2 * (height - 1)) == bottom_border
+
+        model = table.model()
+        assert model is not None
+        horizontal = Qt.Orientation.Horizontal
+        assert model.headerData(0, horizontal, data_views._CHANNEL_UNIT_ROLE) == ""
+        assert model.headerData(1, horizontal, data_views._CHANNEL_UNIT_ROLE) == "Voltage squared (V²)"
+        tooltip = QTextDocument()
+        tooltip.setHtml(model.headerData(1, horizontal, Qt.ItemDataRole.ToolTipRole))
+        sample = f"{ui_text('common.sample_no', sample=9)} · Run 9"
+        channel = f"{ui_text('common.channel_no', channel=2)} · Voltage squared (V²)"
+        assert tooltip.toPlainText() == f"{sample}\n{ui_text('compute.result_column', title=channel)}"
+        assert model.headerData(1, horizontal, Qt.ItemDataRole.AccessibleTextRole) == tooltip.toPlainText()
+    finally:
+        table.close()
+        table.deleteLater()
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def test_marked_cell_frame_draws_exposed_edges_and_square_corners_at_two_x():
+    """完整或局部轮廓均只沿外露边和外凸角绘制，保留原格底色。"""
+    image = QImage(56, 40, QImage.Format.Format_ARGB32_Premultiplied)
+    image.setDevicePixelRatio(2)
+    base, line, corner = QColor("#f8fafc"), QColor("#93c5fd"), QColor("#1e40af")
+    image.fill(base)
+    with QPainter(image) as painter:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        draw_marked_cell_frame(painter, QRect(2, 2, 24, 16))
+
+    for x, y in ((4, 4), (51, 4), (4, 35), (51, 35), (15, 7), (7, 15)):
+        assert image.pixelColor(x, y) == corner
+    for x, y in ((16, 4), (16, 5), (4, 16), (51, 16), (16, 35)):
+        assert image.pixelColor(x, y) == line
+    for x, y in ((3, 4), (8, 8), (16, 6), (6, 16), (27, 19)):
+        assert image.pixelColor(x, y) == base
+
+    image.fill(base)
+    with QPainter(image) as painter:
+        draw_marked_cell_frame(painter, QRect(2, 2, 24, 16), right=False, bottom=False)
+    for x, y in ((4, 4), (15, 7), (7, 15)):
+        assert image.pixelColor(x, y) == corner
+    for x, y in ((16, 4), (51, 4), (4, 16), (4, 35)):
+        assert image.pixelColor(x, y) == line
+    for x, y in ((51, 6), (51, 16), (6, 35), (16, 35), (51, 35)):
+        assert image.pixelColor(x, y) == base
+
+    image.fill(base)
+    with QPainter(image) as painter:
+        draw_marked_cell_frame(painter, QRect(2, 2, 24, 16), top=False, bottom=False, left=False, right=False)
+    assert image.pixelColor(4, 4) == image.pixelColor(51, 35) == base
+
+
 def test_workspace_shortcuts_fit_and_share_menu_state(app):
     """核对快捷栏、共享菜单状态及分组管理入口的跳转。"""
     window = MainWindow()
@@ -1808,13 +2106,21 @@ def test_workspace_shortcuts_fit_and_share_menu_state(app):
 
     toolbar = window.quick_toolbar
     assert toolbar.height() == window.catalog_tabs.tabBar().height()
-    actions = [action for action in toolbar.actions() if not action.isSeparator()]
-    assert len(actions) == 6
+    ordered = toolbar.actions()
+    assert ordered[6].isSeparator()
+    actions = [action for action in ordered if not action.isSeparator()]
+    assert actions == [window._actions[name] for name in (
+        "import_data", "data_preview", "new_group", "compute_normalize", "compute_smooth", "compute_formula",
+        "plot_line", "plot_scatter", "plot_bar",
+    )]
     for action in actions:
         button = toolbar.widgetForAction(action)
         assert isinstance(button, QToolButton)
         assert button.isVisible()
         assert toolbar.rect().contains(button.geometry())
+        assert button.height() >= button.minimumSizeHint().height()
+    formula_button = toolbar.widgetForAction(window._actions["compute_formula"])
+    assert isinstance(formula_button, QToolButton) and formula_button.text() == ui_text("workspace.compute_formula_shortcut")
 
     line_action = window._actions["plot_line"]
     line_button = toolbar.widgetForAction(line_action)
@@ -1840,6 +2146,44 @@ def test_workspace_shortcuts_fit_and_share_menu_state(app):
     group_button = toolbar.widgetForAction(new_group)
     assert isinstance(group_button, QToolButton)
     assert group_button.defaultAction() is new_group
+
+
+def test_analysis_actions_fit_and_emit_their_calculation(app, monkeypatch):
+    """分析菜单与三个一级快捷按钮按所选入口发出页签或算子，英文紧凑窗也完整显示。"""
+    monkeypatch.setattr(i18n, "_language", "en")
+    window = MainWindow()
+    window.resize(window.minimumSize())
+    window.show()
+    app.processEvents()
+    menus = window.menuBar().actions()
+    assert [item.text() for item in menus] == ["File", "Data", "Groups", "Analysis", "Plot", "View"]
+    analysis = menus[3].menu()
+    data, formula = window._actions["compute_data"], window._actions["compute_formula"]
+    assert isinstance(analysis, QMenu) and analysis.actions() == [data, formula]
+    assert formula.text() == "Formula…"
+    for action in window.quick_toolbar.actions():
+        button = window.quick_toolbar.widgetForAction(action)
+        assert button is not None and button.isVisible() and window.quick_toolbar.rect().contains(button.geometry())
+
+    requested: list[str] = []
+    formulas: list[str] = []
+    window.compute_operation_requested.connect(requested.append)
+    window.compute_requested.connect(formulas.append)
+    assert not data.isEnabled()
+    for name, text in (("compute_normalize", "Normalize…"), ("compute_smooth", "Smooth…"),
+                       ("compute_formula", "Formula…")):
+        action = window._actions[name]
+        button = window.quick_toolbar.widgetForAction(action)
+        assert isinstance(button, QToolButton) and button.defaultAction() is action
+        assert button.isVisible() and window.quick_toolbar.rect().contains(button.geometry())
+        assert button.text() == text and not button.isEnabled()
+        window.set_action_enabled(name, True)
+        button.click()
+    window.set_action_enabled("compute_data", True)
+    data.trigger()
+    formula.trigger()
+    assert requested == ["normalize", "smooth"]
+    assert formulas == ["formula", "operation", "formula"]
 
 
 def test_new_group_entries_open_workbench_directly(app):

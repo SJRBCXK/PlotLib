@@ -7,9 +7,17 @@ PlotLib 按样品和通道组织数据，并通过共同的绘图接口生成 Ma
 
 - `Dataloader`：读取按样品排列的数据文件，得到 `DataSet`；
 - `DataSet`：按「样品 × 通道」组织的数据容器；
-- `DataProcessLayer`：按样品、列名、单位选列；
-- `DataTransformer`：逐样品计算（自定义函数、范数、每列汇总成一个值）；
-- `Group`：样品分组，用于分组绘图和逐分组计算（含组内汇总）；
+- `select`：按样品、列名、单位或位置选列，得到不可修改的选区 `Selection`，可用 `Selection.by` 再筛、
+  `Selection.to_dataset` 导出子数据集；
+- `sample_views`、`group_views`：逐样品、按组遍历选区，脚本在循环里调用自己的回调；
+  `merge`、`merge_groups` 把结果组成新的数据集（结果可以用 `ResultColumns` 带上单位和名字）；
+  `norm` 逐行求范数，`reduce_groups` 按组汇总（组内均值、标准误差等）；
+- `run_operation`：按登记名对每个样品做计算（库内部走同一套循环和归并），`register_operation` 登记新的计算，
+  `operations` 列出已登记的计算（`OperationSpec`）；
+- `run_formula`：按公式（如 ``'sqrt(c1**2 + c2**2)'``，``cN`` 是原通道号）对每个样品算出一列，
+  `parse_formula` 只检查不计算（得到 `Formula`，写错时报 `FormulaError` 并指出位置），
+  `formula_functions` 列出公式里能用的函数；
+- `Group`：样品分组，用于分组绘图和按组计算；
 - `GroupBuilder`：批量编排分组配置，按样品名自然排序，按组数或每组数量切分，生成组名、线型和脚本代码；
 - `DataPlotter`：通过 `plot` 绘制折线和散点。用 `Layer` 指定各图层的通道、画法和 Y 轴，
   用 `ScatterMap` 将通道值映射到散点颜色或大小。`plot_bars` 支持并排或堆叠的柱状图及误差棒。
@@ -23,14 +31,19 @@ PlotLib 按样品和通道组织数据，并通过共同的绘图接口生成 Ma
 
 Examples
 --------
->>> from plotlib import Dataloader, DataPlotter, AxesFormatter, AxisStyle, make_axes_formatter
->>> data = Dataloader(columns_per_sample=4).load_data('eis.csv')
->>> fmt = make_axes_formatter(x=AxisStyle(scale='log'))
->>> DataPlotter(data, channel_x=0, channel_y=1).plot(formatters=AxesFormatter(axes=fmt))
+>>> import numpy as np
+>>> from plotlib import DataSet, run_operation, select
+>>> data = DataSet().form_array(np.array([[0., 2.], [1., 4.]]), ['Run A'] * 2, ['t (s)', 'V'], 7, 2)
+>>> output = run_operation(select(data, 'V'), 'normalize', units='V / max(|V|)')
+>>> output.data.tolist()
+[[0.0, 2.0, 0.5], [1.0, 4.0, 1.0]]
 """
 from .dataset import DataSet
 from .dataloader import Dataloader, NoFileSelected
-from .processor import DataProcessLayer, DataTransformer
+from .compute import (OperationSpec, ResultColumns, group_views, merge, merge_groups, norm, operations,
+                      reduce_groups, register_operation, run_operation, sample_views)
+from .formula import Formula, FormulaError, formula_functions, parse_formula, run_formula
+from .selection import Selection, select
 from .plotter import DataPlotter
 from .formatters import (
     combine_formatters,
@@ -52,8 +65,24 @@ __all__ = [
     'DataSet',
     'Dataloader',
     'NoFileSelected',
-    'DataProcessLayer',
-    'DataTransformer',
+    'select',
+    'Selection',
+    'sample_views',
+    'group_views',
+    'merge',
+    'merge_groups',
+    'ResultColumns',
+    'norm',
+    'reduce_groups',
+    'run_operation',
+    'register_operation',
+    'operations',
+    'OperationSpec',
+    'run_formula',
+    'parse_formula',
+    'Formula',
+    'FormulaError',
+    'formula_functions',
     'DataPlotter',
     'make_axes_formatter',
     'make_lines_formatter',

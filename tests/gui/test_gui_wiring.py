@@ -25,20 +25,23 @@ from PySide6.QtWidgets import (
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 
 from plotlib_gui import i18n, wiring as wiring_module
-from plotlib_gui.forms import bar_request, curve_request
+from plotlib_gui.forms import bar_request, compute_request, curve_request
 from plotlib_gui.i18n import ui_count, ui_text
 from plotlib_gui.main_window import MainWindow
 from plotlib_gui.panels.bar_plot_form import BarPlotForm
 from plotlib_gui.panels.collect import CollectWizard
+from plotlib_gui.panels.compute import ComputeDialog
 from plotlib_gui.panels.curve_plot_form import CurvePlotForm
 from plotlib_gui.panels.data_views import DataPreview
 from plotlib_gui.panels.feedback import ErrorDialog
 from plotlib_gui.panels.reorder import GroupWorkbenchDialog, ReorderDialog
 from plotlib_gui.records import DerivedSource
 from plotlib_gui.requests import CurveRequest
+from plotlib_gui.view_types import ComputeFormValues
 from plotlib_gui.session import Session
 from plotlib_gui.theme.qt_theme import ElidedLabel
-from plotlib_gui.views import preview_column_items, sample_items
+from plotlib_gui.views import (compute_channel_items, compute_operation_items, compute_preview_values,
+                               formula_check_values, preview_column_items, sample_items)
 from plotlib_gui.wiring import Wiring, install_error_hook
 from plotlib_prep import CollectConfig
 from conftest import add_groups, write_samples_file
@@ -1051,6 +1054,121 @@ def test_reorder_dialog_derives_dataset(workbench, tmp_path, monkeypatch):
         assert any('改名.csv' in label.toolTip() for label in dialog.findChildren(ElidedLabel)), dialog
     session.delete_dataset(1)
     assert open_dialogs(window, ReorderDialog) == []
+
+
+def test_compute_dialog_checks_previews_and_creates(workbench, tmp_path, monkeypatch):
+    """计算窗口：接线层给它来源、计算清单和可选通道；公式即时检查、预览、创建都按同一份表单值走 Session。
+    预览或创建失败时报错，窗口、草稿和 Session 不动；创建成功后登记子数据集（名字和说明跟界面语言），关掉窗口、
+    子数据集成为当前；父数据集改名时窗口跟着换来源名（草稿不动），删掉时关掉开着的计算窗口。"""
+    session, window = workbench
+    monkeypatch.setattr(i18n, '_language', 'en')
+    given: dict[str, list] = {}
+    for method in ('set_source', 'set_operations', 'set_formula_check', 'set_preview'):
+        original = getattr(ComputeDialog, method)
+        monkeypatch.setattr(ComputeDialog, method,
+                            lambda self, *args, _name=method, _original=original, **kwargs: (
+                                given.setdefault(_name, []).append((args, kwargs)), _original(self, *args, **kwargs)))
+    window.open_data_requested.emit(data_file(tmp_path, 'a.csv'), 4)
+    shown = []
+    monkeypatch.setattr(window.status_strip, 'show_message', lambda text, level='info', details='': shown.append(text))
+    catalog = window.dataset_list
+    dataset = session.entry(1).dataset
+
+    # 目录右键（整个数据集）和样品选区两种入口：来源和可选通道按范围给
+    catalog.compute_requested.emit(1)
+    catalog.samples_compute_requested.emit(1, [2, 0])
+    whole, picked = given['set_source']
+    assert whole == (({'id': 1, 'name': 'a.csv'}, sample_items(dataset), compute_channel_items(dataset, None)),
+                     {'selected_samples': None})
+    assert picked[1] == {'selected_samples': [2, 0]}
+    assert given['set_operations'][0] == ((compute_operation_items(),), {})
+    first, second = open_dialogs(window, ComputeDialog)
+    second.reject()
+    dialog = first
+
+    # 即时检查：回填原文和检查结果
+    dialog.formula_check_requested.emit(1, [2, 0], 'c1 ^ 2')
+    assert given['set_formula_check'][-1][0] == ('c1 ^ 2', formula_check_values(dataset, [2, 0], 'c1 ^ 2'))
+
+    # 预览：成功时回填同一份表单值和预览表格；失败时报错、Session 不动
+    values: ComputeFormValues = {'dataset': 1, 'samples': None, 'step': {'kind': 'formula', 'text': '1 / c0'},
+                                 'title': None}
+    dialog.preview_requested.emit(values)
+    expected = compute_preview_values(session.preview_compute(compute_request(values)))
+    assert given['set_preview'][-1][0] == (values, expected)
+    errors_before = len(open_dialogs(window, ErrorDialog))
+    dialog.preview_requested.emit({**values, 'step': {'kind': 'formula', 'text': 'c9'}})
+    errors = open_dialogs(window, ErrorDialog)
+    assert len(errors) == errors_before + 1
+    assert error_text(errors[-1]).startswith(ui_text('error.compute_preview_failed', error=''))
+    assert len(given['set_preview']) == 1 and list(session.datasets) == [1]
+
+    # 创建：失败时窗口和 Session 不动；成功时登记、关窗、成为当前
+    dialog.create_requested.emit({**values, 'step': {'kind': 'operation', 'name': 'derivative', 'channels': [1],
+                                                      'x': None, 'params': {}}})                    # 求导缺 x
+    assert error_text(open_dialogs(window, ErrorDialog)[-1]).startswith(ui_text('error.compute_failed', error=''))
+    assert list(session.datasets) == [1] and open_dialogs(window, ComputeDialog) == [dialog]
+    multiline: ComputeFormValues = {**values, 'step': {'kind': 'formula', 'text': '(1 /\n\t c0)\n'}}
+    dialog.create_requested.emit(multiline)        # 名字和来源说明是单行：公式里的换行、连续空白折成一个空格
+    child = session.entry(2)
+    assert (child.name, child.source) == (
+        'a.csv (Formula: (1 / c0))',
+        DerivedSource(parent_id=1, description='Formula: (1 / c0)', compute=compute_request(multiline)))
+    assert open_dialogs(window, ComputeDialog) == [] and window.dataset_list.current_id() == 2
+    assert shown[-1] == ui_text('status.computed', name=child.name)
+    normalize = {**values, 'step': {'kind': 'operation', 'name': 'normalize', 'channels': [1, 2], 'x': None,
+                                    'params': {'method': 'max'}}}
+    catalog.compute_requested.emit(1)
+    open_dialogs(window, ComputeDialog)[-1].create_requested.emit(normalize)
+    assert session.entry(3).name == f"a.csv (Compute: {ui_text('compute.op_normalize')})"
+
+    # 父数据集改名时换来源名、草稿不动；删掉时开着的计算窗口关掉
+    catalog.compute_requested.emit(1)
+    catalog.compute_requested.emit(2)
+    renamed = next(d for d in open_dialogs(window, ComputeDialog) if d._dataset_id == 1)
+    session.rename_dataset(1, '改名.csv')
+    assert any('改名.csv' in label.toolTip() for label in renamed.findChildren(ElidedLabel))
+    assert renamed in open_dialogs(window, ComputeDialog)                               # 同一个窗口，没有重建
+    session.delete_dataset(1)
+    assert [given_dialog._dataset_id for given_dialog in open_dialogs(window, ComputeDialog)] == [2]
+
+
+def test_analysis_menu_and_shortcuts_open_compute_for_current_dataset(workbench, tmp_path):
+    """「分析」菜单和快捷栏：四个动作随当前数据集启停；按当前数据集、全部样品打开计算窗口，
+    菜单两项切到对应页签，「归一化…」「平滑…」在内置计算页预选对应算子；打开窗口不登记子数据集。"""
+    session, window = workbench
+    actions = ('compute_data', 'compute_formula', 'compute_normalize', 'compute_smooth')
+    for name in actions:
+        assert not window._actions[name].isEnabled(), name
+    window.compute_requested.emit('operation')                  # 没有数据集：不打开
+    window.compute_operation_requested.emit('smooth')
+    assert open_dialogs(window, ComputeDialog) == []
+
+    window.open_data_requested.emit(data_file(tmp_path, 'a.csv'), 4)
+    window.open_data_requested.emit(data_file(tmp_path, 'b.csv'), 4)
+    assert window.dataset_list.current_id() == 2
+    for name in actions:
+        assert window._actions[name].isEnabled(), name
+    cases = [   # (动作, 页签, 预选算子；None 为不查)
+        ('compute_data', 0, None),
+        ('compute_formula', 1, None),
+        ('compute_normalize', 0, 'normalize'),
+        ('compute_smooth', 0, 'smooth'),
+    ]
+    for name, tab, operation in cases:
+        window._actions[name].trigger()
+        dialog = open_dialogs(window, ComputeDialog)[-1]
+        assert (dialog._dataset_id, dialog._samples, dialog._mode.currentIndex()) == (2, None, tab), name
+        if operation is not None:
+            assert dialog._operation.currentData() == operation, name
+        dialog.reject()
+    assert list(session.datasets) == [1, 2]
+
+    window.compute_operation_requested.emit('no_such')              # 没登记的算子：照常打开，不预选
+    assert open_dialogs(window, ComputeDialog)[-1]._mode.currentIndex() == 0
+    session.delete_datasets([1, 2])
+    for name in actions:
+        assert not window._actions[name].isEnabled(), name
 
 
 def test_collect_wizard_imports_collected_file(workbench, tmp_path, monkeypatch):

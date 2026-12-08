@@ -191,8 +191,8 @@ class ErrorDialog(QDialog):
         buttons.addWidget(close)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 24, 24, 24)
-        layout.setSpacing(16)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(8)
         layout.addWidget(make_label(ui_text("error.title"), "heading"))
         layout.addWidget(self._summary_card)
         details = QVBoxLayout()

@@ -38,9 +38,9 @@ def style_choices(field: str, values: Iterable[str]) -> ChoiceField:
 class TextOverride(QWidget):
     """编辑可隐藏的图中文字，并区分隐藏、继承和自定义文字。"""
 
-    def __init__(self, value: str | None, edited: bool, *, hideable: bool = True):
+    def __init__(self, value: str | None, edited: bool, *, hideable: bool = True, compact: bool = False):
         super().__init__()
-        choices = [("edit.inherit", "inherit"), ("common.custom", "custom")]
+        choices = [("edit.inherit_short" if compact else "edit.inherit", "inherit"), ("common.custom", "custom")]
         if hideable:
             choices.append(("edit.hide_text", "hide"))
         self.mode = ChoiceField(ui_choices(choices))
@@ -53,6 +53,10 @@ class TextOverride(QWidget):
         self._value = value or ""
         self._hideable = hideable
         self.mode.set_value(self._initial)
+        if compact:
+            index = self.mode.findData("inherit")
+            self.mode.setItemData(index, ui_text("edit.inherit"), Qt.ItemDataRole.ToolTipRole)
+            self.mode.setItemData(index, ui_text("edit.inherit"), Qt.ItemDataRole.AccessibleTextRole)
         self.mode.currentIndexChanged.connect(lambda: self.text.setEnabled(self.mode.currentData() == "custom"))
         self.text.setEnabled(self._initial == "custom")
         layout = make_input_row((self.mode, 0), (self.text, 1))
@@ -78,8 +82,6 @@ class FigureSizeEditor:
 
     def __init__(self, size: tuple[float, float], edited: bool, form: FormGrid):
         self.width_field, self.height_field = NumberField(""), NumberField("")
-        self.width_field.setMaximumWidth(112)
-        self.height_field.setMaximumWidth(112)
         self.width_field.setAccessibleName(ui_text("appearance.figure_width"))
         self.height_field.setAccessibleName(ui_text("appearance.figure_height"))
         self.width_field.set_number(size[0])
@@ -99,7 +101,6 @@ class FigureSizeEditor:
         fields = make_input_row(
             (self.width_field, 1), (make_label("×", "label"), 0), (self.height_field, 1),
         )
-        fields.addStretch()
         form.add_row(ui_text("edit.size"), fields)
         form.add_row(None, make_input_row((self.lock, 0), (self.reset, 0)))
 
@@ -161,17 +162,11 @@ class FigureAxisEditor(QWidget):
         form.add_row(ui_text("common.range"), self.mode)
         form.add_row(None, make_input_row((self.lower_field, 1), (make_label(ui_text("common.to"), "label"), 0), (self.upper, 1)))
         form.add_span(self._reset)
-        settings = QWidget()
-        settings.setMaximumWidth(440)
-        rows = QVBoxLayout(settings)
-        rows.setContentsMargins(0, 0, 0, 0)
-        rows.setSpacing(8)
-        rows.addLayout(form)
-        rows.addWidget(self._style)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 16, 16, 16)
-        layout.addWidget(settings, alignment=Qt.AlignmentFlag.AlignLeft)
-        layout.addStretch()
+        layout.setSpacing(8)
+        layout.addLayout(form)
+        layout.addWidget(self._style, 1)
         self.mode.currentIndexChanged.connect(self._refresh)
         self._reset.toggled.connect(self._refresh)
         self._refresh()
@@ -234,8 +229,6 @@ class MemberEditor(QWidget):
         self.mode.set_value(self._mode)
         self.first = IntegerField("")
         self.last = IntegerField("")
-        self.first.setMaximumWidth(112)
-        self.last.setMaximumWidth(112)
         self._to = make_label(ui_text("common.to"), "label")
         self.first.set_number(rows[0] + 1 if isinstance(rows, tuple) else rows)
         self.last.set_number(rows[1] if isinstance(rows, tuple) else None)
@@ -247,10 +240,10 @@ class MemberEditor(QWidget):
         form = FormGrid()
         form.add_row(ui_text("edit.rows"), self.mode)
         endpoints = make_input_row((self.first, 1), (self._to, 0), (self.last, 1))
-        endpoints.addStretch()
         form.add_row(None, endpoints)
         form.add_row(ui_text("common.color"), self._color)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.addLayout(form)
         layout.addStretch()
         self.mode.currentIndexChanged.connect(self._refresh)

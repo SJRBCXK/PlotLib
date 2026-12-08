@@ -1,0 +1,549 @@
+"""编辑计算草稿，展示公式检查与试算结果，并确认创建子数据集。"""
+
+from collections.abc import Sequence
+from typing import Literal
+
+from PySide6.QtCore import QRegularExpression, QSignalBlocker, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QRegularExpressionValidator, QTextCharFormat, QTextCursor
+from PySide6.QtWidgets import (
+    QAbstractItemView, QDialog, QHBoxLayout, QLineEdit, QMenu, QPlainTextEdit, QSizePolicy, QStackedWidget,
+    QTabWidget, QTextEdit, QVBoxLayout, QWidget,
+)
+
+from plotlib import formula_functions
+from plotlib_gui.i18n import ui_count, ui_text
+from plotlib_gui.panels.data_views import FilteredNumericPreview, _CheckFilterButton
+from plotlib_gui.panels.form_fields import ChoiceField
+from plotlib_gui.theme.item_badge import BADGE_LABEL_ROLE, BadgeLabel, BadgeRowDelegate
+from plotlib_gui.theme.qt_theme import (
+    ElidedLabel, FormGrid, make_action_button, make_dialog_footer, make_input_row, make_label, make_panel, plain_tooltip,
+)
+from plotlib_gui.view_types import (
+    ChannelItem, ComputeFormValues, ComputeOperationItem, ComputeParameterValue, ComputePreviewValues,
+    DatasetOption, FormulaCheckValues, FormulaComputeValues, FormulaDiagnosticValues, OperationComputeValues, SampleItem,
+)
+
+_OPERATIONS = ("norm", "normalize", "smooth", "derivative", "reduce")
+_EXAMPLES = (
+    "c1 ** 2",
+    "10 <= c0 <= 1000",
+    "c0 > 0 and not isnan(c1)",
+    "where(c1 > 0, log10(c1), nan)",
+    "c1 if isfinite(c1) else 0",
+)
+
+
+class ComputeDialog(QDialog):
+    """用同一份计算草稿请求试算和创建子数据集，业务动作通过信号交给接线层。"""
+
+    formula_check_requested = Signal(int, object, str)  # 数据集编号、有序样品号或 None、公式原文。
+    preview_requested = Signal(object)  # ComputeFormValues。
+    create_requested = Signal(object)  # 最近一次成功试算对应的 ComputeFormValues。
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setObjectName("computeDialog")
+        self.setProperty("role", "formDialog")
+        self.setWindowTitle(ui_text("compute.window"))
+        self.setMinimumSize(768, 480)
+        self.resize(960, 540)
+        self._dataset_id: int | None = None
+        self._samples: list[int] | None = None
+        self._has_samples = False
+        self._operations: dict[str, ComputeOperationItem] = {}
+        self._channel_order: list[int] = []
+        self._check: FormulaCheckValues | None = None
+        self._confirmed: ComputeFormValues | None = None
+        self._busy = False
+        self._title_draft = ""
+
+        self._source = ElidedLabel()
+        self._source.setObjectName("dataPreviewName")
+        self._source.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self._scope = make_label("", "status")
+        self._scope.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        heading = QHBoxLayout()
+        heading.setSpacing(16)
+        heading.addWidget(make_label(ui_text("compute.window"), "heading"))
+        heading.addStretch(1)
+        heading.addWidget(self._source, 2)
+        heading.addWidget(self._scope)
+
+        self._mode = QTabWidget()
+        self._mode.setProperty("role", "figureEditTabs")
+        self._mode.addTab(self._build_operation_tab(), ui_text("compute.operation"))
+        self._mode.addTab(self._build_formula_tab(), ui_text("compute.formula"))
+        self._title_mode = ChoiceField([
+            (ui_text("common.auto"), "auto"),
+            (ui_text("common.custom"), "custom"),
+            (ui_text("compute.title_none"), "none"),
+        ])
+        self._title_mode.setSizeAdjustPolicy(ChoiceField.SizeAdjustPolicy.AdjustToContents)
+        self._title_mode.setAccessibleName(ui_text("compute.title_mode"))
+        self._title = QLineEdit()
+        self._title.setAccessibleName(ui_text("compute.title"))
+        self._title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        title_form = FormGrid()
+        title_form.add_row(ui_text("compute.title"), make_input_row((self._title_mode, 0), (self._title, 1)))
+        settings = QVBoxLayout()
+        settings.setSpacing(12)
+        settings.addWidget(self._mode, 1)
+        settings.addLayout(title_form)
+
+        self._result_preview = FilteredNumericPreview(self, show_nan=True, precision=6, compact_filters=True)
+        self._result_rows = 0
+        self._result_sample = self._result_preview.sample
+        self._result_channel = self._result_preview.channel
+        filters = QHBoxLayout()
+        filters.setSpacing(8)
+        for key, field in (("common.sample", self._result_sample), ("common.channel", self._result_channel)):
+            form = FormGrid()
+            form.add_row(ui_text(key), field)
+            filters.addLayout(form, 1)
+
+        self._table = self._result_preview.table
+        self._table.horizontalHeader().setDefaultSectionSize(144)
+        self._empty = make_label(ui_text("compute.preview_hint"), "empty")
+        self._empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._empty.setWordWrap(True)
+        self._content = QStackedWidget()
+        self._content.addWidget(self._empty)
+        self._content.addWidget(self._table)
+        self._result_status = make_label("", "status")
+        self._result_status.setWordWrap(True)
+        self._result_preview.refreshed.connect(self._sync_result_preview)
+        self._nonfinite = make_label("", "status")
+        self._nonfinite.setProperty("level", "error")
+        self._nonfinite.setWordWrap(True)
+        self._nonfinite.hide()
+        results = make_panel("computePreview")
+        results.setProperty("role", "section")
+        result_layout = QVBoxLayout(results)
+        result_layout.setContentsMargins(12, 12, 12, 12)
+        result_layout.setSpacing(8)
+        result_layout.addWidget(make_label(ui_text("compute.result"), "formHeading"))
+        result_layout.addLayout(filters)
+        result_layout.addWidget(self._content, 1)
+        result_layout.addWidget(self._result_status)
+        result_layout.addWidget(self._nonfinite)
+
+        body = QHBoxLayout()
+        body.setSpacing(16)
+        body.addLayout(settings, 5)
+        body.addWidget(results, 6)
+        close = make_action_button(ui_text("common.close"))
+        close.clicked.connect(self.reject)
+        self._preview_button = make_action_button(ui_text("compute.preview"))
+        self._create_button = make_action_button(ui_text("compute.create"), primary=True)
+        self._preview_button.clicked.connect(self._request_preview)
+        self._create_button.clicked.connect(self._request_create)
+        footer, actions = make_dialog_footer()
+        actions.addStretch(1)
+        actions.addWidget(close)
+        actions.addWidget(self._preview_button)
+        actions.addWidget(self._create_button)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(12)
+        layout.addLayout(heading)
+        layout.addLayout(body, 1)
+        layout.addWidget(footer)
+
+        self._operation.currentIndexChanged.connect(self._change_operation)
+        self._channels.selection_changed.connect(self._change_channels)
+        self._x.currentIndexChanged.connect(self._draft_changed)
+        for _, field in self._parameters.values():
+            if isinstance(field, ChoiceField):
+                field.currentIndexChanged.connect(self._draft_changed)
+            else:
+                field.textChanged.connect(self._draft_changed)
+        self._mode.currentChanged.connect(self._change_mode)
+        self._formula.textChanged.connect(self._formula_changed)
+        self._title_mode.currentIndexChanged.connect(self._draft_changed)
+        self._title.textEdited.connect(self._edit_title)
+        self._change_operation()
+
+    def _build_operation_tab(self) -> QWidget:
+        self._operation = ChoiceField()
+        self._x = ChoiceField()
+        self._x.setObjectName("computeXChannel")
+        self._x_badges = BadgeRowDelegate(self._x)
+        self._x.setItemDelegate(self._x_badges)
+        self._channels = _CheckFilterButton[int](
+            ui_text("data_preview.all_channels"), "data_preview.filter_none_channels", ui_text("compute.channels"),
+        )
+        self._x_label = make_label(ui_text("compute.x"), "label")
+        form = FormGrid(vertical_spacing=8)
+        form.add_row(ui_text("compute.operation_name"), self._operation)
+        form.add_row(ui_text("compute.channels"), self._channels)
+        form.add_row(self._x_label, self._x)
+        self._x_hint = make_label(ui_text("compute.x_hint"), "status")
+        self._x_hint.setWordWrap(True)
+        form.add_span(self._x_hint)
+        method = ChoiceField([(ui_text(f"compute.normalize_{key}"), key) for key in ("max", "minmax")])
+        reduce = ChoiceField([(ui_text(f"bar.reduce_{key}"), key)
+                              for key in ("mean", "median", "min", "max", "first", "last")]
+                             + [(ui_text("bar.std"), "std"), (ui_text("bar.sem"), "sem")])
+        order, window = QLineEdit(), QLineEdit()
+        for field in (order, window):
+            field.setValidator(QRegularExpressionValidator(QRegularExpression(r"[+-]?[0-9]+"), field))
+        self._parameters: dict[str, tuple[QWidget, ChoiceField | QLineEdit]] = {}
+        for name, field in (("method", method), ("how", reduce), ("order", order), ("window", window)):
+            label = make_label(ui_text(f"compute.param_{name}"), "label")
+            form.add_row(label, field)
+            self._parameters[name] = (label, field)
+        return self._tab(form)
+
+    def _build_formula_tab(self) -> QWidget:
+        self._formula = QPlainTextEdit()
+        self._formula.setObjectName("computeFormula")
+        self._formula.setPlaceholderText("c1 / max(c1)")
+        self._formula.setTabChangesFocus(True)
+        self._formula.setFixedHeight(76)
+        self._insert_channel = make_action_button(ui_text("compute.insert_channel"), compact=True)
+        self._insert_channel.setMenu(QMenu(self._insert_channel))
+        functions = make_action_button(ui_text("compute.functions"), compact=True)
+        functions.setAccessibleName(ui_text("compute.functions_accessible"))
+        functions.setMenu(self._function_menu(functions))
+        self._formula_status = make_label("", "status")
+        self._formula_status.setWordWrap(True)
+        self._formula_status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self._formula_status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        form = FormGrid(vertical_spacing=8)
+        form.add_row(ui_text("compute.expression"), self._formula)
+        form.add_row(None, make_input_row((self._insert_channel, 1), (functions, 1)))
+        form.add_span(self._formula_status)
+        return self._tab(form)
+
+    @staticmethod
+    def _tab(form: FormGrid) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.addLayout(form)
+        layout.addStretch(1)
+        return tab
+
+    def _function_menu(self, parent: QWidget) -> QMenu:
+        menu = QMenu(parent)
+        examples = menu.addMenu(ui_text("compute.examples"))
+        for text in _EXAMPLES:
+            examples.addAction(text).triggered.connect(lambda _checked=False, value=text: self._insert(value))
+        menu.addSeparator()
+        functions = formula_functions()
+        for first, last in (("a", "f"), ("g", "l"), ("m", "r"), ("s", "z")):
+            section = menu.addMenu(f"{first.upper()}–{last.upper()}")
+            for name, (minimum, maximum) in sorted(functions.items()):
+                if first <= name[0] <= last:
+                    count = str(minimum) if minimum == maximum else f"{minimum}–{maximum}"
+                    action = section.addAction(ui_text("compute.function_entry", name=name, count=count))
+                    action.triggered.connect(lambda _checked=False, value=name: self._insert(f"{value}()", inside=True))
+        return menu
+
+    def _insert(self, text: str, *, inside: bool = False):
+        cursor = self._formula.textCursor()
+        cursor.insertText(text)
+        if inside:
+            cursor.movePosition(QTextCursor.MoveOperation.PreviousCharacter)
+        self._formula.setTextCursor(cursor)
+        self._formula.setFocus()
+
+    def set_operations(self, operations: Sequence[ComputeOperationItem]):
+        """设置计算清单，保留仍可用的选择。"""
+        self._operations = {item["name"]: item for item in operations if item["name"] in _OPERATIONS}
+        choices = [(ui_text(f"compute.op_{name}"), name) for name in self._operations]
+        current = self._operation.currentData()
+        self._operation.set_choices(choices, current if current in self._operations else next(iter(self._operations), None))
+        for item in self._operations.values():
+            for parameter in item["parameters"]:
+                name = parameter["name"]
+                if name in self._parameters and "default" in parameter:
+                    _, field = self._parameters[name]
+                    value = parameter["default"]
+                    if isinstance(field, ChoiceField):
+                        field.set_value(value)
+                    else:
+                        field.setText("" if value is None else str(value))
+        self._change_operation()
+
+    def set_mode(self, mode: Literal["operation", "formula"]) -> None:
+        """切换计算页签，保留各页已填写的参数。"""
+        self._mode.setCurrentIndex(0 if mode == "operation" else 1)
+
+    def set_operation(self, name: str) -> None:
+        """按登记名预选算子，保留页签和参数草稿。"""
+        if name in self._operations:
+            self._operation.set_value(name)
+
+    def set_source(
+        self, dataset: DatasetOption, samples: Sequence[SampleItem], channels: Sequence[ChannelItem], *,
+        selected_samples: Sequence[int] | None = None,
+    ):
+        """绑定数据集和样品范围。通道列表由接线层按当前范围投影。"""
+        self._dataset_id = dataset["id"]
+        self._samples = None if selected_samples is None else list(selected_samples)
+        names = {sample["id"]: sample["name"] for sample in samples}
+        chosen = list(names) if self._samples is None else self._samples
+        self._has_samples = bool(chosen)
+        self.set_dataset_name(dataset["name"])
+        scope = ui_count("compute.sample_count", len(chosen))
+        if self._samples is None:
+            scope = ui_text("compute.all_samples", count=len(chosen))
+        self._scope.setText(scope)
+        self._scope.setToolTip(plain_tooltip("\n".join(names[id_] for id_ in chosen if id_ in names)))
+        choices = {channel["id"]: BadgeLabel(f'c{channel["id"]}', channel["unit"]) for channel in channels}
+        self._channels.set_options(choices, reset=True)
+        self._channel_order = list(choices)
+        x = self._x.currentData()
+        self._x.set_choices([(ui_text("compute.choose_x"), None), *[(label.text, key) for key, label in choices.items()]],
+                            x if x in choices else None)
+        self._x_badges.fit_badges(choices.values())
+        for row, label in enumerate(choices.values(), start=1):
+            self._x.setItemData(row, label, BADGE_LABEL_ROLE)
+            self._x.setItemData(row, plain_tooltip(label.text), Qt.ItemDataRole.ToolTipRole)
+        menu = self._insert_channel.menu()
+        if menu is not None:
+            menu.clear()
+            for channel, label in choices.items():
+                menu.addAction(label.text).triggered.connect(lambda _checked=False, id_=channel: self._insert(f"c{id_}"))
+        self._insert_channel.setEnabled(bool(choices))
+        self._formula_changed()
+
+    def set_dataset_name(self, name: str):
+        """只更新显示名称，保留计算草稿、样品范围和当前预览。"""
+        self._source.set_full_text(name)
+
+    def set_formula_check(self, text: str, check: FormulaCheckValues):
+        """回填当前公式的诊断、通道和默认列标题；过期的检查结果直接丢弃。"""
+        if text != self._formula.toPlainText() or self._mode.currentIndex() != 1:
+            return
+        self._check = check
+        diagnostic = check["diagnostic"]
+        self._highlight(diagnostic)
+        details = "\n".join(ui_text("compute.missing_channels", sample=item["name"],
+                                    channels=", ".join(f"c{n}" for n in item["channels"]))
+                            for item in check["missing"])
+        if diagnostic is not None:
+            message = diagnostic["message"]
+        elif details:
+            message = details.splitlines()[0]
+            if len(check["missing"]) > 1:
+                message = ui_count("compute.missing_samples", len(check["missing"]))
+        else:
+            message = ""
+        self._set_formula_status(message, details or message)
+        self._sync_controls()
+
+    def _highlight(self, diagnostic: FormulaDiagnosticValues | None):
+        ranges = []
+        if diagnostic is not None and diagnostic["start"] is not None and diagnostic["end"] is not None:
+            text = self._formula.toPlainText()
+            start = len(text[:diagnostic["start"]].encode("utf-16-le")) // 2
+            end = len(text[:diagnostic["end"]].encode("utf-16-le")) // 2
+            if end > start:
+                cursor = self._formula.textCursor()
+                cursor.setPosition(start)
+                cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+                formatting = QTextCharFormat()
+                formatting.setUnderlineStyle(QTextCharFormat.UnderlineStyle.WaveUnderline)
+                formatting.setUnderlineColor(QColor("#9f2d20"))
+                highlight = QTextEdit.ExtraSelection()
+                highlight.cursor = cursor
+                highlight.format = formatting
+                ranges.append(highlight)
+        self._formula.setExtraSelections(ranges)
+
+    def _set_formula_status(self, text: str, details: str = ""):
+        self._formula_status.setText(text)
+        self._formula_status.setToolTip(plain_tooltip(details))
+        self._formula_status.setProperty("level", "error" if text else "")
+        style = self._formula_status.style()
+        style.unpolish(self._formula_status)
+        style.polish(self._formula_status)
+        self._formula_status.setVisible(bool(text))
+
+    def _formula_changed(self):
+        self._check = None
+        self._highlight(None)
+        self._set_formula_status("")
+        self._draft_changed()
+        text = self._formula.toPlainText()
+        if self._mode.currentIndex() == 1 and self._dataset_id is not None and text.strip():
+            samples = None if self._samples is None else self._samples.copy()
+            self.formula_check_requested.emit(self._dataset_id, samples, text)
+
+    def _change_mode(self):
+        self._formula_changed()
+
+    def _change_channels(self):
+        selected = self._channels.selected()
+        self._channel_order = [channel for channel in self._channel_order if channel in selected]
+        self._channel_order.extend(sorted(selected.difference(self._channel_order)))
+        self._draft_changed()
+
+    def _change_operation(self):
+        item = self._operations.get(self._operation.currentData())
+        needs_x = item is not None and item["needs_x"]
+        for widget in (self._x, self._x_label, self._x_hint):
+            widget.setVisible(needs_x)
+        active = {parameter["name"] for parameter in item["parameters"]} if item else set()
+        for name, (label, field) in self._parameters.items():
+            label.setVisible(name in active)
+            field.setVisible(name in active)
+        self._draft_changed()
+
+    def _operation_values(self) -> OperationComputeValues | None:
+        item = self._operations.get(self._operation.currentData())
+        if item is None:
+            return None
+        x = self._x.currentData() if item["needs_x"] else None
+        channels = [channel for channel in self._channel_order if channel != x]
+        if not channels or (item["needs_x"] and x is None):
+            return None
+        params: dict[str, ComputeParameterValue] = {}
+        for parameter in item["parameters"]:
+            name = parameter["name"]
+            if name not in self._parameters:
+                return None
+            _, field = self._parameters[name]
+            if isinstance(field, ChoiceField):
+                if not field.has_enabled_selection():
+                    return None
+                params[name] = field.currentData()
+            else:
+                if not field.hasAcceptableInput():
+                    return None
+                try:
+                    params[name] = int(field.text())
+                except ValueError:
+                    return None
+        return {"kind": "operation", "name": item["name"], "channels": channels, "x": x, "params": params}
+
+    def _values(self) -> ComputeFormValues | None:
+        if self._dataset_id is None or not self._has_samples:
+            return None
+        step: OperationComputeValues | FormulaComputeValues | None
+        if self._mode.currentIndex() == 1:
+            if self._check is None or not self._check["ok"]:
+                return None
+            step = {"kind": "formula", "text": self._formula.toPlainText()}
+        else:
+            step = self._operation_values()
+        if step is None:
+            return None
+        title_mode = self._title_mode.currentData()
+        title = None
+        if title_mode == "custom":
+            title = self._title.text()
+            if not title.strip():
+                return None
+        elif title_mode == "none":
+            title = ""
+        samples = None if self._samples is None else self._samples.copy()
+        return {"dataset": self._dataset_id, "samples": samples, "step": step, "title": title}
+
+    def _sync_controls(self):
+        title_mode = self._title_mode.currentData()
+        suggestion = self._check["default_title"] if self._check is not None else None
+        title_text = self._title_draft if title_mode == "custom" else ""
+        if self._title.text() != title_text:
+            with QSignalBlocker(self._title):
+                self._title.setText(title_text)
+        self._title.setReadOnly(title_mode != "custom")
+        self._title.setEnabled(title_mode != "none")
+        placeholder = "" if title_mode == "none" else suggestion or ui_text("compute.title_auto_hint")
+        self._title.setPlaceholderText(placeholder)
+        self._title.setToolTip(plain_tooltip(placeholder))
+        current = self._values()
+        self._preview_button.setEnabled(current is not None and not self._busy)
+        self._create_button.setEnabled(current is not None and current == self._confirmed and not self._busy)
+
+    def _draft_changed(self):
+        if self._confirmed is not None:
+            self._confirmed = None
+            self._result_rows = 0
+            self._result_preview.clear()
+            self._nonfinite.hide()
+        self._sync_controls()
+
+    def _edit_title(self, text: str):
+        self._title_draft = text
+        self._draft_changed()
+
+    def set_busy(self, busy: bool):
+        """计算期间禁用试算和创建；动作失败时保留当前草稿。"""
+        self._busy = busy
+        self._sync_controls()
+
+    def _request_preview(self):
+        values = self._values()
+        if values is not None and self._preview_button.isEnabled():
+            self.preview_requested.emit(values)
+
+    def _request_create(self):
+        values = self._values()
+        if values is not None and self._create_button.isEnabled():
+            self.create_requested.emit(values)
+
+    def set_preview(self, values: ComputeFormValues, preview: ComputePreviewValues):
+        """确认草稿对应的试算，默认显示全部样品的输入与结果通道。
+
+        公式使用即时检查返回的通道清单，内置算子还显示参与计算的 X。
+        右栏筛选只变更显示范围，创建使用确认时的计算草稿。
+        """
+        if values != self._values():
+            return
+        self._confirmed = values
+        columns = preview["columns"]
+        rows = preview["rows"]
+        positions = {(column["sample"], column["channel"]): i for i, column in enumerate(columns)}
+        step = values["step"]
+        if step["kind"] == "operation":
+            inputs = set(step["channels"])
+            if step["x"] is not None:
+                inputs.add(step["x"])
+        else:
+            assert self._check is not None  # 当前公式只有通过检查才可试算。
+            inputs = set(self._check["channels"])
+        self._result_rows = preview["row_count"]
+        self._result_preview.replace(
+            columns, len(rows), lambda row, sample, channel: rows[row][positions[sample, channel]],
+            input_channels=inputs,
+        )
+        self._table.scrollToTop()
+        QTimer.singleShot(0, self, lambda: self._reveal_result() if self._confirmed is values else None)
+        nonfinite = preview["nonfinite"]
+        self._nonfinite.setText(ui_count("compute.nonfinite", sum(item["rows"] for item in nonfinite),
+                                         samples=len(nonfinite)))
+        self._nonfinite.setToolTip(plain_tooltip("\n".join(ui_count("compute.nonfinite_sample", item["rows"],
+                                                                    sample=item["name"]) for item in nonfinite)))
+        self._nonfinite.setVisible(bool(nonfinite))
+        self._sync_controls()
+
+    def _sync_result_preview(self):
+        shown_rows = self._result_preview.rows
+        shown_columns = len(self._result_preview.visible_columns)
+        self._content.setCurrentWidget(self._table if shown_rows and shown_columns else self._empty)
+        if self._confirmed is None:
+            self._empty.setText(ui_text("compute.preview_hint"))
+            self._result_status.clear()
+            self._result_status.setToolTip("")
+            return
+        self._empty.setText(ui_text("data_preview.empty_selection" if shown_rows else "data_preview.empty_dataset"))
+        self._result_status.setText(ui_text(
+            "compute.preview_rows", shown=shown_rows if shown_columns else 0, total=self._result_rows,
+            columns=shown_columns, total_columns=len(self._result_preview.columns),
+        ))
+        self._result_status.setToolTip(ui_text("compute.preview_filter_hint"))
+
+    def _reveal_result(self):
+        """首次展示时仅在首个结果列超出当前视野的情况下定位。"""
+        model = self._table.model()
+        header = self._table.horizontalHeader()
+        for i, column in enumerate(self._result_preview.visible_columns):
+            if column.get("is_result") and model is not None:
+                left = header.sectionViewportPosition(i)
+                if left < 0 or left + header.sectionSize(i) > self._table.viewport().width():
+                    self._table.scrollTo(model.index(0, i), QAbstractItemView.ScrollHint.PositionAtCenter)
+                break

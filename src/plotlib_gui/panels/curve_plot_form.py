@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from inspect import signature
 from typing import cast
 
-from PySide6.QtCore import QSignalBlocker, Qt, Signal
+from PySide6.QtCore import QSignalBlocker, QSize, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QFrame,
@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -218,6 +219,14 @@ class _LayerEditor(QWidget):
         self.changed.emit()
 
 
+class _LayerOrder(QListWidget):
+    """让图层清单按字体和行高显示约三行。"""
+
+    def sizeHint(self) -> QSize:
+        row_height = max(28, self.fontMetrics().height() + 4, self.sizeHintForRow(0))
+        return QSize(super().sizeHint().width(), row_height * 3 + 2 * self.frameWidth())
+
+
 class LayerList(QWidget):
     """编辑一组有序图层及各图层的通道与映射。"""
     changed = Signal(list)
@@ -228,10 +237,10 @@ class LayerList(QWidget):
         self._channels: list[ChannelItem] = []
         self._editors: list[_LayerEditor] = []
 
-        self._rows = QListWidget()
+        self._rows = _LayerOrder()
         self._rows.setObjectName("layerOrder")
         self._rows.setAccessibleName(ui_text("layer.order"))
-        self._rows.setFixedHeight(89)
+        self._rows.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._rows.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._rows.currentRowChanged.connect(self._select_layer)
 
@@ -525,8 +534,8 @@ class CurvePlotForm(EditDialog[BatchEditTargetValues]):
         buttons.addWidget(self._plot)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 24, 24, 24)
-        layout.setSpacing(16)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(8)
         self._heading = make_label(ui_text("curve.title"), "heading")
         layout.addWidget(self._heading)
         layout.addLayout(top)

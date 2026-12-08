@@ -14,8 +14,8 @@ import scipy as sp
 from plotlib.dataloader import Dataloader
 from plotlib.plotter import DataPlotter
 from plotlib.dataset import DataSet
-from plotlib.processor import DataProcessLayer as DPL
-from plotlib.processor import DataTransformer as DT
+from plotlib.selection import select
+from plotlib.compute import ResultColumns, group_views, merge, merge_groups, norm, sample_views
 from plotlib.formatters import make_axes_formatter, make_legend_formatter, make_scatter_formatter
 from plotlib.plot_spec import AxesFormatter, AxisStyle, Layer, LegendStyle, ScatterStyle
 from plotlib.group import Group
@@ -83,19 +83,17 @@ def Group_lines_formatter(lines):
 
 
 # ============================================================
-# 使用 Group.apply() 按组计算
+# 按组计算：group_views 逐组给出样品，merge_groups 组成新数据集
 # ============================================================
 
 
-def rev_camp(*slices):
+def rev_camp(first, second):
     """
-    组内第二个样品除以第一个样品（电导率实部、虚部），频率取第一个样品的。
-    按行配对：要求组内各样品的频率点相同、按行对齐，否则相除的不是同一频率。
+    组内第二个样品除以第一个样品（电导率实部、虚部）。
+    按行配对：要求组内各样品的频率点相同、按行对齐，否则相除的不是同一频率；
+    merge_groups(x=频率通道) 会检查这一点，并把频率放在结果的通道 0。
     """
-    camp = slices[1].data[:,:2] / slices[0].data[:,:2]
-    freq = slices[0].data[:,2].reshape(-1, 1)  # 假设频率在第三列
-    camp_with_freq = np.hstack((camp, freq))
-    return camp_with_freq
+    return second.values / first.values
 
 
 
@@ -146,25 +144,23 @@ def main(path=None, show=True):
 
 
 
-    RevCampdata_v2 = groups.apply(
-        rev_camp,
-        select=("Conductivity'(S/cm)", "Conductivity''(S/cm)", "Frequency(Hz)"),
-    )
+    # 每组：第二个样品 / 第一个样品；频率放在通道 0，两个比值在通道 1、2（比值无量纲，单位写明是哪个比值）
+    conductivity = select(data, "Conductivity'(S/cm)", "Conductivity''(S/cm)")
+    ratios = {name: rev_camp(*members) for name, members in group_views(conductivity, groups)}
+    RevCampdata_v2 = merge_groups(conductivity, groups, ratios, x=dataRowNum_unit1,
+                                  units=("Conductivity' ratio", "Conductivity'' ratio"), label=rev_camp)
 
     RevCampdata_v2_pltsubsyy = DataPlotter(
         dataset=RevCampdata_v2,
-        channel_x=2,
-        channel_y=1,
+        channel_x=0,
+        channel_y=2,
     ).plot(formatters=AxesFormatter(axes=NegLog_formatter))
 
 
 
-    Selected_data = DPL(dataset=data).select("Conductivity'(S/cm)", "Conductivity''(S/cm)").Selected_data
-    Conductivity = DataSet()
-    for dataslice in Selected_data:
-        conductivity_slice = DT(dataslice).Norm(extended=False,norm_unit='|C|(S/cm)')
-        Conductivity.expandata(conductivity_slice)
-    data = data.expandata(Conductivity).sort_columns()
+    # 每个样品的 |C|：merge 保留全部原通道，|C| 追加为通道 9
+    norms = {s.id: norm(s.values) for s in sample_views(conductivity)}
+    data = merge(conductivity, norms, units='|C|(S/cm)', label='norm')
     Conductivity_pltliner1 = DataPlotter(
         dataset=data,
         channel_x = 0,
@@ -174,17 +170,12 @@ def main(path=None, show=True):
 
 
 
-    Selected_data = DPL(dataset=data).select("Tan(Delta)","Frequency(Hz)").Selected_data
-    f_delta_peak = DataSet()
-    for dataslice in Selected_data:
-        # 结果的名字用原样品名、单位写明两个计算结果（柱状图的图例就是这两个单位）；
-        # 不写时自动命名为 Results_0_of_样品名、unitless_0 / unitless_1
-        f_delta_peak_slice = DT(dataslice).apply(
-            func=f_peak,
-            extended=False,
-            naming_func=lambda: {'names': [dataslice.names[0]] * 2, 'units': ['Peak tan δ', 'Peak frequency (Hz)']},
-        )
-        f_delta_peak.expandata(f_delta_peak_slice)
+    # 结果的名字默认是原样品名，单位写明两个计算结果（柱状图的图例就是这两个单位）；
+    # 每个样品的峰数不同，用 extract 只留结果列，没检出峰的样品也保留（全是 NaN）
+    tan_delta = select(data, "Tan(Delta)", "Frequency(Hz)")
+    peaks = {s.id: ResultColumns(f_peak(s.values), units=('Peak tan δ', 'Peak frequency (Hz)'))
+             for s in sample_views(tan_delta)}
+    f_delta_peak = merge(tan_delta, peaks, mode='extract')
 
     # 全部样品都没有检出峰时，下面的汇总图和柱状图没有数据可画。
     if not np.isfinite(f_delta_peak.data).any():

@@ -69,20 +69,63 @@ API 参考
    dataset.Column
    dataset.ColumnList
 
-选择与计算
-----------
+选择
+----
+
+从 :func:`select` 得到 :class:`Selection`，保留源数据集及所选列的顺序。
+按样品号、通道标题和列位置选择的示例见 :doc:`data`。
 
 .. autosummary::
    :toctree: generated
    :nosignatures:
 
-   DataProcessLayer
-   DataTransformer
+   select
+   Selection
 
-``DataTransformer`` 命名回调的返回值（一个 TypedDict，不列出继承自 dict 的方法）：
+计算与归并
+----------
 
-.. autoclass:: plotlib.processor.TransformMetadata
-   :no-members:
+用样品视图编写自己的计算，或通过登记名调用算子。两种用法都能把结果归并为新数据集。
+以下逐列算子也可从 ``plotlib.compute`` 直接导入，参数为数组。若需要按样品取通道、生成列标题并归并结果，
+使用 :func:`run_operation`。
+
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   sample_views
+   group_views
+   compute.SampleView
+   ResultColumns
+   merge
+   merge_groups
+   norm
+   compute.normalize
+   compute.smooth
+   compute.derivative
+   compute.reduce_columns
+   reduce_groups
+   run_operation
+   operations
+   register_operation
+   OperationSpec
+
+公式
+----
+
+:func:`run_formula` 为每个样品追加一个结果通道。
+:func:`parse_formula` 可在计算前检查表达式。用 :func:`formula_functions`
+查看支持的函数及其最少、最多参数个数。
+
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   run_formula
+   parse_formula
+   Formula
+   FormulaError
+   formula_functions
 
 分组
 ----

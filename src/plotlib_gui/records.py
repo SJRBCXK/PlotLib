@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from plotlib.backends.matplotlib_backend import MatplotlibFigures
     from plotlib.backends.plotly_backend import PlotlyFigures, PlotlyPages
 
-from .requests import PlotRequest
+from .requests import ComputeRequest, PlotRequest
 
 
 # ============================================================================
@@ -33,13 +33,15 @@ class FileSource:
 
 @dataclass(frozen=True)
 class DerivedSource:
-    """记录派生数据集的父条目编号及处理说明。
+    """记录派生数据集的父条目编号、处理说明和计算配方。
 
     父条目删除后，派生数据仍由自己的条目持有。目录用保留的父编号提示来源。
+    ``compute`` 是算出这个数据集的计算设置（重排得到的为 None）；数据算完就固定，打开工程时不按它重算。
     """
 
     parent_id: int
-    description: str        # 如「归一化」「分组计算：rev_camp」
+    description: str        # 如「重排」「计算：归一化」「公式：c1 / max(c1)」
+    compute: ComputeRequest | None = None
 
 
 type DatasetSource = FileSource | DerivedSource
@@ -60,6 +62,30 @@ class DatasetEntry:
     dataset: DataSet
     schemes: dict[str, Group]
     source: DatasetSource
+
+
+@dataclass(frozen=True)
+class ComputePreview:
+    """
+    计算的试算结果（`~plotlib_gui.session.Session.preview_compute`），不登记进 Session。
+
+    Attributes
+    ----------
+    dataset : DataSet
+        用完整输入算出的数据集。使用同一份设置和不变的输入提交内置算子或公式时，可得到相同结果。
+    new_columns : tuple of int
+        计算产生的列在 *dataset* 里的位置：追加方式是各样品接在自己原通道后面的那些，提取方式是全部。
+    sample_rows : tuple of (int, int)
+        ``(样品号, 行数)``：每个样品实际的结果行数，按样品在 *dataset* 里的顺序；超出的行是和别的样品拼接时补的空行。
+    nonfinite : tuple of (int, int)
+        ``(样品号, 行数)``：实际结果中至少一列新增通道出现 NaN 或无穷大的行数；
+        同行只计一次，只列有非有限值的样品。
+    """
+
+    dataset: DataSet
+    new_columns: tuple[int, ...]
+    sample_rows: tuple[tuple[int, int], ...]
+    nonfinite: tuple[tuple[int, int], ...]
 
 
 # ============================================================================

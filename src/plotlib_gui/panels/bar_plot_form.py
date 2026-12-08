@@ -457,8 +457,8 @@ class BarPlotForm(EditDialog[BatchEditTargetValues]):
         buttons.addWidget(self._plot)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 24, 24, 24)
-        layout.setSpacing(16)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(8)
         self._heading = make_label(ui_text("bar.title"), "heading")
         layout.addWidget(self._heading)
         layout.addLayout(top)

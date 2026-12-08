@@ -14,9 +14,10 @@ from plotlib import DataPlotter
 from plotlib.plot_spec import (AxisStyle, BarStyle, ColorbarStyle, FrameStyle, Layer, LegendStyle, LineStyle,
                                ScatterMap, TickStyle)
 from plotlib_gui import view_types
-from plotlib_gui.forms import (bar_request, bar_values, curve_request, curve_values, initial_bar_values,
-                               initial_curve_values)
-from plotlib_gui.requests import BarRequest, CurveRequest, PlotAppearanceSettings
+from plotlib_gui.forms import (bar_request, bar_values, compute_request, compute_values, curve_request, curve_values,
+                               initial_bar_values, initial_curve_values)
+from plotlib_gui.requests import (BarRequest, ComputeRequest, CurveRequest, FormulaStep, OperationStep,
+                                  PlotAppearanceSettings)
 from plotlib_gui.session import Session
 
 FULL_APPEARANCE = PlotAppearanceSettings(
@@ -238,6 +239,27 @@ def test_invalid_values_raise_value_error():
     for convert, request, message in to_values:
         with pytest.raises(ValueError, match=message):
             convert(request)
+
+
+def test_compute_requests_round_trip_through_form_values():
+    """计算设置 ↔ 计算表单值：两种计算、样品全部或指定顺序、标题三种写法都原样往返；参数按填写顺序；
+    不认识的计算方式报错。"""
+    requests = [
+        ComputeRequest(1, None, OperationStep('normalize', channels=(2, 1))),
+        ComputeRequest(2, (3, 0), OperationStep('smooth', channels=(1,), params=(('window', 7),)), title='V 平滑'),
+        ComputeRequest(3, None, OperationStep('derivative', channels=(1,), x=0), title=''),
+        ComputeRequest(4, (1,), FormulaStep('c1 / max(c1)')),
+    ]
+    for request in requests:
+        values = compute_values(request)
+        assert compute_request(values) == request
+    assert compute_values(requests[1]) == {
+        'dataset': 2, 'samples': [3, 0], 'title': 'V 平滑',
+        'step': {'kind': 'operation', 'name': 'smooth', 'channels': [1], 'x': None, 'params': {'window': 7}}}
+    assert compute_values(requests[3])['step'] == {'kind': 'formula', 'text': 'c1 / max(c1)'}
+    values = compute_values(requests[0])
+    with pytest.raises(ValueError, match='kind'):
+        compute_request({**values, 'step': {**values['step'], 'kind': 'script'}})  # type: ignore[typeddict-item]
 
 
 def test_form_types_match_library_fields():

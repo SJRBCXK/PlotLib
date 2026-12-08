@@ -27,7 +27,7 @@ from plotlib.dataset import DataSet
 from plotlib.errors import PlotlibValueError
 from plotlib.group import Group
 from plotlib.plot_spec import BarStyle, CurveKind, Layer, LineStyle
-from plotlib.processor import Reduction
+from plotlib.compute import Reduction
 
 
 def plan(dataset, config=None, *, channel_x=0, channel_y=1, kind: CurveKind = 'line',

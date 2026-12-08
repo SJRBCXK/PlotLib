@@ -8,7 +8,9 @@
 - ``curve_values`` / ``bar_values``：重开设置窗口时，把设置转回表单的值，交给表单的 ``set_values`` 回填；
 - ``initial_curve_values`` / ``initial_bar_values``：首次打开、没有设置可以回填时，按库的默认值和数据集的通道给出完整的值；
 - ``figure_patch``、``figure_ref``：单图编辑窗口提交的局部修改和图的身份 → 库的 ``FigurePatch``、``FigureRef``
-  （回填方向在 ``views.figure_edit_view``）。
+  （回填方向在 ``views.figure_edit_view``）；
+- ``compute_request`` / ``compute_values``：计算窗口的表单值 ↔ 计算设置（``ComputeRequest``），交给
+  ``Session.preview_compute``、``Session.compute_dataset``。
 
 嵌套样式（坐标轴、线、边框、图例、刻度、柱样式）的键与库样式类的字段同名，用一对通用函数按字段名转换
 （``_style`` / ``_style_values``），只有几处特例手写。字段名是否一致由 ``tests/gui/test_gui_forms.py`` 的防漂移测试保证。
@@ -40,9 +42,11 @@ from plotlib.plot_spec import (AxisStyle, BarStyle, ColorbarStyle, CurveKind, Fi
                                LegendStyle, LineStyle, ScatterMap, ScatterStyle, TickStyle)
 
 from .errors import DesktopValueError
-from .requests import BarRequest, CurveRequest, PlotAppearanceSettings
+from .requests import (BarRequest, ComputeRequest, CurveRequest, FormulaStep, OperationStep,
+                       PlotAppearanceSettings)
 from .view_types import (AppearanceValues, AxisValues, BarFormValues, BarSeriesStyleEntry, BarStyleValues,
-                         ColorbarValues, CurveFormValues, FigureEditPatchValues, FigureKindValue, FigureRefValues,
+                         ColorbarValues, ComputeFormValues, CurveFormValues, FormulaComputeValues,
+                         OperationComputeValues, FigureEditPatchValues, FigureKindValue, FigureRefValues,
                          LayerValues, ScatterMapValues)
 
 # 表单不开放的字段：设置里有值时转不回表单（界面按样品和分组配色，不给单条线指定颜色）
@@ -259,6 +263,44 @@ def _edit_style[S](cls: type[S], values: Mapping[str, Any]) -> S:
 def _tuplify_all(value: Any) -> Any:
     """list → tuple，tuple 原样；和 `_tuplify` 不同，两端都空的范围也保留成 ``(None, None)``。"""
     return tuple(value) if isinstance(value, list) else value
+
+
+# ============================================================================
+# 计算窗口的草稿与会话请求
+# ============================================================================
+
+def compute_request(values: ComputeFormValues) -> ComputeRequest:
+    """将草稿转为计算请求，保留样品、通道及参数顺序。
+
+    公式原文原样带入。None 表示全部样品或自动标题，空标题由空字符串表示。
+    这里只转换数据结构，参数值在计算时校验。
+    """
+    step = values['step']
+    computed: OperationStep | FormulaStep
+    if step['kind'] == 'operation':
+        computed = OperationStep(name=step['name'], channels=tuple(step['channels']), x=step['x'],
+                                 params=tuple(step['params'].items()))
+    elif step['kind'] == 'formula':
+        computed = FormulaStep(text=step['text'])
+    else:
+        raise DesktopValueError('error.form.option_invalid', field='ComputeFormValues.step.kind',
+                                value=step['kind'], choices="'operation', 'formula'")
+    samples = values['samples']
+    return ComputeRequest(dataset_id=values['dataset'], samples=None if samples is None else tuple(samples),
+                          step=computed, title=values['title'])
+
+
+def compute_values(request: ComputeRequest) -> ComputeFormValues:
+    """从已记录的计算请求恢复界面草稿，保留自动标题与显式空标题的区别。"""
+    step = request.step
+    form_step: OperationComputeValues | FormulaComputeValues
+    if isinstance(step, OperationStep):
+        form_step = {'kind': 'operation', 'name': step.name, 'channels': list(step.channels), 'x': step.x,
+                     'params': dict(step.params)}
+    else:
+        form_step = {'kind': 'formula', 'text': step.text}
+    return {'dataset': request.dataset_id, 'samples': None if request.samples is None else list(request.samples),
+            'step': form_step, 'title': request.title}
 
 
 # ============================================================================

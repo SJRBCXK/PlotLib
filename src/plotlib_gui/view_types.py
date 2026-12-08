@@ -109,6 +109,98 @@ class PreviewColumnItem(TypedDict):
     unit: NotRequired[str]
 
 
+type ComputeParameterValue = str | int | float | bool | None
+type ComputeMode = Literal["append", "extract"]
+
+
+class OperationComputeValues(TypedDict):
+    """内置计算的登记名、原通道号与参数。"""
+
+    kind: Literal["operation"]
+    name: str
+    channels: list[int]  # 按用户选择顺序传递。
+    x: int | None
+    params: dict[str, ComputeParameterValue]
+
+
+class FormulaComputeValues(TypedDict):
+    """公式原文，引用的通道由内核解析。"""
+
+    kind: Literal["formula"]
+    text: str
+
+
+class ComputeFormValues(TypedDict):
+    """预览和创建子数据集共用的计算表单。"""
+
+    dataset: int
+    samples: list[int] | None  # None 表示全部样品。列表按所选样品顺序传递。
+    step: OperationComputeValues | FormulaComputeValues
+    title: str | None  # None 使用自动标题；空字符串显式隐藏结果列标题。
+
+
+class ComputeParameterItem(TypedDict):
+    """计算参数的登记名及默认值。缺省 default 表示调用时必须提供。"""
+
+    name: str
+    default: NotRequired[ComputeParameterValue]
+
+
+class ComputeOperationItem(TypedDict):
+    """登记的计算能力。参数标签、选项和控件由前端提供。"""
+
+    name: str
+    needs_x: bool
+    mode: ComputeMode
+    parameters: list[ComputeParameterItem]
+
+
+class FormulaDiagnosticValues(TypedDict):
+    """供输入框显示的库错误。位置从零起算，包含起点，不含终点。"""
+
+    key: str
+    message: str
+    start: int | None
+    end: int | None
+
+
+class FormulaMissingChannelsItem(SampleItem):
+    """指定样品缺少的原通道号。"""
+
+    channels: list[int]
+
+
+class FormulaCheckValues(TypedDict):
+    """当前公式在所选样品上的即时检查结果。"""
+
+    ok: bool
+    diagnostic: FormulaDiagnosticValues | None
+    channels: list[int]  # 解析成功后给出引用的原通道号。
+    missing: list[FormulaMissingChannelsItem]
+    default_title: str | None  # 公式可用时由库生成。
+
+
+class ComputePreviewColumnItem(PreviewColumnItem):
+    """复用样品与通道表头，并注明此列是否由计算产生。"""
+
+    is_result: bool
+
+
+class ComputeNonfiniteItem(SampleItem):
+    """完整试算中该样品的结果列出现非有限值的行数。"""
+
+    rows: int
+
+
+class ComputePreviewValues(TypedDict):
+    """完整试算的表格节选与非有限值统计。"""
+
+    columns: list[ComputePreviewColumnItem]
+    rows: list[list[int | float | complex | None]]  # 按行排列，列顺序与表头相同。
+    row_count: int  # 完整表格的行数，用来区分已显示和总行数。
+    nonfinite: list[ComputeNonfiniteItem]
+
+
 class ResultExportSelection(TypedDict):
     """目录批量导出的顺序与范围。按批次导出时图键为 None。"""
     scope: ExportScope

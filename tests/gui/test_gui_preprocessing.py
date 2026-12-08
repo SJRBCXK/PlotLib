@@ -111,7 +111,9 @@ def test_reorder_preserves_parent_ids_and_draft_until_success(app):
     dialog._preview.click()
     preview = dialog.findChild(DataPreview)
     assert preview is not None
-    shown = preview._model.data(preview._model.index(0, 0))
+    model = preview._table.model()
+    assert model is not None
+    shown = model.data(model.index(0, 0))
     assert isinstance(shown, str) and float(shown) == 21
     preview.reject()
     dialog._apply_grouping.click()
@@ -330,7 +332,8 @@ def test_group_workbench_previews_checked_samples_and_keeps_other_columns_availa
     preview = dialog.findChild(DataPreview)
     assert preview is not None
     assert preview._sample.selected() == {5, 7} and preview._channel.selected() == {0, 3}
-    model = preview._model
+    model = preview._table.model()
+    assert model is not None
     assert [model.data(model.index(0, col)) for col in range(model.columnCount())] == ["50", "53", "70", "73"]
     preview.set_selected_samples([2])
     assert [model.data(model.index(0, col)) for col in range(model.columnCount())] == ["20", "23"]
@@ -411,7 +414,8 @@ def test_reorder_sample_context_and_space_apply_to_all_selected_in_list_order(ap
         preview_action.trigger()
         preview = dialog.findChild(DataPreview)
         assert preview is not None and preview._sample.selected() == {7, 2}
-        model = preview._model
+        model = preview._table.model()
+        assert model is not None
         assert [model.data(model.index(0, col)) for col in range(model.columnCount())] == ["70", "73", "20", "23"]
         preview.reject()
         app.sendPostedEvents(None, QEvent.Type.DeferredDelete)

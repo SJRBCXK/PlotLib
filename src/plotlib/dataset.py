@@ -19,7 +19,8 @@ def _is_index(value) -> bool:
     """
     *value* 能不能当编号（样品号、列位置）：Python 整数和 NumPy 整数算，``bool``、``np.bool_`` 不算。
 
-    bool 是 int 的子类，``True`` 会被当成 1；各编号入口（`Column`、`Group`、`DataProcessLayer`、`DataTransformer`）共用这条规则。
+    bool 是 int 的子类，``True`` 会被当成 1；各编号入口（`Column`、`Group`、`~plotlib.selection.select`、
+    `~plotlib.compute.SampleView`）共用这条规则。
     """
     return isinstance(value, (int, np.integer)) and not isinstance(value, (bool, np.bool_))
 
@@ -551,10 +552,13 @@ class DataSet():
 
         Examples
         --------
-        >>> impedance = DataSet()
-        >>> for sample in selected:
-        ...     impedance.expandata(DataTransformer(sample).Norm(norm_unit='|Z|(ohm)'))
-        >>> data = data.expandata(impedance).sort_columns()
+        >>> import numpy as np
+        >>> from plotlib import DataSet
+        >>> data = DataSet().form_array(np.array([1., 2.]), ['B'], ['V'], 9)
+        >>> data = data.expandata(DataSet().form_array(np.array([3., 4.]), ['A'], ['V'], 7))
+        >>> data = data.sort_columns()
+        >>> data.sample_idx, data.data.tolist()
+        ([7, 9], [[3.0, 1.0], [4.0, 2.0]])
         """
         self.ensure_updated()           # 校验并更新用于排序的通道号。
         indices = np.column_stack([self.local_idx,self.sample_idx,self.channel_idx])
@@ -675,11 +679,13 @@ class DataSet():
 
         Examples
         --------
-        逐样品计算：每个样品各用一个 `DataTransformer`，结果拼回一个数据集。
+        >>> import numpy as np
+        >>> from plotlib import DataSet
+        >>> dataset = DataSet().form_array(np.array([1., 2.]), ['A'], ['V'], 7)
+        >>> [(sample.names[0], sample.data.shape) for sample in dataset]
+        [('A', (2, 1))]
 
-        >>> norms = DataSet()
-        >>> for sample in dataset:
-        ...     norms.expandata(DataTransformer(sample).Norm(norm_unit='|Z|(ohm)'))
+        需要以原通道号逐样品计算时，用 `~plotlib.compute.sample_views` 取得视图，再用 `~plotlib.compute.merge` 归并结果。
         """
         return self.iter('samples')
     

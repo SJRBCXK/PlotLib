@@ -5,16 +5,22 @@
 文案按默认语言（中文）核对。
 """
 
+from math import isnan
+
 import numpy as np
 
 from conftest import add_groups, write_samples_file
+from plotlib.compute import operations
+from plotlib.dataset import DataSet
 from plotlib.plan import sample_name
-from plotlib_gui.records import DatasetEntry, DerivedSource
-from plotlib_gui.requests import BarRequest, CurveRequest
+from plotlib_gui.records import DatasetEntry, DerivedSource, FileSource
+from plotlib_gui.requests import BarRequest, ComputeRequest, CurveRequest, FormulaStep, OperationStep
 from plotlib_gui.session import Session
 from plotlib_gui.view_types import WindowState
-from plotlib_gui.views import (WindowKey, channel_items, dataset_items, dataset_options, group_items, group_options,
-                               group_planner, preview_column_items, result_items, sample_items)
+from plotlib_gui.views import (WindowKey, channel_items, compute_channel_items, compute_operation_items,
+                               compute_preview_values, dataset_items, dataset_options, formula_check_values,
+                               group_items, group_options, group_planner, preview_column_items, result_items,
+                               sample_items)
 
 UNITS = ["t(s)", "V(V)", "I(A)"]       # 通道 0、1、2
 
@@ -277,3 +283,107 @@ def test_batch_edit_view_and_issues(tmp_path):
         {'ref': {'kind': 'group', 'key': 'A'}, 'target': ('figure',), 'fields': [], 'code': 'figure_missing'},
         {'ref': {'kind': 'sample', 'key': 2}, 'target': ('curve', 2, 'L1'), 'fields': ['label'],
          'code': 'layer_missing', 'queue_index': 3}]
+
+
+# ----------------------------------------------------------------------------
+# D06 计算窗口：计算清单、可选通道、公式检查、预览表格
+# ----------------------------------------------------------------------------
+
+def uneven_dataset():
+    """样品 0（A）有通道 0、1；样品 1（B）有通道 0、1、2；各 2 行。读文件做不出各样品通道数不同的数据集。"""
+    dataset = DataSet()
+    dataset.expandata(DataSet().form_array(np.array([[1.0, 3.0], [2.0, 4.0]]), ['A'] * 2, ['t', 'V'], 0,
+                                           repeat_times=2))
+    dataset.expandata(DataSet().form_array(np.array([[1.0, 5.0, 7.0], [2.0, 6.0, 8.0]]), ['B'] * 3,
+                                           ['t', 'V', 'I'], 1, repeat_times=3))
+    return dataset
+
+
+def test_compute_operation_and_channel_items(tmp_path):
+    """计算清单按登记顺序，给出是否需要 x、归并方式、参数名和默认值（没有默认值的不写 default，x 不算参数）；
+    可选通道是所选样品都有的通道。"""
+    items = {item['name']: item for item in compute_operation_items()}
+    assert list(items) == [name for name in operations()]
+    assert items['derivative'] == {'name': 'derivative', 'needs_x': True, 'mode': 'append', 'parameters': []}
+    assert items['smooth']['parameters'] == [{'name': 'window', 'default': 5}]
+    assert items['reduce'] == {'name': 'reduce', 'needs_x': False, 'mode': 'extract',
+                               'parameters': [{'name': 'how', 'default': 'mean'}]}
+    assert items['norm']['parameters'] == [{'name': 'order', 'default': 2}]
+
+    session = Session()
+    dataset = session.entry(load(session, tmp_path, 'a.csv', 2)).dataset
+    assert compute_channel_items(dataset, None) == channel_items(dataset)
+    uneven = uneven_dataset()
+    assert [item['id'] for item in compute_channel_items(uneven, None)] == [0, 1]       # B 的通道 2 不是共有的
+    assert compute_channel_items(uneven, [1]) == [{'id': 0, 'unit': 't'}, {'id': 1, 'unit': 'V'},
+                                                  {'id': 2, 'unit': 'I'}]
+
+
+def test_formula_check_values_report_errors_as_data():
+    """公式检查不抛异常：写错时给库的错误键、文字和字符位置（定位不了时为 None）；
+    写对时给用到的通道、各样品缺的通道和自动标题（用到数据集里没有的通道时没有标题）。"""
+    uneven = uneven_dataset()
+    assert formula_check_values(uneven, None, 'c1 / max(c1)') == {
+        'ok': True, 'diagnostic': None, 'channels': [1], 'missing': [], 'default_title': 'V / max(V)'}
+    caret = formula_check_values(uneven, None, 'c1 ^ 2')
+    assert caret['diagnostic'] is not None
+    assert (caret['ok'], caret['diagnostic']['key'], caret['diagnostic']['start'], caret['diagnostic']['end']) == (
+        False, 'formula.caret', 0, 6)
+    assert '**' in caret['diagnostic']['message'] and caret['channels'] == [] and caret['default_title'] is None
+    empty = formula_check_values(uneven, None, '  ')
+    assert empty['diagnostic'] is not None
+    assert empty['diagnostic'] == {'key': 'formula.empty', 'message': empty['diagnostic']['message'],
+                                   'start': None, 'end': None}
+    assert formula_check_values(uneven, None, 'c2 + c1') == {
+        'ok': False, 'diagnostic': None, 'channels': [1, 2], 'missing': [{'id': 0, 'name': 'A', 'channels': [2]}],
+        'default_title': 'I + V'}
+    assert formula_check_values(uneven, [1], 'c2 + c1')['ok']                         # 只选 B：不缺
+    assert not formula_check_values(uneven, [], 'c1')['ok']                           # 一个样品也没选：不能算
+    assert formula_check_values(uneven, None, 'c9')['default_title'] is None
+
+
+def test_compute_preview_values_mark_results_and_padding(tmp_path):
+    """预览表格：表头同数据预览，结果列标出来；只取前几行，总行数照实；拼接补的空格是 None，算出来的 NaN 保留；
+    非有限值按样品给出样品名和行数。"""
+    session = Session()
+    dataset_id = load(session, tmp_path, 'a.csv', 2)
+    preview = session.preview_compute(ComputeRequest(dataset_id, None, FormulaStep('1 / c0')))
+    values = compute_preview_values(preview, rows=2)
+    assert values['row_count'] == 5 and len(values['rows']) == 2
+    columns = values['columns']
+    assert [(c['sample'], c['channel'], c['is_result']) for c in columns] == [
+        (0, 0, False), (0, 1, False), (0, 2, False), (0, 3, True),
+        (1, 0, False), (1, 1, False), (1, 2, False), (1, 3, True)]
+    assert columns[3]['title'] == 'S0 · 1 / t(s)'
+    assert values['rows'][1][3] == 1.0 and values['rows'][0][3] == float('inf')
+    assert values['nonfinite'] == [{'id': 0, 'name': 'S0', 'rows': 1}, {'id': 1, 'name': 'S1', 'rows': 1}]
+
+    padded = adopt(session, _padded())
+    shown = compute_preview_values(session.preview_compute(ComputeRequest(padded, None, FormulaStep('c1 * 2'))))
+    assert shown['row_count'] == 3
+    assert shown['rows'] == [[0.0, 1.0, 2.0, 0.0, 7.0, 14.0],
+                             [1.0, 2.0, 4.0, None, None, None],                       # 样品 B 只有 1 行：补的是 None
+                             [2.0, 3.0, 6.0, None, None, None]]
+    nan_result = compute_preview_values(session.preview_compute(ComputeRequest(padded, None, FormulaStep('c1 * nan'))))
+    computed = nan_result['rows'][0][5]
+    assert isinstance(computed, float) and isnan(computed) and nan_result['rows'][1][5] is None   # 算出来的 NaN 保留
+    reduced = compute_preview_values(session.preview_compute(
+        ComputeRequest(padded, None, OperationStep('reduce', channels=(1,)))))
+    assert reduced['rows'] == [[2.0, 7.0]]                                            # 提取：每个样品一行
+
+
+def adopt(session, dataset):
+    """直接把数据集登记成条目（读文件做不出各样品行数、通道数不同的数据集，只在测试里这样做）。"""
+    dataset_id = session._next_dataset_id
+    session.datasets[dataset_id] = DatasetEntry(dataset_id, 'r', dataset, {}, FileSource('r.csv', 0))
+    session._next_dataset_id += 1
+    return dataset_id
+
+
+def _padded():
+    """样品 0 有 3 行、样品 1 只有 1 行：拼接后样品 1 末尾补 2 行 NaN。"""
+    dataset = DataSet()
+    dataset.expandata(DataSet().form_array(np.array([[0.0, 1.0], [1.0, 2.0], [2.0, 3.0]]), ['A'] * 2,
+                                           ['t', 'V'], 0, repeat_times=2))
+    dataset.expandata(DataSet().form_array(np.array([[0.0, 7.0]]), ['B'] * 2, ['t', 'V'], 1, repeat_times=2))
+    return dataset

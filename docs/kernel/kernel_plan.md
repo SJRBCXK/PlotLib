@@ -4,12 +4,12 @@
 > 格式（2026-12-04 用户定，主题 `2026-12-04-plans-tidy`）：一张主表按「提出」日期往下接，新事项只加在末尾，做完不挪位置，只改状态、填完成日期；编号稳定不重用（库 `L`、桌面程序 `D`）；「排期」列是两份计划共用的全局执行序号，没排期的写「—」。长内容放正文，完成后原文归档到当日执行记录。
 > 用词按 `glossary.md`：样品（一次测量）、通道（样品内的列）、分组（若干样品的集合）。
 
-**当前状态（2026-12-07）**：plotlib 2.0.0。L41（单图编辑）、L44（结果容器）、L45（折线无标记和标记颜色）已完成；桌面的 D04（绘图结果编辑）、D31（第三方 GUI 精修 U1～U12）都已经过第三方复验和用户验收。最近一次测试：库、预处理与工具 693 项，桌面程序 117 项。D31 收尾前的顶部原文见 [12-07 归档](kernel_log/2026-12-07.md#内核计划顶部归档d31-收尾前的当前状态下一项原文)。提交状态以 git 为准。
+**当前状态（2026-12-08）**：plotlib 2.0.0。排期 6 完成：L46（计算算子与公式求值）和桌面程序的 D06 计算窗口、D03（派生数据集不继承分组）12-08 经第三方最终复验通过，见[往来索引的已结束主题](../collab/threads.md#已结束的主题)和[验收报告](../reviews/2026-12-08/2026-12-08_D06_L46_acceptance.md)。最近一次测试（第三方 12-08）：全仓 795 项通过，pyright 0 错误。L46 结项前的顶部原文见 [12-08 归档](kernel_log/2026-12-08.md)。
 
 **下一项**：
 
-- ✅ 排期 4：[D32 分组菜单与多分组方案](../gui/gui_plan.md#d32) 和排期 5：[D33 数据集目录的样品与子数据集文件夹](../gui/gui_plan.md#d33) 12-07 验收完成（[D32 复验请求](../collab/threads/2026-12-07.md#group-schemes-review-ready)、[D33 后端交付](../collab/threads/2026-12-07.md#dataset-tree-backend-delivery)），由前端在 GUI 计划结项。
-- 之后的路线参考第三方的[未来规划建议](../reviews/2026-12-06/2026-12-06_roadmap_proposal.md)：D24、D30 → D05、D09 → L42 → L43 → D06、D03 → D02（压轴），L17 插空做。库的条目里排期最近的是 L17（排期 9）。完整顺序看两份计划的「排期」列。
+- 排期 7：[L42](#l42) 视图变换（复用 L46 的计算），先「讲」，用户定后开工。
+- 之后按第三方 12-07 [路线定稿](../reviews/2026-12-07/2026-12-07_roadmap_proposal.md)（用户采纳方案 A）：8 [L43](#l43) 本批追加新图 → 9 D24 + D30 应用层（顺手查 D07）→ 10 D05 + D09 正式导出 → 11 D02 工程文件（压轴）；[L17](#l17) 不占排期，随时插空。完整顺序看两份计划的「排期」列。
 
 ---
 
@@ -53,17 +53,18 @@
 | L37 | 12-01 | 多图层同图叠画 | 后端 | ⏸ 暂停 | — | | 等有明确的科研用例 | [详情](#l37) |
 | L12 | 12-02 | 样品名称自然排序与批量编组：`GroupBuilder` | 后端 | ✅ 完成 | — | 12-02 | 682 | [执行记录](kernel_log/2026-12-02.md#步骤-12groupbuilder样品名称自然排序与批量编组2026-12-02) |
 | L13 | 12-02 | 批量编组续编：`split(start=)`、`next_start` | 后端 | ✅ 完成 | — | 12-02 | 698 | [执行记录](kernel_log/2026-12-02.md#步骤-13批量编组续编2026-12-02) |
-| L17 | 12-02 | Plotly 大数据量改用 WebGL | 后端 | ⬜ 未开始 | 9 | | 先走「讲、读、定」，可以插空做 | [详情](#l17) |
+| L17 | 12-02 | Plotly 大数据量改用 WebGL | 后端 | ⬜ 未开始 | — | | 不占排期，随时插空做（12-07 第三方路线）；先走「讲、读、定」 | [详情](#l17) |
 | L38 | 12-02 | 文档维护：核对源码文档字符串、导出示例和测试注释 | 前端 | ✅ 完成 | — | 12-02 | 677 | [归档](kernel_log/kernel_log.md) |
 | L39 | 12-02 | 文档站点：使用指南、API 参考、桌面程序说明和发布流程 | 前端 | ✅ 完成 | — | 12-02 | | [执行记录](kernel_log/2026-12-02.md#更新-api-文档站点与发布流程) |
 | L40 | 12-02 | 跨数据集的分组名 | 后端 | ⬜ 未开始 | — | | 跨数据集一起画图时再定规则 | [详情](#l40) |
 | L14 | 12-03 | 第三方审阅 12-03 的 R5.1：`GroupBuilder.split` 参数校验 | 后端 | ✅ 完成 | — | 12-03 | 700 | [执行记录](kernel_log/2026-12-03.md#步骤-14groupbuildersplit-参数校验2026-12-03) |
 | L16 | 12-03 | 语言支持：按键查表、默认英文、`PlotlibError` 带键（① 试点、② 全库） | 后端 | ✅ 完成 | — | 12-03 | 714；桌面后端与预处理包的部分（原第 ③ 步）是 GUI 计划的 [D29](../gui/gui_plan.md#d29) | [执行记录](kernel_log/2026-12-03.md) |
 | L41 | 12-05 | 单图编辑：计划收拢成单图核心加批量包装，`FigureEditor.from_figures`，单图修改队列 | 后端 | ✅ 完成 | 2 | 12-06 | 684 + 80；新模块 `batch`、`figure_editor`，柱状图编辑、Plotly 页编辑；两轮第三方复验已修；[交付帖](../collab/threads/2026-12-06.md#d04-backend-l41-delivery)；用户验收 | [执行记录](kernel_log/2026-12-05.md#l41-第-1-步计划收拢)起，[详情原文](kernel_log/2026-12-06.md#l41-详情原文12-06-归档) |
-| L42 | 12-05 | 视图变换：图层或单图配置里的预定义变换（归一化、平滑、求导等），只存名字和参数 | 后端 | ⬜ 未开始 | — | | L41 完成后讨论 | [详情](#l42) |
-| L43 | 12-05 | 本批追加新图：在同一原始数据集上按一份新配置加一张图 | 两端 | ⬜ 未开始 | — | | L41、D04 跑通后讨论 | [详情](#l43) |
+| L42 | 12-05 | 视图变换：图层或单图配置里的预定义变换（归一化、平滑、求导等），只存名字和参数 | 后端 | ⬜ 未开始 | 7 | | 复用 L46 的算子；D06 之后讨论挂在哪一层 | [详情](#l42) |
+| L43 | 12-05 | 本批追加新图：在同一原始数据集上按一份新配置加一张图 | 两端 | ⬜ 未开始 | 8 | | L42 之后讨论追加图和批次设置的联动 | [详情](#l43) |
 | L44 | 12-05 | 绘图结果与 plotter 分离：`plot()` 返回按后端划分的结果容器，Plotly 一键一图，翻页显式合成，升 2.0.0 | 后端 | ✅ 完成 | 2 | 12-05 | 727，**plotlib 2.0.0**；[交付帖附迁移对照表](../collab/threads/2026-12-05.md#d04-backend-l44-delivery)；用户验收通过 | [执行记录](kernel_log/2026-12-05.md#l44-第-0-步验证类型方案)起至[验收与归档](kernel_log/2026-12-05.md#l44-验收与归档)，详情原文[已归档](kernel_log/2026-12-05.md#l44-详情原文12-05-归档) |
 | L45 | 12-06 | 折线「无标记」和独立的「标记颜色」：`LineStyle.marker` 接受 `'none'`，新增 `LineStyle.marker_color`（第三方 GUI 精修 U9） | 后端 | ✅ 完成 | 3 | 12-06 | 693 + 100 通过，pyright 0，Sphinx 零警告；[交付帖](../collab/threads/2026-12-06.md#l45-backend-delivery)；用户验收 | [执行记录](kernel_log/2026-12-06.md#l45-实现折线无标记和标记颜色)，[详情原文](kernel_log/2026-12-07.md#l45-详情原文12-07-归档) |
+| L46 | 12-07 | 计算算子与公式求值：D06 的通用数值算子和安全公式求值放进库，L42 复用；只存算子名加参数、公式文本 | 后端 | ✅ 完成 | 6 | 12-08 | L46a 选择层、L46b 计算层、L46c 计算登记表与首批计算、L46d 公式（78 个函数，含比较、逻辑与条件）均经第三方验收，[复验通过](../collab/threads/2026-12-08.md#l46d-third-party-final-accepted)；记录见 [12-07](kernel_log/2026-12-07.md#l46a-选择层无状态选区12-07)、[12-08](kernel_log/2026-12-08.md#l46d-1-公式解析与求值12-08)，详情原文[归档](kernel_log/2026-12-08.md#l46-收尾计划详情与顶部原文归档12-08) | [详情](#l46) |
 
 ## 2. 约定
 
@@ -183,7 +184,7 @@
 ### 3.0 数据流与模块（2026-11-20 定稿，2026-12-01 按现有代码更新，12-04 补新模块）
 
 ```text
-Dataloader → DataSet → 按需 select / by / DataTransformer（apply / Norm / Reduce）/ Group.apply / Group.reduce
+Dataloader → DataSet → 按需 select / by → sample_views / group_views 显式循环 → merge / merge_groups；reduce_groups
         │              │
         │              ▼
         │        Group(dataset, config)：分组的唯一主人（3.1）
@@ -212,10 +213,11 @@ DataPlotter.figures = {FigureSpec.key: DrawnFigure}；取对象 figures[key].art
 | --- | --- | --- |
 | `dataset.py` | `DataSet`（数值矩阵 + 平行的列元数据列表）、`Column` / `ColumnList` 视图；检查点 `update_attributes`、使用时自动检查 `ensure_updated`、列位置索引 `column_positions`（3.3） | numpy |
 | `dataloader.py` | `Dataloader(columns_per_sample=N).load_data(path=None)`；取消选择抛 `NoFileSelected`；读入后走检查点，状态记 `'loaded'` | dataset、pandas |
-| `processor.py` | 选列 `DataProcessLayer`（`select` / `by` / `getdata`）、变换 `DataTransformer`（`apply` / `Norm` / `Reduce`）；汇总方式 `Reduction` 与 `reduce_values` / `reduce_with_error`（分组汇总和柱状图共用） | dataset |
-| `group.py` | `Group`：分组的唯一主人，校验、读写接口、`apply` 分组计算、`reduce` 组内汇总（3.1）；`GroupBuilder`：样品名称自然排序、切分成分组配置、续编、生成脚本代码（步骤 12、13） | dataset、processor、style |
+| `selection.py` | 选列（L46a）：`select(data, *条件)` 返回不可修改的选区 `Selection`（原数据集 + 有序的原表列位置），`by` 在选区里再筛、`to_dataset` 导出子数据集 | dataset |
+| `compute.py` | 计算层（L46b）：样品视图 `SampleView` / `sample_views` / `group_views`，回调结果 `ResultColumns`，归并 `merge`（append / extract）/ `merge_groups`，逐行范数 `norm`，按组汇总 `reduce_groups`；汇总方式 `Reduction` 与 `reduce_values` / `reduce_with_error`（分组汇总和柱状图共用） | dataset、selection、group |
+| `group.py` | `Group`：分组的唯一主人，校验、读写接口（3.1）；按组计算在 `compute.py`；`GroupBuilder`：样品名称自然排序、切分成分组配置、续编、生成脚本代码（步骤 12、13） | dataset、style |
 | `plotter.py` | `DataPlotter`：唯一入口。补齐图层通道、定默认尺寸、把用户回调按轴打包成 `AxesFormatter`、交给后端、存结果；不导入绘图库 | plan、plot_spec、backends、layouts |
-| `batch.py` | 批次（2026-12-05 L41 拆出）：`plan_batch` / `plan_figures`（曲线类：`by`、`merge_groups` 分图，取色带位置，抄组样式快照，逐张调用 `plan_figure`，统一算共享范围）、`plan_bars`（类别 × 系列的表、汇总与误差）、`resolve_groups`；计划模块里唯一认识 `Group` 的 | plan、plot_spec、DataSet、Group、processor、style |
+| `batch.py` | 批次（2026-12-05 L41 拆出）：`plan_batch` / `plan_figures`（曲线类：`by`、`merge_groups` 分图，取色带位置，抄组样式快照，逐张调用 `plan_figure`，统一算共享范围）、`plan_bars`（类别 × 系列的表、汇总与误差）、`resolve_groups`；计划模块里唯一认识 `Group` 的 | plan、plot_spec、DataSet、Group、compute、style |
 | `plan.py` | 单图核心：`plan_figure`（按成员表和图层生成一张图，单图设置、单图检查、应用共享范围），图层检查，共享范围的计算和应用，`color_positions`，取数（按列位置索引）；不认识 `Group` | plot_spec、DataSet、style |
 | `figure_editor.py` | 单图编辑（L41）：调用记录 `CurveOrigin`、修改队列 `FigurePatch`、`FigureEditor`（重放、跳过、校验定位、渲染层、回填），重画调 `plan_figure` | plan、plot_spec、backends、formatters、style |
 | `plot_spec.py` | 约定：样式对象 `LineStyle` / `ScatterStyle` / `BarStyle` / `ColorbarStyle` / `AxisStyle` / `FrameStyle` / `LegendStyle` / `TickStyle` 与库默认 `DEFAULT_*`；图层 `Layer`、散点映射 `ScatterMap`；曲线 `CurveBase` → `LineSpec` / `ScatterSpec` / `BarSpec`（并集 `Curve`，画法由类型决定）、`FigureSpec`、`DrawnFigure`、`Appearance`、`AxesFormatter`；不含规则、不导入绘图库 | numpy |
@@ -254,7 +256,7 @@ DataPlotter.figures = {FigureSpec.key: DrawnFigure}；取对象 figures[key].art
 
 **读接口**（都返回副本）：`names`、`for name in group`、`sample_ids(name)`（保持书写顺序，顺序就是角色）、`options(name)`、
 `linestyle` / `marker` / `color(name)`、`to_config()`。**修改接口**（先校验全部再改，返回 `self`）：`add` / `set` / `delete`。
-**计算**：`group.apply(callback, select, naming)`，每个分组的结果成为新样品，不传 `naming` 时名为「组名_函数名」。
+**计算**（L46b 起在 `compute.py`）：`group_views` 逐组给出样品视图，`merge_groups` 每组生成一个新样品；`label` 传函数时名字是「组名_函数名」。组内汇总用 `reduce_groups`。
 
 **绘图器的约定**：`groups` 只接受 `Group` 对象，且必须建在同一个数据集上（`is`）；不传时为空 `Group`，退回普通多线图。
 配色用 `color_positions(dataset.sample_idx)`，按整个数据集排名一次；合并模式的组首色 = `sample_ids(name)[0]` 的颜色。
@@ -278,8 +280,8 @@ DataPlotter.figures = {FigureSpec.key: DrawnFigure}；取对象 figures[key].art
 - **平行列表是有意的设计**（用户定）：`names`、`units`、`sample_idx` 等可以整列替换、分步修改，中途允许暂时不一致；
   `update_attributes()` 是统一的检查点：补全编号、重算派生属性（`channel_idx`、`num_samples`、`column_positions`）、校验长度和「同一通道各样品单位相同」。
 - **使用时自动检查**（用户在 5 种做法里选定）：检查点记下快照（列数 + 7 个元数据列表的副本）；使用数据集的入口先调用 `ensure_updated()`，
-  列表变了就自动执行完整的检查点。入口：`column_positions`、`Column.channel_idx`、各 `plan_*`、`Group` 校验、`select` / `getdata`、
-  `DataTransformer()`、`iter` / `for sample in dataset`、`sort_columns`。**新增使用数据集的入口时，开头要先调用 `ensure_updated()`。**
+  列表变了就自动执行完整的检查点。入口：`column_positions`、`Column.channel_idx`、各 `plan_*`、`Group` 校验、`select` / `Selection`、
+  `sample_views`、`iter` / `for sample in dataset`、`sort_columns`。**新增使用数据集的入口时，开头要先调用 `ensure_updated()`。**
 - **列视图是带保护的入口**：`column.sample_idx = …`、`column.unit = …` 改完即校验，失败时恢复值和状态；直接改列表是不校验的自由入口。
 - **列位置索引** `column_positions`：只读 `{(样品号, 通道号): 列位置}`，在检查点里原地重建；随用随取（直接改了列表、还没被使用前视图是旧的）。
 - 快照不用哈希：CPython 里 `hash(-1) == hash(-2)`；快照占数值矩阵的比例约 7 ÷ 行数，与列数无关。
@@ -442,6 +444,12 @@ Chrome 实测：颜色条标题会把单位里的 `%{...}` 替换掉（`T %{y} K
 ### L43 · 本批追加新图（2026-12-05，用户提出）
 
 在同一个原始数据集上，按一份新配置往现有批次里加一张图，比如「同样的样品，归一化后」。一批只对应一个原始数据集，数据计算的结果要画成新的一批。牵涉结果目录和窗口怎么显示，前端也要参与，等 L41 和 D04 跑通后讨论。
+
+<a id="l46"></a>
+
+### L46 · 计算算子与公式求值（2026-12-07 提出，12-08 完成）
+
+已完成。库里的计算分三层：`selection.py`（选）、`compute.py`（样品视图、归并、计算登记表与内置计算）、`formula.py`（公式，白名单求值）；桌面程序只存「计算名加参数」或公式文本。方案、分步细节和讨论链接的原文见 [12-08 归档](kernel_log/2026-12-08.md#l46-收尾计划详情与顶部原文归档12-08)。
 
 ## 5. 记录索引与测试基线
 

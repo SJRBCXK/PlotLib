@@ -392,17 +392,18 @@ def test_for_loop_on_empty_dataset():
 
 def test_per_sample_transform_keeps_sample_idx(eis_dataset):
     """
-    脚本里的逐样品变换：for 遍历样品，每个样品各用一个 DataTransformer 计算，结果拼回一个 DataSet。
-    结果仍按原样品号对应（与 Group.apply 不同：那里每个分组的结果是新样品）。
+    脚本里的逐样品变换：for 遍历样品，每个样品各算一列，结果拼回一个 DataSet。
+    结果仍按原样品号对应（按组计算时每个分组的结果才是新样品）。
     """
-    from plotlib.processor import DataTransformer
+    from plotlib.compute import norm
 
     norms = DataSet()
     for sample in eis_dataset:
-        norms.expandata(DataTransformer(sample).Norm(norm_unit='|Z|(ohm)'))
+        name = sample.names[0]
+        norms.expandata(DataSet().form_array(norm(sample.data), [name], ['|Z|(ohm)'], sample.sample_idx[0]))
 
     assert norms.sample_idx == [0, 1, 2]
-    assert norms.names == ['Results_0_of_S0', 'Results_0_of_S1', 'Results_0_of_S2']   # DataTransformer 的自动命名
+    assert norms.names == ['S0', 'S1', 'S2']
     assert norms.units == ['|Z|(ohm)'] * 3
     expected = np.column_stack([np.linalg.norm(eis_dataset.data[:, 3 * k:3 * k + 3], axis=1) for k in range(3)])
     np.testing.assert_allclose(norms.data, expected)
@@ -426,15 +427,7 @@ def test_columns_appended_to_self(eis_dataset):
 
 
 def test_columns_with_different_row_counts():
-    """
-    行数不同的列在拼接、逐行计算和逐列汇总中遵循各自的契约。
-
-    拼接给短列补 NaN，逐行计算的 ValueError 列出实际行数，逐列汇总仍能计算。
-    """
-    from plotlib.errors import PlotlibValueError
-    from plotlib.i18n import join, tr
-    from plotlib.processor import DataTransformer
-
+    """行数不同的列拼接时给短列补 NaN，NaN 的位置和元数据都对得上。"""
     two = make([1.0, 2.0], ['A'], ['u'], sample_idx=0)
     three = make([10.0, 20.0, 30.0], ['B'], ['u'], sample_idx=1)
     columns = [two.column[0], three.column[0]]
@@ -443,14 +436,6 @@ def test_columns_with_different_row_counts():
         built = build()
         np.testing.assert_array_equal(built.data, [[1, 10], [2, 20], [np.nan, 30]])    # NaN 的位置也要对上
         assert (built.names, built.sample_idx) == (['A', 'B'], [0, 1])
-
-    rows = join([tr('processor.row_count_item', name='A', sample=0, unit='u', count=2),
-                 tr('processor.row_count_item', name='B', sample=1, unit='u', count=3)])
-    for compute in (lambda t: t.apply(column=columns), lambda t: t.Norm(column=columns)):
-        with pytest.raises(PlotlibValueError) as caught:
-            compute(DataTransformer(two))
-        assert (caught.value.key, caught.value.values) == ('processor.row_count_mismatch', {'rows': rows})
-    assert DataTransformer(two).Reduce('mean', column=columns).data.tolist() == [[1.5, 20.0]]
 
 
 def test_sort_columns_sorts_by_sample_then_channel():
@@ -543,13 +528,14 @@ def test_conflict_raises_at_every_entry_and_rollback(eis_dataset):
     """
     from plotlib.group import Group
     from plotlib.plotter import DataPlotter
-    from plotlib.processor import DataProcessLayer, DataTransformer
+    from plotlib.compute import sample_views
+    from plotlib.selection import Selection, select
 
     entries = [lambda ds: ds.column_positions, lambda ds: ds.column[1].channel_idx,
                lambda ds: DataPlotter(ds).plot(), lambda ds: Group(ds, {'A': {'num': [0]}}),
-               lambda ds: DataProcessLayer(ds).select('samples', [0]),
-               lambda ds: DataProcessLayer(ds).getdata(varlist_idx=[1], father_dataset=ds),
-               DataTransformer, list, lambda ds: list(ds.iter('units'))]
+               lambda ds: select(ds, 'samples', [0]),
+               lambda ds: Selection(ds, (1,)),
+               lambda ds: list(sample_views(ds)), list, lambda ds: list(ds.iter('units'))]
     original = {(s, c): 3 * s + c for s in range(3) for c in range(3)}
 
     eis_dataset.sample_idx[0] = 7                            # 频率列移走 → 样品 0 的通道 0 变成 Zs' → 冲突

@@ -4,32 +4,38 @@ import argparse
 import sys
 from collections.abc import Callable
 from math import sin
-from typing import cast
+from typing import Literal, cast
 
 import numpy as np
 import pandas as pd
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QApplication
 
-from plotlib import DataSet, GroupBuilder
+from plotlib import DataSet, GroupBuilder, set_language as set_library_language
 from plotlib.style import NO_MARKER
 from plotlib_gui.i18n import DEFAULT_LANGUAGE, LANGUAGES, set_language, ui_count, ui_text
+from plotlib_gui.forms import compute_request
 from plotlib_gui.main_window import MainWindow
 from plotlib_gui.panels.bar_plot_form import BarPlotForm
 from plotlib_gui.panels.collect import CollectWizard
+from plotlib_gui.panels.compute import ComputeDialog
 from plotlib_gui.panels.curve_plot_form import CurvePlotForm, default_layer
 from plotlib_gui.panels.data_views import DataPreview
 from plotlib_gui.panels.edit_dialogs import BatchEditConflictDialog, FigurePageDialog
+from plotlib_gui.panels.feedback import ErrorDialog
 from plotlib_gui.panels.figure_edit import FigureEditDialog
 from plotlib_gui.panels.figure_window import FigureWindow, cascade_subwindows
 from plotlib_gui.panels.file_dialogs import ExportDialog
 from plotlib_gui.panels.reorder import GroupWorkbenchDialog, ReorderDialog
+from plotlib_gui.records import DatasetEntry, FileSource
+from plotlib_gui.session import Session
 from plotlib_gui.theme.qt_theme import configure_fonts, make_label, qt_application_args
 from tools.data_reorder_qt import ReorderMainWindow
 from plotlib_gui.view_types import (
     BarFormValues,
     BarSeriesStyleEntry,
     ChannelItem,
+    ComputeFormValues,
     CurveFormValues,
     DatasetItem,
     ExportScope,
@@ -44,7 +50,10 @@ from plotlib_gui.view_types import (
     SampleItem,
     WindowState,
 )
-from plotlib_gui.views import group_planner
+from plotlib_gui.views import (
+    compute_channel_items, compute_operation_items, compute_preview_values, dataset_items, formula_check_values,
+    group_planner, sample_items,
+)
 
 _DEMO_DATASETS: list[DatasetItem] = [
     {"id": 1, "name": "piezo.csv", "parent": None, "source": "G:/data/piezo.csv"},
@@ -639,6 +648,102 @@ def _preview_collection(window: MainWindow):
     dialog.open()
 
 
+def _compute_preview_window(
+    window: MainWindow, session: Session, dataset_id: int, samples: list[int] | None = None,
+) -> ComputeDialog:
+    entry = session.entry(dataset_id)
+    dataset = entry.dataset
+    dialog = ComputeDialog(window)
+    dialog.set_operations(compute_operation_items())
+    dialog.set_source({"id": dataset_id, "name": entry.name}, sample_items(dataset),
+                      compute_channel_items(dataset, samples), selected_samples=samples)
+    dialog.formula_check_requested.connect(
+        lambda _id, samples, text: dialog.set_formula_check(text, formula_check_values(dataset, samples, text)),
+    )
+
+    def preview(values: ComputeFormValues):
+        try:
+            result = session.preview_compute(compute_request(values))
+        except (ValueError, TypeError, KeyError, RuntimeError) as error:
+            details = ErrorDialog(dialog)
+            details.set_text(str(error))
+            details.open()
+            return
+        dialog.set_preview(values, compute_preview_values(result))
+
+    def create(values: ComputeFormValues):
+        child = session.compute_dataset(compute_request(values), description=ui_text("compute.window"))
+        window.dataset_list.set_datasets(dataset_items(session))
+        window.dataset_list.set_current(child)
+        dialog.accept()
+
+    dialog.preview_requested.connect(preview)
+    dialog.create_requested.connect(create)
+    return dialog
+
+
+def _preview_compute(window: MainWindow, state: str):
+    dataset = DataSet()
+    x = np.arange(26, dtype=float)
+    titles = ["Time (s)", "Voltage (V)"]
+    if state == "compute-checklist":
+        titles.extend(["Current (mA)", "Frequency (Hz)", "Power (W)", "", "Impedance (Ω)", "Phase (°)",
+                       "Amplitude (V)", "Reference (V)", "Temperature (°C)", "Long measurement name (kPa)"])
+    for id_, name, gain in ((3, "Run 3 · Reference", 0.8), (9, "Run 9 · Treated", 1.2)):
+        y = gain * (np.cos(x / 6) + 0.4)
+        values = np.column_stack([x, *(factor * y for factor in range(1, len(titles)))])
+        dataset.expandata(DataSet().form_array(values, [name] * len(titles), titles, id_, repeat_times=len(titles)))
+    session = Session()
+    session.datasets[0] = DatasetEntry(0, "piezo.csv", dataset, {}, FileSource("piezo.csv", len(titles) + 1))
+    window.dataset_list.set_datasets(dataset_items(session))
+    window.dataset_list.set_current(0)
+    if state == "analysis-shortcuts":
+        def open_current(mode: Literal["operation", "formula"], operation: str | None = None):
+            dataset_id = window.dataset_list.current_id()
+            if dataset_id is None:
+                return
+            dialog = _compute_preview_window(window, session, dataset_id)
+            dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+            dialog.set_mode(mode)
+            if operation is not None:
+                dialog.set_operation(operation)
+            dialog.open()
+
+        def update_actions(dataset_id: int | None):
+            for action in ("compute_data", "compute_formula", "compute_normalize", "compute_smooth"):
+                window.set_action_enabled(action, dataset_id is not None)
+            if dataset_id is None:
+                summary = ui_text("status.no_dataset")
+            else:
+                entry = session.entry(dataset_id)
+                summary = ui_count("status.dataset_summary", entry.dataset.num_samples, name=entry.name,
+                                   channels=len(set(entry.dataset.channel_idx)))
+            window.status_strip.set_summary(summary)
+
+        window.compute_requested.connect(open_current)
+        window.compute_operation_requested.connect(lambda name: open_current("operation", name))
+        window.dataset_list.current_changed.connect(update_actions)
+        update_actions(window.dataset_list.current_id())
+        return
+
+    samples = None if state == "compute-operation" else [9]
+    dialog = _compute_preview_window(window, session, 0, samples)
+    dialog.open()
+    if state == "compute-checklist":
+        dialog.set_operation("derivative")
+        dialog._x.set_value(0)
+        dialog._channels.set_selected([0, 2, 7, 9, 10])
+        return
+    elif state == "compute-operation":
+        dialog.set_operation("normalize")
+        dialog._channels.set_selected([1])
+    else:
+        dialog.set_mode("formula")
+        dialog._formula.setPlainText("c1^2" if state == "compute-error" else "where(c1 > 0, log10(c1), nan)")
+    if state != "compute-error":
+        dialog._preview_button.click()
+
+
 def _preview_edit(window: MainWindow, state: str, section: str | None = None):
     """构造可重复的编辑回填数据，供画廊和截图使用。"""
     if state == "edit-pages":
@@ -697,6 +802,9 @@ def _preview_edit(window: MainWindow, state: str, section: str | None = None):
     }
     view["figure"]["colorbar"] = {"value": {"cmap": "viridis", "limits": (0, 300), "title": "Frequency (Hz)"}, "edited": False}
     if state == "edit-figure":
+        view["figure"]["y2_axis"] = {"value": {"limits": (0, 20)}, "edited": False, "range_mode": "manual"}
+        view["figure"]["y2_title"] = {"value": "Current (mA)", "edited": False}
+        view["options"]["axes"].append("y2_axis")
         view["curves"].append({
             "sample": 7, "layer": "layer-8", "kind": "line", "label": {"value": "S07", "edited": False},
             "style": {"value": {"width": 2, "linestyle": (5, 2, 1, 2), "marker": "x", "marker_size": 5,
@@ -733,6 +841,10 @@ def build_preview(state: str) -> MainWindow:
 
     if state == "collect":
         QTimer.singleShot(0, lambda: _preview_collection(window))
+        return window
+
+    if state in ("analysis-shortcuts", "compute-operation", "compute-formula", "compute-error", "compute-checklist"):
+        QTimer.singleShot(0, lambda: _preview_compute(window, state))
         return window
 
     if state in ("dataset", "dataset-tree", "import"):
@@ -818,12 +930,14 @@ def main():
             "bar", "bar-schemes", "appearance", "data-preview",
             "edit-batch", "edit-bar-batch", "edit-figure", "edit-bar-figure", "edit-conflict", "edit-pages",
             "export", "export-plotly", "error-details", "reorder", "derive", "collect",
+            "analysis-shortcuts", "compute-operation", "compute-formula", "compute-error", "compute-checklist",
         ),
         default="empty",
     )
     args = parser.parse_args()
 
     set_language(args.language)
+    set_library_language(args.language)
     app = QApplication(qt_application_args(sys.argv[:1]))
     app.setStyle("Fusion")
     configure_fonts(app)

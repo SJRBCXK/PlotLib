@@ -13,12 +13,15 @@ import numpy as np
 import pytest
 
 from conftest import add_groups, write_samples_file
-from plotlib import AxesFormatter, AxisStyle, BarStyle, ColorbarStyle, DataPlotter, Group, Layer, LineStyle
+from plotlib import (AxesFormatter, AxisStyle, BarStyle, ColorbarStyle, DataPlotter, Group, Layer, LineStyle,
+                     Selection, run_formula, run_operation)
 from plotlib.formatters import make_axes_formatter
+from plotlib.dataset import DataSet
 from plotlib.plan import sample_name
 from plotlib.plot_spec import ScatterMap
-from plotlib_gui.records import DerivedSource
-from plotlib_gui.requests import BarRequest, CurveRequest, PlotAppearanceSettings
+from plotlib_gui.records import DatasetEntry, DerivedSource, FileSource
+from plotlib_gui.requests import (BarRequest, ComputeRequest, CurveRequest, FormulaStep, OperationStep,
+                                  PlotAppearanceSettings)
 from plotlib_gui.session import Session
 from plotlib_gui.translate import draw_request
 
@@ -558,6 +561,139 @@ def test_derive_dataset_with_groups(tmp_path):
             session.derive_dataset(1, [3, 1, 0], groups=bad)
         assert (dict(session.datasets), len(heard)) == before, bad
     assert session.derive_dataset(1, [2]) == next_id                          # 失败没有占用编号
+
+
+def positions(dataset, samples, channels):
+    """按样品、再按通道的顺序，取这些列在数据集里的位置。"""
+    return tuple(dataset.column_positions[(sample, channel)] for sample in samples for channel in channels)
+
+
+def test_compute_dataset_registers_a_child_like_the_library(tmp_path):
+    """登记的计算和公式都登记成子数据集：数据和直接调用库完全相同，来源记着这份设置，不继承分组方案，只通知一次。
+    样品不写就是全部，写了按写的顺序；登记的计算只用选的通道，公式能用所选样品的全部通道。"""
+    session = Session()
+    heard = []
+    session.subscribe(lambda topic, item_id: heard.append((topic, item_id)))
+    session.load(write_file(tmp_path, 'a.csv', 4), columns_per_sample=4)
+    session.add_scheme(1, config={'G': {'num': [0, 1]}})
+    parent = session.entry(1).dataset
+    heard.clear()
+    every = (0, 1, 2, 3)
+    cases = [   # (设置, 直接调用库)
+        (ComputeRequest(1, (2, 0), OperationStep('normalize', channels=(1, 2))),
+         lambda: run_operation(Selection(parent, positions(parent, (2, 0), (1, 2))), 'normalize')),
+        (ComputeRequest(1, None, OperationStep('derivative', channels=(1,), x=0)),
+         lambda: run_operation(Selection(parent, positions(parent, every, (1,))), 'derivative', x=0)),
+        (ComputeRequest(1, (1,), OperationStep('smooth', channels=(2,), params=(('window', 3),)), title='I 平滑'),
+         lambda: run_operation(Selection(parent, positions(parent, (1,), (2,))), 'smooth', window=3, units='I 平滑')),
+        (ComputeRequest(1, None, OperationStep('reduce', channels=(1, 2), params=(('how', 'max'),))),
+         lambda: run_operation(Selection(parent, positions(parent, every, (1, 2))), 'reduce', how='max')),
+        (ComputeRequest(1, (3, 1), FormulaStep('c1 / max(c1)')),
+         lambda: run_formula(Selection(parent, positions(parent, (3, 1), (0, 1, 2))), 'c1 / max(c1)')),
+    ]
+    for number, (request, library) in enumerate(cases, start=2):
+        assert session.compute_dataset(request) == number
+        entry, expected = session.entry(number), library()
+        assert heard == [('datasets', n) for n in range(2, number + 1)]
+        assert entry.source == DerivedSource(parent_id=1, description='计算', compute=request)
+        assert (entry.name, entry.schemes) == ('a.csv（计算）', {})
+        np.testing.assert_array_equal(entry.dataset.data, expected.data)
+        for field in ('sample_idx', 'channel_idx', 'units', 'names', 'father_idx'):
+            assert getattr(entry.dataset, field) == getattr(expected, field), (request.step, field)
+    # 手算核对一处：样品 2 的 V = 3t = 0, 3, 6, 9, 12，归一化后除以 12，排在最前面
+    first = session.entry(2).dataset
+    assert first.sample_idx[0] == 2
+    np.testing.assert_allclose(first.data[:, first.column_positions[(2, 3)]], [0, 0.25, 0.5, 0.75, 1])
+    # 名字和说明由接线层传入
+    assert session.compute_dataset(cases[0][0], name='归一化', description='计算：归一化') == 7
+    named = session.entry(7)
+    assert isinstance(named.source, DerivedSource)
+    assert (named.name, named.source.description) == ('归一化', '计算：归一化')
+    assert sorted(set(parent.sample_idx)) == [0, 1, 2, 3] and session.entry(1).schemes     # 父数据集不变
+
+
+def adopt(session, dataset):
+    """直接把数据集登记成条目。读文件做不出各样品通道数不同、或某个通道整列为空的数据集，只在测试里这样做。"""
+    dataset_id = session._next_dataset_id
+    session.datasets[dataset_id] = DatasetEntry(dataset_id, 'r', dataset, {}, FileSource('r.csv', 0))
+    session._next_dataset_id += 1
+    return dataset_id
+
+
+def uneven_dataset(second_channel):
+    """样品 0（A）有通道 0、1，通道 1 是 *second_channel*；样品 1（B）有通道 0、1、2。各 2 行。"""
+    dataset = DataSet()
+    dataset.expandata(DataSet().form_array(np.column_stack([[1.0, 2.0], second_channel]), ['A'] * 2,
+                                           ['t', 'V'], 0, repeat_times=2))
+    dataset.expandata(DataSet().form_array(np.array([[1.0, 5.0, 7.0], [2.0, 6.0, 8.0]]), ['B'] * 3,
+                                           ['t', 'V', 'I'], 1, repeat_times=3))
+    return dataset
+
+
+def test_preview_compute_matches_commit_without_touching_session(tmp_path):
+    """预览用完整输入算，结果和提交后登记的相同；不登记、不通知、不占编号。
+    还给出新增的列（按结果里的位置，追加方式按各样品自己的原通道认）、每个样品的结果行数，
+    和结果不是有限值的行数（只列有这种行的样品；提取结果整行是 NaN 也算，不当成拼接补的空行）。"""
+    session = Session()
+    heard = []
+    session.load(write_file(tmp_path, 'a.csv', 3), columns_per_sample=4)
+    uneven = adopt(session, uneven_dataset([3.0, 4.0]))
+    empty = adopt(session, uneven_dataset([np.nan, np.nan]))
+    session.subscribe(lambda topic, item_id: heard.append((topic, item_id)))
+    cases = [   # (设置, 新增列的通道号, 各样品行数, 非有限值的行数)
+        (ComputeRequest(1, None, FormulaStep('1 / c0 + c1')), [3, 3, 3],
+         ((0, 5), (1, 5), (2, 5)), ((0, 1), (1, 1), (2, 1))),                        # t = 0 那行得 inf
+        (ComputeRequest(1, (2, 0), FormulaStep('c1')), [3, 3], ((2, 5), (0, 5)), ()),
+        (ComputeRequest(1, None, OperationStep('reduce', channels=(1, 2))), [0, 1] * 3,    # 提取：结果全是新的
+         ((0, 1), (1, 1), (2, 1)), ()),
+        # 只选样品 A：新列是 A 的通道 2，和没选的样品 B 的原通道 2 同号，也要认出来
+        (ComputeRequest(uneven, (0,), FormulaStep('1 / (c1 - c1)'), title='X'), [2], ((0, 2),), ((0, 2),)),
+        # A 的通道 1 整列为空：汇总得一行 NaN，这一行是结果
+        (ComputeRequest(empty, (0,), OperationStep('reduce', channels=(1,))), [0], ((0, 1),), ((0, 1),)),
+    ]
+    for request, channels, rows, nonfinite in cases:
+        preview = session.preview_compute(request)
+        result = preview.dataset
+        assert [result.channel_idx[i] for i in preview.new_columns] == channels, request.step
+        assert (preview.sample_rows, preview.nonfinite) == (rows, nonfinite), request.step
+        if request.title is not None:
+            assert {result.units[i] for i in preview.new_columns} == {request.title}
+        assert (heard, sorted(session.datasets)) == ([], [1, uneven, empty])
+        committed = session.compute_dataset(request)
+        np.testing.assert_array_equal(result.data, session.entry(committed).dataset.data)
+        session.delete_dataset(committed)
+        heard.clear()
+
+
+def test_compute_failures_leave_session_unchanged(tmp_path):
+    """写错的设置在试算和提交时都报错：样品、通道由 Session 检查，计算名、参数、x、公式由库检查。
+    Session 不变、不通知，失败也不占编号。"""
+    session = Session()
+    heard = []
+    session.load(write_file(tmp_path, 'a.csv', 4), columns_per_sample=4)
+    session.subscribe(lambda topic, item_id: heard.append((topic, item_id)))
+    formula, normalize = FormulaStep('c1'), OperationStep('normalize', channels=(1,))
+    failures = [   # (设置, 错误类型)
+        (ComputeRequest(9, None, formula), KeyError),                                  # 没有这个数据集
+        (ComputeRequest(1, (), formula), ValueError),                                  # 一个样品都没选
+        (ComputeRequest(1, (0, 0), formula), ValueError),                              # 样品重复
+        (ComputeRequest(1, (7,), formula), ValueError),                                # 没有这个样品
+        (ComputeRequest(1, (True,), formula), TypeError),                              # bool 不算样品号
+        (ComputeRequest(1, None, OperationStep('normalize', channels=())), ValueError),     # 没选通道
+        (ComputeRequest(1, None, OperationStep('normalize', channels=(5,))), ValueError),   # 没有这个通道
+        (ComputeRequest(1, None, OperationStep('normalize', channels=(1.0,))), TypeError),  # type: ignore[arg-type]  # 通道号不是整数
+        (ComputeRequest(1, None, OperationStep('nope', channels=(1,))), ValueError),        # 库：没有这个计算
+        (ComputeRequest(1, None, OperationStep('derivative', channels=(1,))), ValueError),  # 库：缺 x
+        (ComputeRequest(1, None, OperationStep('smooth', channels=(1,), params=(('size', 3),))), TypeError),
+        (ComputeRequest(1, None, FormulaStep('c1 +')), ValueError),                     # 库：公式语法
+        (ComputeRequest(1, None, FormulaStep('c9')), KeyError),                         # 库：公式用到没有的通道
+    ]
+    for request, error in failures:
+        for action in (session.preview_compute, session.compute_dataset):
+            with pytest.raises(error):
+                action(request)
+            assert (list(session.datasets), heard) == ([1], []), (request, action.__name__)
+    assert session.compute_dataset(ComputeRequest(1, None, normalize)) == 2          # 失败没有占用编号
 
 
 def test_batch_redraws_with_groups_at_plot_time(tmp_path):

@@ -1,6 +1,7 @@
 """在同一张图中绘制样品的位移与电压曲线，导出附示意图面板的交互 HTML。"""
 
 from pathlib import Path
+from typing import Final
 
 from plotlib.dataloader import Dataloader
 from plotlib.plotter import DataPlotter
@@ -24,7 +25,9 @@ dataRowNum_unit4 = 3  # 电压采集时间
 dataRowNum_unit5 = 4  # 电压
 
 
-backend = "plotly"
+# Final：类型检查把它当成字面量 'plotly'，plot() 的返回值才是 Plotly 的结果（有 add_slider）。
+# 滑块和 write_fit_html 只支持 Plotly，这个脚本不能换成 matplotlib。
+backend: Final = "plotly"
 
 # 位移轴使用对数尺度，主刻度采用科学计数法，隐藏次刻度文字。
 axes_fmt = make_axes_formatter(

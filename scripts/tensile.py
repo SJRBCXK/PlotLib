@@ -6,9 +6,8 @@ import numpy as np
 
 from plotlib.dataloader import Dataloader
 from plotlib.plotter import DataPlotter
-from plotlib.dataset import DataSet
-from plotlib.processor import DataProcessLayer as DPL
-from plotlib.processor import DataTransformer as DT
+from plotlib.selection import select
+from plotlib.compute import merge, sample_views
 from plotlib.formatters import make_axes_formatter
 from plotlib.plot_spec import AxesFormatter, AxisStyle, Layer
 
@@ -28,7 +27,7 @@ Tensile_formatter = make_axes_formatter(
 
 def cal_EB(data):
     """从峰值应力向后搜索应力骤降位置，提取对应的应变。"""
-    # 过滤 NaN 行（不同组行数不同时 expandata 会补 NaN）
+    # 过滤含 NaN 的行（样品视图已去掉末尾补齐的行，这里再去掉中间缺测的行）
     mask = ~np.isnan(data).any(axis=1)
     data = data[mask]
 
@@ -52,11 +51,10 @@ def main(path=None, show=True):
     """读取数据、计算断裂伸长率并绘图。*path* 为 None 时弹窗选文件；*show* 为 False 时不调用 ``plt.show()``。"""
     data = Dataloader(columns_per_sample=COLUMNS_PER_SAMPLE).load_data(path)
 
-    Selected_data = DPL(data).select("应变","应力(MPa)").Selected_data
-    EB_data = DataSet()
-    for dataslice in Selected_data:
-        EB_slice = DT(dataslice).apply(func = cal_EB)
-        EB_data.expandata(EB_slice)
+    # 每个样品一个断裂伸长率：extract 只留结果列，名字是样品名，单位要写明
+    strain_stress = select(data, "应变", "应力(MPa)")
+    elongations = {s.id: cal_EB(s.values) for s in sample_views(strain_stress)}
+    EB_data = merge(strain_stress, elongations, mode='extract', units='EB(%)')
     print(EB_data.data)
     print(EB_data.names)
 

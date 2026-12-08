@@ -18,7 +18,7 @@ from PySide6.QtGui import (
     QRegularExpressionValidator,
     QStandardItemModel,
 )
-from PySide6.QtWidgets import QColorDialog, QComboBox, QLineEdit, QMenu, QPushButton, QStyle, QStyleOptionButton
+from PySide6.QtWidgets import QColorDialog, QComboBox, QLineEdit, QMenu, QPushButton, QSizePolicy, QStyle, QStyleOptionButton
 
 from plotlib.style import NO_MARKER
 from plotlib_gui.i18n import ui_text
@@ -258,6 +258,10 @@ def style_icon(field: str, value) -> QIcon:
 class MenuFieldButton(QPushButton):
     """让带菜单的输入按钮与同排下拉框对齐。"""
 
+    def __init__(self):
+        super().__init__()
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
     def paintEvent(self, event: QPaintEvent):
         option = QStyleOptionButton()
         self.initStyleOption(option)
@@ -266,7 +270,7 @@ class MenuFieldButton(QPushButton):
             style.drawControl(QStyle.ControlElement.CE_PushButtonBevel, option, painter, self)
             # Qt 会忽略菜单按钮标签的左内距。保留外框和箭头，单独定位标签。
             option.features &= ~QStyleOptionButton.ButtonFeature.HasMenu
-            option.rect = self.rect().adjusted(8, 5, -28, -5)
+            option.rect = self.rect().adjusted(8, 3, -28, -5)
             option.text = option.text.replace("&", "&&")
             style.drawControl(QStyle.ControlElement.CE_PushButtonLabel, option, painter, self)
 
@@ -328,11 +332,17 @@ class LineMarkerFields:
         self.size = NumberField(size_placeholder)
         self.color = ColorField(default_hint=ui_text("appearance.marker_color_hint"))
         self.color.setAccessibleName(ui_text("appearance.marker_color"))
+        self._editable = True
         self.marker.currentIndexChanged.connect(self.refresh)
         self.refresh()
 
     def refresh(self):
         """切换标记后更新子控件。在屏蔽信号回填后也显式调用。"""
-        enabled = self.marker.currentData() != NO_MARKER
+        enabled = self._editable and self.marker.currentData() != NO_MARKER
         self.size.setEnabled(enabled)
         self.color.setEnabled(enabled)
+
+    def set_editable(self, editable: bool):
+        """在恢复整组样式时同步锁定标记大小和颜色。"""
+        self._editable = editable
+        self.refresh()

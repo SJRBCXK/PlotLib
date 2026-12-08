@@ -8,12 +8,14 @@ from copy import deepcopy
 from typing import Literal, cast
 
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
+from PySide6.QtGui import QShowEvent
 from PySide6.QtWidgets import (
     QDialog,
     QFrame,
     QHBoxLayout,
     QLineEdit,
     QListWidget,
+    QListWidgetItem,
     QPushButton,
     QScrollArea,
     QStackedWidget,
@@ -82,19 +84,31 @@ def _font_pair(value: str | list[str] | None) -> tuple[str | None, str | None]:
     return first, second
 
 
+def scroll_plot_options(widget: QWidget) -> QScrollArea:
+    """让当前表单独立滚动，并保留绘图选项的统一底色。"""
+    widget.setProperty("role", "plotOptionsBody")
+    widget.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+    scroll = QScrollArea()
+    scroll.setObjectName("plotStyleScroll")
+    scroll.setFrameShape(QFrame.Shape.NoFrame)
+    scroll.setWidgetResizable(True)
+    scroll.setWidget(widget)
+    return scroll
+
+
 class AppearanceForm(QWidget):
     """编辑字体、图例、边框与刻度。批次模式还提供尺寸、分辨率和取行上限。"""
     changed = Signal(dict)
 
     def __init__(self, *, include_lines: bool = True, batch_fields: bool = True):
         super().__init__()
-        self._compact = not batch_fields
         self._fields: dict[str, dict[str, _Field]] = {}
         self._choices: dict[ChoiceField, list[tuple[str, object]]] = {}
         self._sections = QListWidget()
         self._sections.setObjectName("appearanceSections")
         self._sections.setAccessibleName(ui_text("appearance.sections"))
-        self._sections.setFixedWidth(108)
+        self._sections.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._sections.setTextElideMode(Qt.TextElideMode.ElideRight)
         self._pages = QStackedWidget()
         self._sections.currentRowChanged.connect(self._pages.setCurrentIndex)
         self._fig_width = NumberField(ui_text("common.auto"))
@@ -178,6 +192,13 @@ class AppearanceForm(QWidget):
         layout.addWidget(self._pages, 1)
         self._sections.setCurrentRow(0)
 
+    def showEvent(self, event: QShowEvent):
+        """按主题生效后的标签宽度为固定导航留出空间。"""
+        super().showEvent(event)
+        self._sections.ensurePolished()
+        nav_width = self._sections.sizeHintForColumn(0) + 2 * self._sections.frameWidth()
+        self._sections.setFixedWidth(max(108, nav_width))
+
     def set_backend(self, backend: str):
         """更新当前后端决定的控件可用状态。"""
         restricted = [self._fields["legend"]["draggable"], *(self._fields["ticks"][key] for key in MATPLOTLIB_TICK_FIELDS)]
@@ -241,24 +262,21 @@ class AppearanceForm(QWidget):
         return self._choice((ui_text(label_keys[value]) if value in label_keys else value, value) for value in values)
 
     def _add_page(self, title: str, section: str, *columns: _Column):
-        self._sections.addItem(title)
+        item = QListWidgetItem(title)
+        item.setToolTip(title)
+        self._sections.addItem(item)
         controls = self._fields.setdefault(section, {})
         page = QWidget()
         layout = QHBoxLayout(page)
-        layout.setContentsMargins(16, 16, 16, 16)
-        layout.setSpacing(24)
+        layout.setContentsMargins(16, 12, 16, 12)
+        layout.setSpacing(16)
         for heading, rows in columns:
             form = FormGrid()
             if heading:
                 form.add_span(make_label(heading, "formHeading"))
             for key, label, field in rows:
                 controls[key] = field
-                if self._compact:
-                    if isinstance(field, (IntegerField, NumberField)):
-                        field.setMaximumWidth(136)
-                    elif isinstance(field, (ChoiceField, ColorField)) and not isinstance(field, _FontChoice):
-                        field.setMaximumWidth(208)
-                form.add_row(label, field, stretch_field=not self._compact or field.maximumWidth() > 208)
+                form.add_row(label, field)
                 if isinstance(field, ChoiceField):
                     field.currentIndexChanged.connect(self._emit_changed)
                 elif isinstance(field, ColorField):
@@ -266,19 +284,15 @@ class AppearanceForm(QWidget):
                 else:
                     field.textChanged.connect(self._emit_changed)
             column_widget = QWidget()
-            if self._compact:
-                column_widget.setMaximumWidth(440)
             column = QVBoxLayout(column_widget)
             column.setContentsMargins(0, 0, 0, 0)
             column.addLayout(form)
             column.addStretch()
             layout.addWidget(column_widget, 1)
-        if self._compact:
-            layout.addStretch()
         if section == "overall" and len(columns) == 2:
             layout.setStretch(0, 4)
             layout.setStretch(1, 3)
-        self._pages.addWidget(page)
+        self._pages.addWidget(scroll_plot_options(page))
 
     def _set_field_value(self, field: _Field, value):
         if isinstance(field, _FontChoice):
@@ -455,7 +469,7 @@ class PlotStyleDialog(QDialog):
         self.appearance = AppearanceForm(include_lines=not bar_plot)
         self.appearance.set_backend(backend)
         self.appearance.changed.connect(self._refresh_controls)
-        self._add_tab(self.appearance, ui_text("plot_style.appearance"))
+        self._tabs.addTab(self.appearance, ui_text("plot_style.appearance"))
         self.axes: dict[_AxisKey, AxisForm] = {}
         self._right_enabled = has_right_axis
         for key in axis_keys:
@@ -464,7 +478,7 @@ class PlotStyleDialog(QDialog):
             axis.changed.connect(self._refresh_controls)
             self.axes[key] = axis
             label = ui_text("layer.y_axis" if bar_plot else _AXIS_LABELS[key])
-            index = self._add_tab(axis, label)
+            index = self._tabs.addTab(scroll_plot_options(axis), label)
             if key == "y2_axis" and not has_right_axis:
                 self._tabs.setTabEnabled(index, False)
                 self._tabs.setTabToolTip(index, ui_text("plot_style.right_axis_hint"))
@@ -484,9 +498,8 @@ class PlotStyleDialog(QDialog):
         buttons.addWidget(self._apply)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 24, 24, 24)
-        layout.setSpacing(16)
-        layout.addWidget(make_label(ui_text("plot_style.title"), "heading"))
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(8)
         layout.addWidget(self._tabs, 1)
         layout.addWidget(footer)
         self._refresh_controls()
@@ -508,16 +521,6 @@ class PlotStyleDialog(QDialog):
         """仅当外观与可用轴设置编辑完整时接受。"""
         if self._apply.isEnabled():
             super().accept()
-
-    def _add_tab(self, widget: QWidget, title: str) -> int:
-        widget.setProperty("role", "plotOptionsBody")
-        widget.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        scroll = QScrollArea()
-        scroll.setObjectName("plotStyleScroll")
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setWidgetResizable(True)
-        scroll.setWidget(widget)
-        return self._tabs.addTab(scroll, title)
 
     def _refresh_controls(self):
         ready = self.appearance.input_complete() and all(

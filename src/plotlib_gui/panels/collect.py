@@ -37,8 +37,8 @@ class CollectWizard(QDialog):
         self._default_output = ""
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 24, 24, 24)
-        layout.setSpacing(16)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(8)
         layout.addWidget(make_label(title, "heading"))
         paths = QVBoxLayout()
         paths.setSpacing(16)
@@ -117,7 +117,9 @@ class CollectWizard(QDialog):
         self._channels.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self._channels.setMinimumHeight(126)
         self._channels.verticalHeader().hide()
-        self._channels.verticalHeader().setDefaultSectionSize(40)
+        rows = self._channels.verticalHeader()
+        rows.setMinimumSectionSize(32)
+        rows.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         header = self._channels.horizontalHeader()
         header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)

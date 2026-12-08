@@ -3,14 +3,12 @@ EIS 电化学阻抗谱绘图脚本
 用途：绘制 EIS 数据的 Nyquist 图、Bode 图及双轴图
 """
 
-import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.ticker import FuncFormatter, LogLocator
 
 from plotlib.dataloader import Dataloader
-from plotlib.dataset import DataSet
-from plotlib.processor import DataProcessLayer as DPL
-from plotlib.processor import DataTransformer as DT
+from plotlib.selection import select
+from plotlib.compute import group_views, merge, merge_groups, norm, sample_views
 from plotlib.plotter import DataPlotter
 from plotlib.formatters import make_axes_formatter
 from plotlib.plot_spec import AxesFormatter, AxisStyle, Layer
@@ -102,18 +100,16 @@ def eis_dual_axis_formatter(ax1, ax2, _fig):
 
 
 # ============================================================
-# 使用 Group.apply() 按组计算
+# 按组计算：group_views 逐组给出样品，merge_groups 组成新数据集
 # ============================================================
 
-def rev_camp(*slices):
+def rev_camp(first, second):
     """
-    组内第二个样品减第一个样品（Zs'、Zs''），频率取第一个样品的。
-    按行配对：要求组内各样品的频率点相同、按行对齐，否则相减的不是同一频率。
+    组内第二个样品减第一个样品（Zs'、Zs''）。
+    按行配对：要求组内各样品的频率点相同、按行对齐，否则相减的不是同一频率；
+    merge_groups(x=频率通道) 会检查这一点，并把频率放在结果的通道 0。
     """
-    camp = slices[1].data[:,:2] - slices[0].data[:,:2]
-    freq = slices[0].data[:,2].reshape(-1, 1)  # 假设频率在第三列
-    camp_with_freq = np.hstack((camp, freq))
-    return camp_with_freq
+    return second.values - first.values
 
 
 def main(path=None, show=True):
@@ -184,12 +180,10 @@ def main(path=None, show=True):
     #     by='sample',
     #     figure_formatter=lambda fig, axes: eis_dual_axis_formatter(axes['left'], axes['right'], fig),
     # )
-    Selected_data = DPL(dataset=data).select("Zs'(ohm)","Zs''(ohm)").Selected_data
-    Impendence = DataSet()
-    for dataslice in Selected_data:
-        impendence_slice = DT(dataslice).Norm(extended=False,norm_unit='|Z|(ohm)')
-        Impendence.expandata(impendence_slice)
-    data = data.expandata(Impendence).sort_columns()
+    # 每个样品的 |Z|：merge 返回新数据集，保留全部原通道，|Z| 追加为通道 7
+    impedance = select(data, "Zs'(ohm)", "Zs''(ohm)")
+    norms = {s.id: norm(s.values) for s in sample_views(impedance)}
+    data = merge(impedance, norms, units='|Z|(ohm)', label='norm')
     Impendence_pltliner1 = DataPlotter(
         dataset=data,
         channel_x = 0,
@@ -200,15 +194,16 @@ def main(path=None, show=True):
 
 
 
-    RevCampdata_v2 = groups.apply(
-        rev_camp,
-        select=("Zs'(ohm)", "Zs''(ohm)", "Frequency(Hz)")
-    )
+    # 每组：第二个样品 - 第一个样品；频率放在通道 0，Zs'、Zs'' 的差在通道 1、2（差值单位不变）。
+    # groups 绑定的是合并 |Z| 之前的数据；这里只用它的组名和成员样品号，样品号在新数据集里不变
+    differences = {name: rev_camp(*members) for name, members in group_views(impedance, groups)}
+    RevCampdata_v2 = merge_groups(impedance, groups, differences, x=dataRowNum_unit1,
+                                  units=("Zs'(ohm)", "Zs''(ohm)"), label=rev_camp)
     print(RevCampdata_v2.units)
 
     RevCampdata_v2_pltsubsyy = DataPlotter(
         dataset=RevCampdata_v2,
-    ).plot(Layer(2, 1, neglog_y=True), by='sample', formatters=AxesFormatter(axes=NegLog_formatter))
+    ).plot(Layer(0, 2, neglog_y=True), by='sample', formatters=AxesFormatter(axes=NegLog_formatter))
 
     if show:
         plt.show()

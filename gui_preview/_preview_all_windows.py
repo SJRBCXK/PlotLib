@@ -1,7 +1,7 @@
 """用示例数据渲染 PlotLib 界面预览。
 
 从仓库根目录运行 ``python -m gui_preview._preview_all_windows``。
-用 ``--language en`` 切换英文，用 ``--compact`` 检查最小窗口。
+用 ``--language en`` 切换英文，用 ``--compact`` 检查最小窗口，用 ``--scale 1`` 生成原尺寸截图。
 PNG 输出到 ``output/plotlib-gui-all-windows/`` 或带语言、尺寸后缀的同级目录。
 """
 
@@ -25,13 +25,16 @@ from PySide6.QtWidgets import (
 )
 
 from gui_preview.gallery import build_preview, build_reorder_preview
+from plotlib import set_language as set_library_language
 from plotlib.style import NO_MARKER
 from plotlib_gui.i18n import DEFAULT_LANGUAGE, LANGUAGES, set_language, ui_count, ui_text
 from plotlib_gui.main_window import MainWindow
 from plotlib_gui.panels.bar_plot_form import BarPlotForm
 from plotlib_gui.panels.collect import CollectWizard
+from plotlib_gui.panels.compute import ComputeDialog
 from plotlib_gui.panels.curve_plot_form import CurvePlotForm
 from plotlib_gui.panels.data_views import DataPreview, SampleTable
+from plotlib_gui.panels.data_views import _CheckFilterButton
 from plotlib_gui.panels.edit_dialogs import BatchEditConflictDialog, FigurePageDialog
 from plotlib_gui.panels.feedback import ErrorDialog
 from plotlib_gui.panels.figure_edit import FigureEditDialog
@@ -78,6 +81,11 @@ _PREVIEWS = (
     ("results-hidden", "figure-hidden", None),
     ("derive", "derive-samples", ReorderDialog),
     ("collect", "collect-raw-files", CollectWizard),
+    ("analysis-shortcuts", "analysis-shortcuts", None),
+    ("compute-operation", "compute-operation", ComputeDialog),
+    ("compute-formula", "compute-formula", ComputeDialog),
+    ("compute-error", "compute-error", ComputeDialog),
+    ("compute-checklist", "compute-checklist", ComputeDialog),
 )
 
 
@@ -131,8 +139,31 @@ def _capture_menu(menu: QMenu, name: str, capture: Callable[[str, QWidget], None
     menu.deleteLater()
 
 
+def _capture_checklist(field: _CheckFilterButton, rows: tuple[int, ...], name: str, capture: Callable[[str, QWidget], None]):
+    menu = field.menu()
+    assert menu is not None
+    menu.popup(field.mapToGlobal(QPoint(0, field.height())))
+    view = field._list
+    view.setCurrentRow(rows[0], QItemSelectionModel.SelectionFlag.ClearAndSelect)
+    for row in rows:
+        item = view.item(row)
+        assert item is not None
+        item.setSelected(True)
+    view.scrollToItem(view.item(rows[-1]))
+    capture(name, menu)
+    menu.close()
+
+
 def _capture_variants(window: MainWindow, state: str, capture: Callable[[str, QWidget], None]):
-    if state == "dataset":
+    if state == "analysis-shortcuts":
+        menu_bar = window.menuBar()
+        action = next(item for item in menu_bar.actions() if item.text() == ui_text("workspace.menu.analysis"))
+        menu = action.menu()
+        assert isinstance(menu, QMenu)
+        menu.popup(menu_bar.mapToGlobal(menu_bar.actionGeometry(action).bottomLeft()))
+        capture("analysis-menu", menu)
+        menu.close()
+    elif state == "dataset":
         dataset_id = window.dataset_list.current_id()
         if dataset_id is not None:
             menu = window.dataset_list._dataset_menu(dataset_id)
@@ -209,17 +240,24 @@ def _capture_variants(window: MainWindow, state: str, capture: Callable[[str, QW
         capture("bar-series-styles", dialog)
     elif state in ("edit-figure", "edit-bar-figure"):
         dialog = _child(window, FigureEditDialog)
-        dialog._details.setCurrentIndex(1)
-        capture(f"{state}-axis", dialog)
         tabs = dialog._details
+        for index, key in enumerate(dialog._axes, start=1):
+            tabs.setCurrentIndex(index)
+            capture(f"{state}-{key.replace('_', '-')}", dialog)
         for index in range(tabs.count()):
             if tabs.tabText(index) == ui_text("plot_style.appearance"):
                 tabs.setCurrentIndex(index)
                 break
         sections = _child(dialog, QListWidget, "appearanceSections")
-        for offset, name in ((2, "major-ticks"), (1, "minor-ticks")):
-            sections.setCurrentRow(sections.count() - offset)
+        names = ("appearance-page", "lines", "frame", "legend", "major-ticks", "minor-ticks")
+        if state == "edit-bar-figure":
+            names = (names[0], *names[2:])
+        for row, name in enumerate(names):
+            sections.setCurrentRow(row)
             capture(f"{state}-{name}", dialog)
+        if dialog._colorbar is not None:
+            tabs.setCurrentIndex(tabs.count() - 1)
+            capture(f"{state}-colorbar", dialog)
         dialog._tabs.setCurrentIndex(1)
         if state == "edit-figure":
             members = dialog._member_editors
@@ -238,6 +276,7 @@ def _capture_variants(window: MainWindow, state: str, capture: Callable[[str, QW
                 page.ensureWidgetVisible(dash._add, 0, 12)
                 capture("edit-figure-custom-dash", dialog)
             markers = editor._line_markers
+            assert markers is not None
             page.ensureWidgetVisible(markers.color, 0, 8)
             capture("edit-figure-line-markers", dialog)
             markers.marker.set_value(NO_MARKER)
@@ -267,13 +306,33 @@ def _capture_variants(window: MainWindow, state: str, capture: Callable[[str, QW
         dialog._sample.set_selected([0, 8])
         dialog._channel.set_selected([0, 3])
         capture("data-preview-filtered", dialog)
-        menu = dialog._sample.menu()
-        if menu is not None:
-            menu.popup(dialog._sample.mapToGlobal(QPoint(0, dialog._sample.height())))
-            capture("data-preview-sample-filter", menu)
-            menu.close()
+        _capture_checklist(dialog._sample, (0, 1), "data-preview-sample-filter", capture)
+        _capture_checklist(dialog._channel, (0, 1), "data-preview-channel-filter", capture)
         dialog._channel.set_selected([])
         capture("data-preview-empty-selection", dialog)
+        units = ("s", "V", "A", "Hz", "N", "W", "Ω", "Pa", "")
+        dialog.set_columns([
+            {"sample": 0, "sample_name": "Run 0", "channel": channel, "unit": unit, "title": unit}
+            for channel, unit in enumerate(units)
+        ])
+        dialog.set_selected_samples([0])
+        header = dialog._table.horizontalHeader()
+        width = dialog._table.viewport().width() // len(units)
+        for channel in range(len(units)):
+            header.resizeSection(channel, width)
+        capture("data-preview-channel-badges", dialog)
+    elif state == "compute-operation":
+        dialog = _child(window, ComputeDialog)
+        _capture_checklist(dialog._result_channel, (1,), "compute-result-channel-filter", capture)
+        dialog._result_sample.set_selected([])
+        capture("compute-result-empty-selection", dialog)
+    elif state == "compute-checklist":
+        dialog = _child(window, ComputeDialog)
+        _capture_checklist(dialog._channels, (0, 2, 3), "compute-channel-filter", capture)
+        _capture_checklist(dialog._channels, (9, 10, 11), "compute-channel-filter-double-digit", capture)
+        dialog._x.showPopup()
+        capture("compute-x-channel", dialog._x.view().window())
+        dialog._x.hidePopup()
     elif state == "derive":
         dialog = _child(window, ReorderDialog)
         dialog._linestyles.setChecked(False)
@@ -339,6 +398,7 @@ def _capture_group_polish(app: QApplication, capture: Callable[[str, QWidget], N
         panel = window.group_list
         panel.set_schemes(1, [{"name": "Reference", "groups": [
             {"name": "Run series", "num": [0, 4, 1, 5, 2, 6, 3], "linestyle": "dash"},
+            {"name": "Repeated samples in a grouping scheme with a long name", "num": [4, 0], "color": "#008080"},
         ]}])
         panel.set_samples([{"id": sample, "name": f"Run{sample} · AI_100uA_1h-rev-negative-repeat.csv"}
                            for sample in range(7)])
@@ -348,6 +408,12 @@ def _capture_group_polish(app: QApplication, capture: Callable[[str, QWidget], N
         app.processEvents()
         panel._summary_members.scrollToBottom()
         capture("groups-summary-scroll", window)
+        panel._scheme_tree.setCurrentItem(root.child(1), 0, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+        root.child(0).setSelected(True)
+        panel._summary_members.scrollToTop()
+        capture("groups-overlap-sections", window)
+        panel._summary_members.scrollToBottom()
+        capture("groups-overlap-members", window)
     finally:
         _close_preview_window(app, window)
 
@@ -369,7 +435,7 @@ def _capture_group_polish(app: QApplication, capture: Callable[[str, QWidget], N
         _close_preview_window(app, window)
 
 
-def _render_previews(app: QApplication, output: Path, *, compact: bool) -> list[Path]:
+def _render_previews(app: QApplication, output: Path, *, compact: bool, scale: int = _PREVIEW_SCALE) -> list[Path]:
     saved: list[Path] = []
 
     def capture(name: str, widget: QWidget):
@@ -379,8 +445,8 @@ def _render_previews(app: QApplication, output: Path, *, compact: bool) -> list[
         if not widget.isVisible():
             raise RuntimeError(ui_text("preview.component_hidden", path=path))
         # 提高输出像素密度，保留组件的逻辑尺寸。
-        image = QImage(widget.size() * _PREVIEW_SCALE, QImage.Format.Format_ARGB32_Premultiplied)
-        image.setDevicePixelRatio(_PREVIEW_SCALE)
+        image = QImage(widget.size() * scale, QImage.Format.Format_ARGB32_Premultiplied)
+        image.setDevicePixelRatio(scale)
         image.fill(0)
         widget.render(image)
         if not image.save(str(path)):
@@ -408,7 +474,8 @@ def _render_previews(app: QApplication, output: Path, *, compact: bool) -> list[
                 minimum = widget.minimumSizeHint().expandedTo(widget.minimumSize())
                 widget.resize(minimum.width(), max(minimum.height(), 480))
             elif compact and state in ("appearance", "data-preview", "derive", "collect", "error-details", "group-workbench",
-                                       "edit-batch", "edit-bar-batch", "edit-figure", "edit-bar-figure"):
+                                       "edit-batch", "edit-bar-batch", "edit-figure", "edit-bar-figure",
+                                       "compute-operation", "compute-formula", "compute-error", "compute-checklist"):
                 widget.resize(widget.minimumSizeHint().expandedTo(widget.minimumSize()))
             capture(name, widget)
             _capture_variants(window, state, capture)
@@ -425,8 +492,10 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--language", choices=LANGUAGES, default=DEFAULT_LANGUAGE)
     parser.add_argument("--compact", action="store_true")
+    parser.add_argument("--scale", type=int, choices=(1, 2), default=_PREVIEW_SCALE)
     args = parser.parse_args()
     set_language(args.language)
+    set_library_language(args.language)
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     app = QApplication(qt_application_args([__file__]))
     app.setStyle("Fusion")
@@ -435,12 +504,14 @@ def main() -> int:
     suffix = "" if args.language == DEFAULT_LANGUAGE else f"-{args.language}"
     if args.compact:
         suffix += "-compact"
+    if args.scale != _PREVIEW_SCALE:
+        suffix += f"-{args.scale}x"
     output = Path(f"output/plotlib-gui-all-windows{suffix}").resolve()
     output.mkdir(parents=True, exist_ok=True)
 
     # 先完成整批渲染，避免中途出错时留下新旧截图混用。
     with TemporaryDirectory(prefix=".previews-", dir=output) as temporary:
-        saved = _render_previews(app, Path(temporary), compact=args.compact)
+        saved = _render_previews(app, Path(temporary), compact=args.compact, scale=args.scale)
         names = {path.name for path in saved}
         for path in saved:
             path.replace(output / path.name)

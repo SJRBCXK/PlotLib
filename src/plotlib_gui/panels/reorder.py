@@ -202,8 +202,8 @@ class ReorderDialog(QDialog):
         buttons.addWidget(self._submit)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 24, 24, 24)
-        layout.setSpacing(16)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(8)
         layout.addLayout(heading)
         layout.addWidget(hint)
         layout.addWidget(split, 1)

@@ -5,7 +5,7 @@
 
 QWidget {
     color: #0f172a;
-    font-size: 16px;
+    font-size: 13px;
 }
 
 QWidget#workspace {
@@ -22,7 +22,7 @@ QMenuBar {
 
 QMenuBar::item {
     background-color: transparent;
-    padding: 12px 16px;
+    padding: 8px 12px;
     border-radius: 0;
 }
 
@@ -38,7 +38,7 @@ QMenu {
 }
 
 QMenu::item {
-    padding: 8px 24px;
+    padding: 6px 16px;
 }
 
 QMenu::item:selected {
@@ -68,11 +68,13 @@ QListWidget[role="filterChecklist"] {
 QListWidget[role="filterChecklist"]::item {
     min-height: 24px;
     padding: 3px 6px;
+    border: 1px solid transparent;
+    border-bottom-color: #e5e7eb;
 }
 
 QListWidget[role="filterChecklist"]::item:selected {
-    background-color: #e9eff6;
-    color: #0f172a;
+    background-color: #1e40af;
+    color: #ffffff;
 }
 
 QListWidget[role="filterChecklist"]::item:focus {
@@ -88,7 +90,7 @@ QToolBar#workspaceToolbar {
     background-color: #f8fafc;
     border: 2px solid #0f172a;
     spacing: 4px;
-    padding: 0 6px;
+    padding: 0;
 }
 
 QToolBar#workspaceToolbar::separator {
@@ -102,7 +104,7 @@ QToolBar#workspaceToolbar QToolButton {
     border: 1px solid transparent;
     border-radius: 0;
     font-size: 13px;
-    padding: 4px 8px;
+    padding: 2px 8px;
 }
 
 QToolBar#workspaceToolbar QToolButton:disabled {
@@ -297,7 +299,7 @@ QTabWidget#settingsTabs QTabBar::tab {
     border: 2px solid #0f172a;
     border-bottom: 0;
     width: 76px;
-    padding: 8px 0;
+    padding: 6px 0;
     font-size: 13px;
     font-weight: 600;
 }
@@ -320,8 +322,8 @@ QTabWidget[role="figureEditTabs"] QTabBar::tab {
     background-color: #f1f5f9;
     border: 2px solid #0f172a;
     border-bottom: 0;
-    padding: 8px 16px;
-    font-size: 14px;
+    padding: 6px 12px;
+    font-size: 13px;
     font-weight: 600;
 }
 
@@ -338,6 +340,11 @@ QTabWidget[role="figureEditTabs"] QTabBar::tab:selected {
 
 QTabWidget#plotStyleTabs QTabBar::tab:disabled {
     color: #64748b;
+}
+
+QDialog#figureEditDialog QTabBar::tab {
+    padding: 5px 12px;
+    font-size: 13px;
 }
 
 QWidget[role="catalogPage"], QLabel[role="canvasPlaceholder"] {
@@ -376,7 +383,7 @@ QListWidget#appearanceSections:focus {
 }
 
 QListWidget#appearanceSections::item {
-    min-height: 32px;
+    min-height: 28px;
     padding: 0 8px;
 }
 
@@ -423,14 +430,11 @@ QLabel#groupSummaryCount {
 QListWidget#groupSummaryMembers {
     border: 0;
     background-color: #f8fafc;
-    font-family: "SF Mono", "Menlo", "Cascadia Mono", "Consolas", "DejaVu Sans Mono",
-                 "Source Han Sans SC", "Source Han Sans CN", "Source Han Sans CN VF",
-                 "Noto Sans CJK SC", "Microsoft YaHei UI", monospace;
     font-size: 13px;
 }
 
 QPushButton#groupNewCard, QPushButton#groupNewScheme {
-    padding: 0 8px;
+    padding: 4px 8px;
 }
 
 QPushButton#groupNewCard {
@@ -594,7 +598,7 @@ QLabel[role="display"] {
 }
 
 QLabel[role="heading"] {
-    font-size: 24px;
+    font-size: 20px;
     font-weight: 600;
 }
 
@@ -614,6 +618,10 @@ QLabel[role="value"] {
 
 QLabel[role="status"], QLabel[role="empty"], QLabel[role="canvasPlaceholder"] {
     color: #64748b;
+}
+
+QLabel[role="empty"] {
+    font-size: 12px;
 }
 
 QLabel[role="status"][level="error"] {
@@ -636,7 +644,7 @@ QPushButton {
     border: 2px solid #1e40af;
     border-radius: 0;
     font-weight: 600;
-    padding: 16px 32px;
+    padding: 8px 16px;
 }
 
 QPushButton:hover, QPushButton[variant="primary"] {
@@ -667,7 +675,7 @@ QPushButton:disabled, QPushButton[variant="primary"]:disabled {
 
 QPushButton[density="compact"] {
     padding: 4px 10px;
-    font-size: 14px;
+    font-size: 13px;
     min-height: 20px;
 }
 
@@ -753,7 +761,7 @@ QMessageBox QPushButton[variant="danger"]:pressed:enabled {
 QMessageBox QPushButton[variant="danger"]:focus { border-color: #3b82f6; }
 
 QFrame[role="dialogFooter"] QPushButton {
-    padding: 8px 16px;
+    padding: 5px 12px;
     min-width: 56px;
 }
 
@@ -783,6 +791,10 @@ QListWidget[role="filterChecklist"]::indicator:enabled:hover {
     border-color: #3b82f6;
 }
 
+QListWidget[role="reorderChecklist"]::indicator:checked:selected {
+    border-color: #dbeafe;
+}
+
 QCheckBox::indicator:disabled {
     background-color: #f1f5f9;
     border-color: #cbd5e1;
@@ -793,19 +805,19 @@ QCheckBox::indicator:disabled:checked {
     border-color: #64748b;
 }
 
-QLineEdit, QComboBox, QSpinBox, QPushButton[role="colorField"], QPushButton[role="filterField"] {
+QLineEdit, QPlainTextEdit#computeFormula, QComboBox, QSpinBox, QPushButton[role="colorField"], QPushButton[role="filterField"] {
     background-color: #f1f5f9;
     color: #1e3a8a;
     font-family: "SF Mono", "Menlo", "Cascadia Mono", "Consolas", "DejaVu Sans Mono",
                  "Source Han Sans SC", "Source Han Sans CN", "Source Han Sans CN VF",
                  "Noto Sans CJK SC", "Microsoft YaHei UI", monospace;
-    font-size: 14px;
+    font-size: 13px;
     font-weight: 400;
     border: 0;
     border-bottom: 2px solid #64748b;
     border-radius: 0;
-    padding: 5px 8px 3px 8px;
-    min-height: 22px;
+    padding: 3px 8px;
+    min-height: 20px;
     selection-background-color: #1e40af;
     selection-color: #ffffff;
 }
@@ -814,14 +826,12 @@ QComboBox, QPushButton[role="colorField"], QPushButton[role="filterField"] {
     padding-right: 28px;
 }
 
-QLineEdit {
+QLineEdit, QPlainTextEdit#computeFormula {
     placeholder-text-color: #94a3b8;
 }
 
 QSpinBox {
-    padding: 4px 26px 2px 8px;
-    min-height: 24px;
-    max-height: 24px;
+    padding: 3px 26px 3px 8px;
 }
 
 QPushButton[role="colorField"] {
@@ -832,13 +842,13 @@ QPushButton[role="colorField"] {
 QPushButton[role="colorField"][hasValue="true"] { color: #1e3a8a; }
 QPushButton[role="filterField"] { text-align: left; }
 
-QLineEdit:hover:enabled, QComboBox:hover:enabled, QSpinBox:hover:enabled,
+QLineEdit:hover:enabled, QPlainTextEdit#computeFormula:hover:enabled, QComboBox:hover:enabled, QSpinBox:hover:enabled,
 QPushButton[role="colorField"]:hover:enabled, QPushButton[role="filterField"]:hover:enabled {
     background-color: #e9eff6;
     border-bottom-color: #475569;
 }
 
-QLineEdit:focus, QComboBox:focus, QComboBox:on, QSpinBox:focus,
+QLineEdit:focus, QPlainTextEdit#computeFormula:focus, QComboBox:focus, QComboBox:on, QSpinBox:focus,
 QPushButton[role="colorField"]:pressed:enabled,
 QPushButton[role="colorField"]:focus,
 QPushButton[role="filterField"]:pressed:enabled, QPushButton[role="filterField"]:focus {
@@ -969,7 +979,6 @@ QTableWidget[role="collectChannels"] QSpinBox {
     border-bottom-color: transparent;
     padding: 4px 8px;
     min-height: 0;
-    max-height: 27px;
 }
 
 QTableWidget[role="collectChannels"] QSpinBox:focus {
@@ -992,9 +1001,14 @@ QComboBox::down-arrow {
 QComboBox QAbstractItemView {
     background-color: #f8fafc;
     border: 2px solid #0f172a;
-    font-size: 14px;
+    font-size: 13px;
     selection-background-color: #1e40af;
     selection-color: #ffffff;
+}
+
+QComboBox#computeXChannel QAbstractItemView::item:selected {
+    background-color: #1e40af;
+    color: #ffffff;
 }
 
 QDialog#curvePlotForm QCheckBox:disabled, QDialog#curvePlotForm QLabel:disabled, QDialog#barPlotForm QLabel:disabled {

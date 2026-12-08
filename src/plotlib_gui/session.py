@@ -24,16 +24,20 @@ import numpy as np
 from plotlib.backends.matplotlib_backend import MatplotlibFigures
 from plotlib.backends.plotly_backend import PlotlyFigures, PlotlyPages
 from plotlib.dataloader import Dataloader
+from plotlib.compute import operations, run_operation
 from plotlib.dataset import DataSet
 from plotlib.errors import PlotlibRuntimeError, PlotlibValueError
 from plotlib.figure_editor import FigureEditor, FigurePatch
+from plotlib.formula import run_formula
 from plotlib.group import Group
 from plotlib.plot_spec import FigureRef
+from plotlib.selection import Selection
 
 from .errors import DesktopKeyError, DesktopTypeError, DesktopValueError
-from .records import (Batch, BatchProposal, BatchRecipe, DatasetEntry, DerivedSource, EditIssue, FigureEditOutcome,
-                      FileSource, PageMismatch)
-from .requests import BarRequest, CurveRequest, PlotRequest, uses_groups
+from .records import (Batch, BatchProposal, BatchRecipe, ComputePreview, DatasetEntry, DerivedSource, EditIssue,
+                      FigureEditOutcome, FileSource, PageMismatch)
+from .requests import (BarRequest, ComputeRequest, CurveRequest, FormulaStep, OperationStep, PlotRequest,
+                       uses_groups)
 from .translate import compose_pages, draw_request
 
 # ============================================================================
@@ -171,17 +175,7 @@ class Session:
         samples = list(samples)
         if not samples:
             raise DesktopValueError('error.session.reorder_empty')
-        wrong_type = [sample for sample in samples if not _is_sample_id(sample)]
-        if wrong_type:
-            raise DesktopTypeError('error.session.sample_id_type', samples=wrong_type)
-        samples = [int(sample) for sample in samples]
-        available = set(dataset.sample_idx)
-        missing = [sample for sample in samples if sample not in available]
-        if missing:
-            raise DesktopValueError('error.session.samples_missing', dataset_id=parent_id, samples=missing)
-        repeated = sorted({sample for sample in samples if samples.count(sample) > 1})
-        if repeated:
-            raise DesktopValueError('error.session.samples_repeated', samples=repeated)
+        samples = _checked_samples(parent_id, dataset, samples)
         positions = dataset.column_positions
         channels = sorted(set(dataset.channel_idx))
         picked = [(new, positions[(sample, channel)])
@@ -204,6 +198,145 @@ class Session:
         if derived_groups.names:
             self._notify('groups', dataset_id)
         return dataset_id
+
+    def preview_compute(self, request: ComputeRequest) -> ComputePreview:
+        """
+        按计算设置用完整输入试算，不登记、不通知、不占编号。
+
+        试算使用完整输入。提交时 `compute_dataset` 会重新计算，不读取已经显示或筛选过的试算数据。
+
+        Parameters
+        ----------
+        request : ComputeRequest
+            计算设置。
+
+        Returns
+        -------
+        ComputePreview
+            完整结果、计算生成列在结果中的位置、每个样品的实际结果行数，以及这些结果列的非有限值统计。
+            同一样品同一行有多个非有限值时只计一行，拼接填充行不计入。
+
+        Raises
+        ------
+        KeyError, ValueError, TypeError
+            同 `compute_dataset`。
+        """
+        dataset, new_columns, sample_rows = self._computed(request, measure=True)
+        return ComputePreview(dataset=dataset, new_columns=new_columns, sample_rows=sample_rows,
+                              nonfinite=_nonfinite_rows(dataset, new_columns, sample_rows))
+
+    def compute_dataset(self, request: ComputeRequest, *, name: str | None = None, description: str = '计算') -> int:
+        """
+        按计算设置从父数据集算出一个子数据集并登记，返回它的编号。
+
+        登记的计算（`OperationStep`）只用所选样品的所选通道；公式（`FormulaStep`）能用所选样品的全部通道。
+        追加方式的结果保留所选样品的全部原通道，新列接在后面；提取方式只留结果。样品号不变，子数据集不继承分组方案。
+        来源记下这份设置（``DerivedSource.compute``），数据算完就固定，不随父数据集变。
+
+        Parameters
+        ----------
+        request : ComputeRequest
+            计算设置。
+        name : str or None, optional
+            子数据集的显示名称；省略时为父数据集名称加「（说明）」。
+        description : str, default '计算'
+            来源说明，如「计算：归一化」。桌面接线层传入当前语言的文案。
+
+        Returns
+        -------
+        int
+            登记后的子数据集编号。
+
+        Raises
+        ------
+        KeyError
+            父数据集不存在；公式用到所选样品没有的通道。
+        ValueError
+            样品清单为空、重复或不存在；登记的计算没选通道或所选样品缺这些通道；计算名、参数、x 或公式写错（库报错）。
+        TypeError
+            样品号或通道号不是整数（含布尔值）；参数类型不对（库报错）。
+
+        Notes
+        -----
+        先算好再登记，失败时会话保持原状、不通知、不占编号。
+        """
+        parent = self.entry(request.dataset_id)
+        # ① 先算好：样品、通道由这里检查，计算本身由库检查；任何一步报错，Session 都还没动
+        dataset, _, _ = self._computed(request)
+        dataset_id = self._next_dataset_id
+        entry = DatasetEntry(id=dataset_id,
+                             name=f'{parent.name}（{description}）' if name is None else name,
+                             dataset=dataset,
+                             schemes={},                               # 不继承分组方案（D03 定稿）
+                             source=DerivedSource(parent_id=request.dataset_id, description=description,
+                                                  compute=request))
+        # ② 再提交
+        self.datasets[dataset_id] = entry
+        self._next_dataset_id += 1
+        # ③ 再通知
+        self._notify('datasets', dataset_id)
+        return dataset_id
+
+    def _computed(self, request: ComputeRequest, *, measure: bool = False
+                  ) -> tuple[DataSet, tuple[int, ...], tuple[tuple[int, int], ...]]:
+        """
+        按设置算出结果数据集，不改 Session；返回 ``(结果, 新增列的位置, 各样品的结果行数)``。
+
+        *measure* 为假时不量各样品的结果行数（提交用不着），返回空元组。
+        """
+        dataset = self.entry(request.dataset_id).dataset.ensure_updated()
+        if request.samples is None:
+            samples = sorted(set(dataset.sample_idx))
+        else:
+            samples = list(request.samples)
+            if not samples:
+                raise DesktopValueError('error.session.compute_samples_empty')
+            samples = _checked_samples(request.dataset_id, dataset, samples)
+        positions = dataset.column_positions
+        step = request.step
+        if isinstance(step, FormulaStep):
+            every = sorted(set(dataset.channel_idx))
+            columns = tuple(positions[(sample, channel)] for sample in samples for channel in every
+                            if (sample, channel) in positions)
+            result = run_formula(Selection(dataset, columns), step.text)
+            extract = False
+        else:
+            channels = list(step.channels)
+            if not channels:
+                raise DesktopValueError('error.session.compute_channels_empty')
+            wrong_type = [channel for channel in channels if not _is_sample_id(channel)]    # 和样品号同一条规则
+            if wrong_type:
+                raise DesktopTypeError('error.session.channel_id_type', channels=wrong_type)
+            missing = sorted({int(channel) for sample in samples for channel in channels
+                              if (sample, channel) not in positions})
+            if missing:
+                raise DesktopValueError('error.session.channels_missing', dataset_id=request.dataset_id,
+                                        channels=missing)
+            columns = tuple(positions[(sample, channel)] for sample in samples for channel in channels)
+            result = run_operation(Selection(dataset, columns), step.name, x=step.x, **dict(step.params))
+            extract = operations()[step.name].mode == 'extract'
+        # 新增的列：追加方式按各样品自己的原通道认（各样品通道数可能不同，不能和别的样品一起做差集）
+        own = {sample: {channel for owner, channel in zip(dataset.sample_idx, dataset.channel_idx) if owner == sample}
+               for sample in samples}
+        new_columns = tuple(i for i, (sample, channel) in enumerate(zip(result.sample_idx, result.channel_idx))
+                            if extract or channel not in own[sample])
+        if request.title is not None:
+            # 结果列的标题：每个新增列都用这一个（多列结果也一样）；平行列表直接改写，再统一检查
+            result.units = [request.title if i in new_columns else unit for i, unit in enumerate(result.units)]
+            result.update_attributes()
+        sample_rows: tuple[tuple[int, int], ...] = ()
+        if measure:
+            if extract:
+                # 提取结果拼接时短的样品补 NaN，结果本身也可能整行是 NaN，单看数据分不出来：逐个样品再算一次量行数
+                assert isinstance(step, OperationStep)
+                sample_rows = tuple(
+                    (sample, run_operation(Selection(dataset, tuple(positions[(sample, channel)]
+                                                                    for channel in step.channels)),
+                                           step.name, x=step.x, **dict(step.params)).data.shape[0])
+                    for sample in samples)
+            else:
+                sample_rows = tuple((sample, _valid_rows(dataset, sample)) for sample in samples)   # 和原样品相同
+        return result, new_columns, sample_rows
 
     def plot(self, request: PlotRequest) -> int:
         """
@@ -881,6 +1014,41 @@ def _parent_samples(num: object) -> list[int] | None:
     if isinstance(num, (list, tuple, range, np.ndarray)) and all(_is_sample_id(s) for s in num):
         return [int(s) for s in num]
     return None
+
+
+def _nonfinite_rows(dataset: DataSet, columns: Sequence[int],
+                   sample_rows: Sequence[tuple[int, int]]) -> tuple[tuple[int, int], ...]:
+    """每个样品的结果行里，*columns* 中属于它的列出现 NaN 或无穷大的行数；只列有这种行的样品。"""
+    counts = []
+    for sample, rows in sample_rows:
+        picked = [i for i in columns if dataset.sample_idx[i] == sample]
+        count = int((~np.isfinite(dataset.data[:rows, picked])).any(axis=1).sum()) if picked else 0
+        if count:
+            counts.append((sample, count))
+    return tuple(counts)
+
+
+def _valid_rows(dataset: DataSet, sample: int) -> int:
+    """样品的有效行数：去掉在该样品全部通道里都是 NaN 的末尾行（拼接时补的）。"""
+    own = [i for i, owner in enumerate(dataset.sample_idx) if owner == sample]
+    filled = np.flatnonzero(~np.isnan(dataset.data[:, own]).all(axis=1))
+    return int(filled[-1]) + 1 if filled.size else 0
+
+
+def _checked_samples(dataset_id: int, dataset: DataSet, samples: list) -> list[int]:
+    """检查非空的样品号清单：都是整数（不收 bool）、数据集里都有、没有重复；返回整理成 ``int`` 的清单。"""
+    wrong_type = [sample for sample in samples if not _is_sample_id(sample)]
+    if wrong_type:
+        raise DesktopTypeError('error.session.sample_id_type', samples=wrong_type)
+    samples = [int(sample) for sample in samples]
+    available = set(dataset.sample_idx)
+    missing = [sample for sample in samples if sample not in available]
+    if missing:
+        raise DesktopValueError('error.session.samples_missing', dataset_id=dataset_id, samples=missing)
+    repeated = sorted({sample for sample in samples if samples.count(sample) > 1})
+    if repeated:
+        raise DesktopValueError('error.session.samples_repeated', samples=repeated)
+    return samples
 
 
 def _is_sample_id(value: object) -> TypeIs[Integral]:

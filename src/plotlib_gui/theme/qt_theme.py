@@ -9,21 +9,60 @@ from collections.abc import Callable, Sequence
 from html import escape
 from pathlib import Path
 
-from PySide6.QtCore import QDir, QEvent, Qt
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QPainter, QPalette, QPixmap, QResizeEvent
+from PySide6.QtCore import QDir, QEvent, QObject, QRect, Qt
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QPainter, QPalette, QPixmap, QResizeEvent, QWindow
 from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QPushButton, QSizePolicy, QWidget
 
 THEME_DIR = Path(__file__).resolve().parent
 FONT_DIR = THEME_DIR / "fonts"
 
 
+def _font_profile() -> str:
+    """读取 Windows 字体对照方案，未指定时沿用现有渲染。"""
+    return os.environ.get("PLOTLIB_GUI_FONT_MODE", "legacy") if sys.platform == "win32" else "legacy"
+
+
 def qt_application_args(argv: list[str]) -> list[str]:
-    """为 Windows 上的默认 Qt 平台选择 FreeType，以稳定显示思源字体字重。"""
+    """保留调用方的平台参数；在 Windows 上按字体对照方案选择 Qt 字体引擎。"""
     platform = os.environ.get("QT_QPA_PLATFORM", "")
     explicit_platform = any(arg.split("=", 1)[0] in ("-platform", "--platform") for arg in argv[1:])
-    if sys.platform == "win32" and platform in ("", "windows") and not explicit_platform:
+    if sys.platform == "win32" and _font_profile() != "native" and platform in ("", "windows") and not explicit_platform:
         return [*argv, "-platform", "windows:fontengine=freetype"]
     return argv
+
+
+def _hinting(ratio: float) -> QFont.HintingPreference:
+    return QFont.HintingPreference.PreferFullHinting if ratio < 1.25 else QFont.HintingPreference.PreferNoHinting
+
+
+class _WindowHinting(QObject):
+    """按 Window 所在的屏幕倍率更新 hinting，让不同屏幕上的窗口独立适配。"""
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.DevicePixelRatioChange and isinstance(watched, QWindow):
+            widget = watched.property("plotlibHintingWidget")
+            if isinstance(widget, QWidget):
+                self._apply(widget, watched.devicePixelRatio())
+            return False
+        if event.type() not in (QEvent.Type.Show, QEvent.Type.DevicePixelRatioChange):
+            return False
+        if not isinstance(watched, QWidget) or watched.windowType() not in (Qt.WindowType.Window, Qt.WindowType.Dialog):
+            return False
+        if (window := watched.windowHandle()) is not None:
+            if window.property("plotlibHintingWidget") is None:
+                window.setProperty("plotlibHintingWidget", watched)
+                window.screenChanged.connect(lambda screen: self._apply(watched, screen.devicePixelRatio())
+                                             if screen is not None else None)
+            self._apply(watched, window.devicePixelRatio())
+        return False
+
+    @staticmethod
+    def _apply(window: QWidget, ratio: float):
+        font = window.font()
+        hinting = _hinting(ratio)
+        if font.hintingPreference() != hinting:
+            font.setHintingPreference(hinting)
+            window.setFont(font)
 
 
 def plain_tooltip(text: str) -> str:
@@ -31,6 +70,40 @@ def plain_tooltip(text: str) -> str:
     if "<" in text or "&" in text or "\n" in text:
         return f'<div style="white-space: pre-wrap">{escape(text, quote=False)}</div>'
     return text
+
+
+def draw_marked_cell_frame(
+    painter: QPainter, rect: QRect, *,
+    top: bool = True, right: bool = True, bottom: bool = True, left: bool = True,
+) -> None:
+    """沿外露边画细线，两条外露边相交处画直角折钩。
+
+    单格与连续矩形选区传入完整区域，使用默认四边。离散或不规则选区逐格传入，
+    与同一标记选区内的上、右、下、左邻格相接的一边传入 False。
+    """
+    if rect.isEmpty():
+        return
+    x0, y0 = rect.x(), rect.y()
+    width, height = rect.width(), rect.height()
+    x1, y1 = x0 + width, y0 + height
+    edge = QColor("#93c5fd")
+    for exposed, x in ((left, x0), (right, x1 - 1)):
+        if exposed:
+            painter.fillRect(QRect(x, y0, 1, height), edge)
+    for exposed, y in ((top, y0), (bottom, y1 - 1)):
+        if exposed:
+            painter.fillRect(QRect(x0, y, width, 1), edge)
+
+    corner = QColor("#1e40af")
+    arm_width, arm_height = min(width, 6), min(height, 6)
+    stroke_width, stroke_height = min(width, 2), min(height, 2)
+    horizontal_edges = ((top, y0, y0), (bottom, y1 - stroke_height, y1 - arm_height))
+    vertical_edges = ((left, x0, x0), (right, x1 - arm_width, x1 - stroke_width))
+    for horizontal, horizontal_y, vertical_y in horizontal_edges:
+        for vertical, horizontal_x, vertical_x in vertical_edges:
+            if horizontal and vertical:
+                painter.fillRect(QRect(horizontal_x, horizontal_y, arm_width, stroke_height), corner)
+                painter.fillRect(QRect(vertical_x, vertical_y, stroke_width, arm_height), corner)
 
 
 class ElidedLabel(QLabel):
@@ -77,7 +150,21 @@ def user_inter_fonts():
 def configure_fonts(app):
     """注册可用字体并设置应用默认字体，返回采用的拉丁字族。"""
     source_han = FONT_DIR / "SourceHanSansCN-VF.otf"
-    if source_han.is_file():
+    profile = _font_profile()
+    system_faces = profile in ("native", "hinted")
+    available = set(QFontDatabase.families())
+    windows_dir = os.environ.get("WINDIR")
+    if system_faces and windows_dir:
+        # 离屏预览可能不枚举 Windows 字体，仍使用同一批系统静态字形。
+        font_dir = Path(windows_dir) / "Fonts"
+        for family, files in (("Segoe UI", ("segoeui.ttf", "segoeuib.ttf")),
+                              ("Microsoft YaHei UI", ("msyh.ttc", "msyhbd.ttc"))):
+            if family not in available:
+                for name in files:
+                    if (path := font_dir / name).is_file():
+                        QFontDatabase.addApplicationFont(str(path))
+        available = set(QFontDatabase.families())
+    if source_han.is_file() and (not system_faces or not available.intersection({"Microsoft YaHei UI", "Microsoft YaHei"})):
         QFontDatabase.addApplicationFont(str(source_han))
 
     for font_file in user_inter_fonts():
@@ -85,7 +172,6 @@ def configure_fonts(app):
 
     font = app.font()
     available = set(QFontDatabase.families())
-    windows_dir = os.environ.get("WINDIR")
     if sys.platform == "win32" and windows_dir and "Consolas" not in available:
         # Windows 的离屏 Qt 平台有时不枚举系统字体，直接注册本机等宽字体。
         consolas = Path(windows_dir) / "Fonts" / "consola.ttf"
@@ -94,15 +180,23 @@ def configure_fonts(app):
     latin_candidates = ["SF Pro", "SF Pro Text", "SF Pro Display", "San Francisco"]
     if sys.platform != "darwin":
         latin_candidates.extend(["Inter", "Segoe UI", "Arial"])
-    latin = next((name for name in latin_candidates if name in available), font.family())
     chinese_candidates = [
         "Source Han Sans SC", "Source Han Sans CN", "Source Han Sans CN VF",
         "Source Han Sans SC VF", "思源黑体", "Noto Sans SC", "Noto Sans CJK SC",
         "Microsoft YaHei UI", "Microsoft YaHei",
     ]
+    if system_faces:
+        latin_candidates.insert(0, "Segoe UI")
+        chinese_candidates[:0] = ["Microsoft YaHei UI", "Microsoft YaHei"]
+    latin = next((name for name in latin_candidates if name in available), font.family())
     chinese = next((name for name in chinese_candidates if name in available), None)
     font.setFamilies([latin, chinese] if chinese else [latin])
-    font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
+    if profile == "hinted":
+        screen = app.primaryScreen()
+        font.setHintingPreference(_hinting(screen.devicePixelRatio() if screen is not None else 1.0))
+        app.installEventFilter(_WindowHinting(app))
+    if profile != "native":
+        font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
     app.setFont(font)
     return latin
 
@@ -120,11 +214,11 @@ def render_hidpi_icon(
     width: int, height: int, draw: Callable[[QPainter, QIcon.Mode], None], *,
     modes: Sequence[QIcon.Mode] = (QIcon.Mode.Normal,),
 ) -> QIcon:
-    """按逻辑尺寸绘制 1×、2× 和 3× 图标，交给 Qt 按屏幕倍率选择。"""
+    """按常见 Windows 缩放倍率绘制图标，交给 Qt 按屏幕倍率选择。"""
     icon = QIcon()
     for mode in modes:
-        for scale in (1, 2, 3):
-            pixmap = QPixmap(width * scale, height * scale)
+        for scale in (1, 1.25, 1.5, 2, 3):
+            pixmap = QPixmap(round(width * scale), round(height * scale))
             pixmap.setDevicePixelRatio(scale)
             pixmap.fill(Qt.GlobalColor.transparent)
             with QPainter(pixmap) as painter:

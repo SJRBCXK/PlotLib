@@ -1,22 +1,18 @@
-"""管理命名的样品分组，用于绘图、逐组计算和汇总。
+"""管理命名的样品分组，用于绘图和按组计算。
 
-分组与原数据集绑定。成员的书写顺序用于绘图与回调取数，样品号按数据集当前内容校验。
+分组与原数据集绑定。成员的书写顺序用于绘图和按组取数，样品号按数据集当前内容校验。
+按组计算见 `plotlib.compute`（`~plotlib.compute.group_views`、`~plotlib.compute.reduce_groups`）。
 """
 import copy
 import re
 import unicodedata
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Iterable, Sequence
 from collections import Counter
 from functools import partial
-from typing import overload
-
-
 
 import numpy as np
 from .dataset import DataSet, _is_index
 from .errors import PlotlibTypeError, PlotlibValueError, error_like
-from .i18n import tr
-from .processor import DataProcessLayer, Reduction, check_reduction, reduce_values
 from .style import check_color, check_hatch, check_linestyle, check_marker
 
 
@@ -180,14 +176,14 @@ class Group():
 
     创建时校验所有分组。可通过 `names`、`sample_ids` 和 `options` 查询配置，
     通过 `add`、`set` 和 `delete` 更新分组。批量更新先完成校验，再应用变更。
-    `apply` 对每个分组执行一次计算，生成一个结果样品；`reduce` 把每个分组汇总成一个值（如组内均值、标准误差）。
+    按组计算用 `~plotlib.compute.group_views` 和 `~plotlib.compute.merge_groups`，组内汇总用 `~plotlib.compute.reduce_groups`。
 
     Notes
     -----
     配置采用 ``{分组名: {'num': [样品号, ...], 其他字段...}}`` 的形式。
 
     - ``num`` 接受单个整数、列表、元组、``range`` 或 NumPy 数组。每组至少包含一个样品，
-      且样品号必须存在于数据集中并且互不重复。样品号顺序决定 `apply` 的参数顺序。``True``、``False`` 不算样品号。
+      且样品号必须存在于数据集中并且互不重复。样品号顺序决定按组计算时组内成员的顺序。``True``、``False`` 不算样品号。
     - ``linestyle``、``marker``、``color`` 和 ``hatch`` （柱状图纹理）采用 `plotlib.style` 中定义的通用取值。
       ``hatch`` 是保留字段。请使用标准纹理名称，例如用 ``'slash'`` 表示斜线。后端专用符号（如 ``'///'``）会在校验时被拒绝。
       ``marker='none'`` 会隐藏这组折线的标记。用同一组绘制散点时，使用散点的默认标记。
@@ -199,15 +195,15 @@ class Group():
 
     Examples
     --------
-    >>> groups = Group(data, {
-    ...     'Ref': {'num': [0, 1]},
-    ...     'Doped': {'num': range(2, 5), 'linestyle': 'dash', 'color': 'red'},
-    ... })
+    >>> import numpy as np
+    >>> from plotlib import DataSet, Group
+    >>> data = DataSet().form_array(np.array([2., 4.]), ['A'], ['V'], 7)
+    >>> data = data.expandata(DataSet().form_array(np.array([3., 8.]), ['B'], ['V'], 9))
+    >>> groups = Group(data, {'Ref': {'num': [7]}, 'Doped': {'num': [9, 7], 'linestyle': 'dash'}})
     >>> groups.names
     ['Ref', 'Doped']
     >>> groups.sample_ids('Doped')
-    [2, 3, 4]
-    >>> DataPlotter(data, groups=groups).plot(by='group', merge_groups=True)
+    [9, 7]
     """
 
     def __init__(self, dataset: DataSet, group_config: dict):
@@ -377,247 +373,6 @@ class Group():
         self._require(group_name)
         del self._config[group_name]
         return self
-
-    # ── 计算 ──────────────────────────────────────────────────
-
-
-    def apply(
-        self,
-        callback: Callable[..., np.ndarray | float],
-        select: tuple | None = None,
-        naming: Callable | None = None,
-    ) -> DataSet:
-        """
-        对每个分组执行计算，并将各组的结果合并为一个数据集。
-
-        筛选并对齐输入列后，将每个样品的子数据集传给 *callback*。
-        每个分组的计算结果构成一个新样品。
-
-        Parameters
-        ----------
-        callback : callable
-            以 ``callback(*slices)`` 调用。每个参数是一个样品的子数据集，按配置中的 ``num`` 排列。
-            子数据集的列顺序由 *select* 决定。返回值可以是形状为 ``(行数, 结果列数)`` 的数组、
-            一维数组或数值标量。一维数组转换为单列，标量转换为 1 × 1 数组。
-        select : tuple, optional
-            每组再筛选列的条件，按顺序交给 `~plotlib.processor.DataProcessLayer.by`，
-            如 ``("Frequency(Hz)", "Zs'(ohm)", "Zs''(ohm)")``；None 表示用全部列。
-        naming : callable, optional
-            ``naming(slices, result_data) -> (names, units)``，两个列表的长度都必须等于结果列数。
-            *callback* 改变了列的顺序或个数（如把频率列放在最前面）时必须提供，否则名字、单位会错位。
-            不给时每列都叫 ``组名_函数名`` （如分组 ``'diff'`` 用 ``subtract`` 计算得到 ``'diff_subtract'``），
-            单位取第一个样品同位置列的单位。
-
-        Returns
-        -------
-        DataSet
-            每个分组一个新样品（样品号从 0 起依次编号），按分组的书写顺序拼接。
-
-        Raises
-        ------
-        ValueError
-            某个样品在 *select* 筛选后没有列；同一组的几个样品列数不同；结果列比输入列多却没有提供 *naming*。
-        RuntimeError
-            命名的个数与结果列数不一致；或结果违反数据集约定（如同一通道单位不同）。
-
-        See Also
-        --------
-        plotlib.processor.DataTransformer : 逐样品计算，结果仍按原样品号对应。
-
-        Examples
-        --------
-        两个样品做差（结果列顺序与输入一致，可以不写 *naming*）：
-
-        >>> groups = Group(data, {'diff': {'num': [0, 1]}})
-        >>> def subtract(*slices):
-        ...     return slices[1].data - slices[0].data
-        >>> groups.apply(subtract, select=("Zs'(ohm)", "Zs''(ohm)"))
-
-        保留频率列在最前面，必须同时写 *naming* （按单位取列）：
-
-        >>> def subtract_with_freq(s0, s1):
-        ...     freq = s0.units.index("Frequency(Hz)")
-        ...     zs = [i for i, u in enumerate(s0.units) if u in ("Zs'(ohm)", "Zs''(ohm)")]
-        ...     return np.hstack((s0.data[:, [freq]], s1.data[:, zs] - s0.data[:, zs]))
-        >>> def naming(slices, result):
-        ...     s0 = slices[0]
-        ...     freq = s0.units.index("Frequency(Hz)")
-        ...     zs = [i for i, u in enumerate(s0.units) if u in ("Zs'(ohm)", "Zs''(ohm)")]
-        ...     return ([s0.names[freq]] + [f"Delta_{s0.names[i]}" for i in zs],
-        ...             [s0.units[freq]] + [s0.units[i] for i in zs])
-        >>> groups.apply(subtract_with_freq, naming=naming)
-        """
-        accumulated = DataSet()
-        result_sample_idx = 0
-
-        for group_name in self:
-            sample_ids = self.sample_ids(group_name)    # 创建时已校验：样品号存在、无重复
-
-            # 选出该分组内各样品的列
-            dpl = DataProcessLayer(dataset=self.dataset)
-            dpl.select("samples", sample_ids)
-            if select is not None:
-                dpl.by(*select)
-            selected = dpl.Selected_data
-
-            # 按样品拆分为对齐的切片，顺序与 num 的书写顺序一致
-            slices = []
-            for sample in sample_ids:
-                col_positions = [
-                    i for i in selected.local_idx
-                    if selected.sample_idx[i] == sample
-                ]
-                if not col_positions:
-                    raise PlotlibValueError('group.no_columns', group=group_name, sample=sample)
-                slice_ds = DataProcessLayer(dataset=selected).getdata(
-                    varlist_idx=col_positions,
-                    father_dataset=selected
-                )
-                slices.append(slice_ds)
-
-            # 验证各切片列数一致
-            col_counts = [s.data.shape[1] for s in slices]
-            if len(set(col_counts)) != 1:
-                raise PlotlibValueError('group.column_count_mismatch', group=group_name, counts=col_counts)
-
-            result_data = np.asarray(callback(*slices))
-            if result_data.ndim == 0:
-                result_data = result_data.reshape(1, 1)
-            if result_data.ndim == 1:
-                result_data = result_data.reshape(-1, 1)
-            n_cols = result_data.shape[1]
-
-            # 命名回调可为新增列提供单位。默认规则依赖输入列的位置。
-            if naming is not None:
-                result_names, result_units = naming(slices, result_data)
-            else:
-                result_names, result_units = self._auto_naming(slices, n_cols, group_name, callback)
-
-
-
-            # 组装结果切片
-            result_slice = DataSet().form_array(
-                data=result_data,
-                name=result_names,
-                unit=result_units,
-                sample_idx=result_sample_idx,
-                repeat_times=n_cols
-            )#type: ignore
-
-            accumulated.expandata(result_slice)
-            result_sample_idx += 1
-
-        return accumulated
-
-    @overload
-    def reduce(self, how: Reduction | None = 'mean', within: Reduction | None = None,
-               channels: list[int] | None = None, rows: int | None = None) -> DataSet: ...
-    @overload
-    def reduce(self, how: list[Reduction | None] | tuple[Reduction | None, ...], within: Reduction | None = None,
-               channels: list[int] | None = None, rows: int | None = None) -> list[DataSet]: ...
-
-    def reduce(self, how: Reduction | None | list[Reduction | None] | tuple[Reduction | None, ...] = 'mean',
-               within: Reduction | None = None, channels: list[int] | None = None,
-               rows: int | None = None) -> DataSet | list[DataSet]:
-        """
-        对每个分组生成一个结果样品。
-
-        每个样品先按通道汇总为一个值，再按通道对组内的样品汇总值做统计。因此，原始行数不同的样品各贡献一个值。
-        样品属于多个分组时，分别计入各组。汇总方式见 `~plotlib.processor.DataTransformer.Reduce`。
-
-        Parameters
-        ----------
-        how : str, callable, None or list of them, default: 'mean'
-            组内跨样品的汇总方式，如 ``'mean'``、``'std'``、``'sem'`` （*n* 是有效的样品个数）。
-            可传入多种汇总方式。组内的各项统计共享同一批按 *within* 计算的样品汇总值。
-        within : str, callable or None, default: None
-            每个样品内多行的汇总方式；None 表示每个样品的每个通道至多一个有效值。
-        channels : list of int, optional
-            参与计算的通道号，按书写顺序排列；None 表示数据集里的全部通道（从小到大）。
-        rows : int, optional
-            每列只用前 *rows* 行（如绘图的 ``plotrange``）；None 用全部行。
-
-        Returns
-        -------
-        DataSet or list of DataSet
-            每个分组一个新样品，样品号按分组顺序从 0 起，名字是组名；每列一个值（一行）。
-            结果的第 *i* 个通道对应 ``channels[i]``，单位是该通道的单位。*how* 是列表时按它的顺序返回列表。
-
-        Raises
-        ------
-        ValueError
-            汇总方式未知、组内样品缺少指定通道、样品汇总值为无穷大，或以 ``None`` 汇总多个有效值。
-        TypeError
-            汇总方式的类型不对；数据是复数；函数返回的不是一个数。
-
-        Examples
-        --------
-        每组的平均强度和组内样品之间的标准误差（每个样品先取最大值，两种统计用同一批值）：
-
-        >>> mean, sem = groups.reduce(['mean', 'sem'], within='max', channels=[1])
-        """
-        several = isinstance(how, (list, tuple))
-        hows: list[Reduction | None] = list(how) if isinstance(how, (list, tuple)) else [how]
-        for one in (*hows, within):
-            check_reduction(one)
-        dataset = self.dataset
-        positions = dataset.column_positions        # 先校验数据集的当前状态
-        if channels is None:
-            channels = sorted(set(dataset.channel_idx))
-
-        results = [DataSet() for _ in hows]
-        for result_sample_idx, group_name in enumerate(self):
-            result_rows: list[list] = [[] for _ in hows]     # 每种汇总方式的一行结果
-            units = []
-            for channel in channels:
-                sample_values = []                  # 每个样品只汇总一次，下面各种统计共用
-                for sample in self.sample_ids(group_name):
-                    position = positions.get((sample, channel))
-                    if position is None:
-                        raise PlotlibValueError('group.channel_missing', group=group_name, sample=sample, channel=channel)
-                    sample_values.append(reduce_values(
-                        dataset.data[:rows, position], within,
-                        where=tr('group.where_sample', group=group_name, name=dataset.names[position], sample=sample,
-                                 unit=dataset.units[position])))
-                unit = dataset.units[positions[(self.sample_ids(group_name)[0], channel)]]
-                # 在组内汇总前拦截无穷大，避免相反符号的无穷大求均值时产生 NaN。
-                for sample, value in zip(self.sample_ids(group_name), sample_values):
-                    if np.isinf(value):
-                        name = dataset.names[positions[(sample, channel)]]
-                        raise PlotlibValueError('group.infinite_value', group=group_name, name=name, sample=sample,
-                                                unit=unit, value=value)
-                for row, one in zip(result_rows, hows):
-                    row.append(reduce_values(sample_values, one, where=tr('group.where_across', group=group_name, unit=unit)))
-                units.append(unit)
-
-            for result, row in zip(results, result_rows):
-                result.expandata(DataSet().form_array(
-                    data=np.array([row]).reshape(1, len(channels)),
-                    name=[group_name] * len(channels),
-                    unit=units,
-                    sample_idx=result_sample_idx,
-                    repeat_times=len(channels),
-                ))
-        return results if several else results[0]
-
-
-    def _auto_naming(self, slices, n_cols, group_name, callback):
-        """
-        生成默认的结果列名和单位。各列均使用 ``组名_函数名``，单位取自第一个样品的对应通道。
-
-        结果列比输入列多时，多出的列没有单位可取，报 `ValueError` 提示提供 *naming*。
-        """
-        cb_name = getattr(callback, '__name__', 'calc')
-        available = len(slices[0].units)
-        if n_cols > available:
-            raise PlotlibValueError('group.naming_required', group=group_name, columns=n_cols, available=available)
-
-        names = [f"{group_name}_{cb_name}"] * n_cols
-
-        # DataSet 保证各样品的同一通道使用相同单位。
-        units = [slices[0].units[col_idx] for col_idx in range(n_cols)]
-
-        return names, units
 
 
 class GroupBuilder:

@@ -62,8 +62,10 @@
 
 以下选列、计算和编组的示例使用 :doc:`quickstart` 中载入的 ``data``。
 
-:meth:`~plotlib.DataProcessLayer.select` 把选列结果存入 ``Selected_data``，
-可接着调用 :meth:`~plotlib.DataProcessLayer.by` 筛选当前结果。以下从样品 0 和 1 中只保留单位为 ``V`` 的通道。
+:func:`~plotlib.select` 返回选区，:meth:`~plotlib.Selection.by` 在当前选区上继续筛选并返回新选区。
+选区可直接传给计算接口，也可用 :meth:`~plotlib.Selection.to_dataset` 取出新的数据集。
+按列位置筛选时，首次选择相对于源数据集，再筛选相对于当前选区。
+下面从样品 0 和 1 中只保留列标题为 ``V`` 的通道。
 
 .. testsetup:: data
 
@@ -72,38 +74,154 @@
 
 .. testcode:: data
 
-   from plotlib import DataProcessLayer
+   from plotlib import select
 
-   selected = DataProcessLayer(data).select("samples", [0, 1]).by("V").Selected_data
-   print(selected.data.shape)
+   selected = select(data, "samples", [0, 1]).by("V")
+   print(selected.to_dataset().data.shape)
 
 .. testoutput:: data
 
    (2, 2)
 
+多个条件按书写顺序拼接，可以重复选择同一列。字符串优先匹配列名，未匹配时才按单位查找。
+``select(data, [3, 1]).by(-1)`` 取的是这份选区的最后一列，即原表位置 1。
+用 ``to_dataset()`` 导出时，每个样品的通道从 0 重新编号，``father_idx`` 留下各列在父表里的位置。
+直接把选区传给计算接口时，计算仍使用父表中的通道号；如果原表的列已经重排，请重新建立选区。
+
 计算与汇总
 ----------
 
-``for sample in data`` 逐样品生成子数据集。对单个样品使用
-:meth:`~plotlib.DataTransformer.apply` 运行自定义函数，使用
-:meth:`~plotlib.DataTransformer.Norm` 逐行计算范数，或使用
-:meth:`~plotlib.DataTransformer.Reduce` 将每列汇总为一个值。
-下例求选中通道在两个样品中的均值。
+:func:`~plotlib.run_operation` 按登记名对选区中的每个样品计算。
+:func:`~plotlib.operations` 返回登记表，可查算子是否需要 X 通道、怎样归并结果。
+下例先按各样品的最大绝对值归一化，再按样品读取新加的通道。
 
 .. testcode:: data
 
-   from plotlib import DataTransformer
+   from plotlib import run_operation, sample_views
 
-   averages = [float(DataTransformer(sample).Reduce("mean").data[0, 0]) for sample in selected]
-   print(averages)
+   normalized = run_operation(selected, "normalize", method="max", units="归一化电压")
+   print([sample[3].round(3).tolist() for sample in sample_views(normalized)])
+
+.. testoutput:: data
+
+   [[1.0, 0.0], [1.0, 0.833]]
+
+内置算子中，``norm`` 逐行合并通道；``normalize``、``smooth`` 和 ``derivative`` 逐列计算并保留行数；
+``reduce`` 按列汇总，只保留结果。求导须用 ``x`` 指定原通道号，可从未选入的源列取 X。
+X 的有效值须严格单调，可递增或递减，也可不等距。下例先看两列电压的差分，再看各样品的最大电压。
+
+.. testcode:: data
+
+   slopes = run_operation(selected, "derivative", x=0, units="dV/dt (V/s)")
+   maxima = run_operation(selected, "reduce", how="max", units="最大电压 (V)")
+   print([sample[3].tolist() for sample in sample_views(slopes)])
+   print(maxima.data.tolist())
+
+.. testoutput:: data
+
+   [[-3.0, -3.0], [-1.0, -1.0]]
+   [[3.0, 6.0]]
+
+自定义计算可以遍历 :func:`~plotlib.sample_views`。样品视图的下标仍是源数据集中的通道号。
+按样品号收集结果，再用 :func:`~plotlib.merge` 组成新的数据集。
+``mode='append'`` 保留所选样品的全部原通道并追加等长结果；
+``mode='extract'`` 只保留结果通道，适用于下例这样每个样品只得到一个值的情况。
+用 ``units`` 明确指定结果列标题，或用 :class:`~plotlib.ResultColumns` 随结果提供列标题与图例名称。
+各样品的结果列数须一致。提取的行数可以不同，短样品拼接时补 NaN。
+追加模式按样品的有效行数对齐：只裁掉末尾在该样品全部原通道上均为 NaN 的行。
+登记自定义算子后可用 :func:`~plotlib.run_operation` 按名称调用。调用时显式传入的标题优先，
+其次使用算子返回的列标题，最后才套用登记模板。模板中的 ``{x}``、``{y}`` 只代入文本。
+
+.. testcode:: data
+
+   from plotlib import merge
+
+   averages = {sample.id: sample[1].mean() for sample in sample_views(selected)}
+   result = merge(selected, averages, mode="extract", units="平均电压 (V)")
+   print(result.data[0].tolist())
 
 .. testoutput:: data
 
    [1.5, 5.5]
 
 :class:`~plotlib.Group` 为样品编号赋予组名，以供绘图或计算。
-:meth:`~plotlib.Group.apply` 把一组的样品传给同一个计算函数，生成新的结果样品。
-:meth:`~plotlib.Group.reduce` 先汇总每个样品，再按组汇总。绘图的分组用法见 :doc:`plotting`。
+自定义组内计算用 :func:`~plotlib.group_views` 取出各组成员，按组名收集结果，
+再用 :func:`~plotlib.merge_groups` 归并，每组生成一个新样品。
+:func:`~plotlib.reduce_groups` 则先在每个样品内按通道汇总，再在分组内汇总。
+这样行数不同的样品仍各贡献一个值。下例按样品取最大电压，再计算组内均值和样品间标准误差。
+
+.. testcode:: data
+
+   from plotlib import Group, reduce_groups
+
+   controls = Group(data, {"Control": {"num": [0, 1]}})
+   mean, sem = reduce_groups(controls, ["mean", "sem"], within="max", channels=[1])
+   print(mean.data.tolist(), sem.data.round(3).tolist())
+
+.. testoutput:: data
+
+   [[4.5]] [[1.5]]
+
+自定义组结果可通过 ``merge_groups(..., x=0)`` 附上共同的 X 通道。组内 X 必须等长，
+默认要求对应数值完全一致；有测量精度差异时可显式给 ``rtol``、``atol``。有效行内的 NaN 位置也须对应。
+绘图的分组用法见 :doc:`plotting`。
+
+用公式生成通道
+--------------
+
+:func:`~plotlib.run_formula` 对选区内的每个样品执行同一条公式，生成一列并追加到该样品。
+``c0``、``c1`` 等指源数据集中的通道号，与选区的列顺序无关。每个所选样品都须包含公式引用的通道。
+省略 ``units`` 时，库把公式中的通道号展开为原列标题，作为结果列标题。
+提供 ``units`` 可指定绘图用的轴标题。例如无量纲结果可填「归一化电压」，明确留空可传 ``units=''``。
+
+.. testcode:: data
+
+   from plotlib import parse_formula, run_formula
+
+   text = "where(c1 >= 3, c1, nan)"
+   formula = parse_formula(text)
+   print(formula.channels)
+   print(formula.default_title({1: "V"}))
+   masked = run_formula(selected, text, units="筛选后电压 (V)")
+   print([sample[3].tolist() for sample in sample_views(masked)])
+
+.. testoutput:: data
+
+   (1,)
+   where(V >= 3, V, nan)
+   [[3.0, nan], [6.0, 5.0]]
+
+可用 ``**`` 写幂，用 ``10 <= c0 <= 1000`` 写链式比较，用 ``and``、``or``、``not`` 逐点组合条件。
+``a if cond else b`` 与 ``where(cond, a, b)`` 都会计算两个分支，再按条件取值。
+用 ``isnan(c1)`` 判断缺失值。比较或判断作为整条公式时，结果写入 ``1.0`` 或 ``0.0``。
+``mean(c1)`` 等样品内汇总跳过 NaN，单个结果按样品的有效行数铺满。
+公式保留运算产生的 NaN 和无穷大。公式引用的通道必须在每个样品的选区内，包括条件表达式两端引用的通道。
+常量公式没有通道依赖，也为每个样品追加一列。
+:func:`~plotlib.formula_functions` 返回只读的函数与参数个数范围，例如 ``round`` 对应 ``(1, 2)``。
+:func:`~plotlib.parse_formula` 只检查公式。能定位的错误通过 :class:`~plotlib.FormulaError` 的
+``start`` 和 ``end`` 给出原文字符范围，从 0 起计，含起点、不含终点。
+
+从旧计算接口迁移
+----------------
+
+.. list-table::
+   :widths: 35 65
+   :header-rows: 1
+
+   * - 旧接口
+     - 当前写法
+   * - ``DataProcessLayer``、``Selected_data``
+     - ``select(data, ...).by(...)`` 得到选区，需要子数据集时用 ``to_dataset()``。
+   * - ``DataTransformer.apply``
+     - 用 ``sample_views`` 循环调用函数，再用 ``merge`` 归并。
+   * - ``DataTransformer.Norm``、``DataTransformer.Reduce``
+     - 用 ``run_operation`` 调用 ``norm`` 或 ``reduce``，或在自定义计算中直接调用相应算子。
+   * - ``Group.apply``、``Group.reduce``
+     - 自定义计算用 ``group_views`` 加 ``merge_groups``，按组汇总用 ``reduce_groups``。
+
+旧的 ``plotlib.processor`` 模块已经移除。依赖异常键的调用方应按新模块核对对应错误。
+选择错误使用 ``selection.*``，数值计算使用 ``compute.*``，表达式错误使用 ``formula.*``。
+追溯列位置时，链式筛选导出的 ``father_idx`` 指向最初传给 ``select`` 的数据集。
 
 批量编组
 --------

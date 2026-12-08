@@ -20,7 +20,7 @@ from .batch import BarErrors, plan_bars, plan_batch, resolve_groups
 from .plot_spec import (_FORMATTER_BACKEND_ATTR, Appearance, AxesFormatter, BarDimension, BarMode, BarStyle,
                         ColorbarStyle, DrawnFigure, FigureFormatter, Figures, FigureSpec,
                         FrameStyle, Layer, LegendStyle, LineStyle, Members, TickStyle)
-from .processor import Reduction
+from .compute import Reduction
 from .style import Backend
 
 if TYPE_CHECKING:
@@ -438,7 +438,7 @@ class DataPlotter[F: Figures = MatplotlibFigures | PlotlyFigures]:
             类别（X 轴）和系列（图例）使用的维度。``'sample'`` 使用全部样品，按样品号排序。
             ``'group'`` 使用 ``self.groups`` 中的分组，缺少分组时引发 ``ValueError``。
         reduce : str, callable or None, default: None
-            每列跨行汇总为柱高的方法，取值见 `~plotlib.processor.DataTransformer.Reduce`。
+            每列跨行汇总为柱高的方法，取值见 `~plotlib.compute.reduce_values`。
             ``None`` 要求每格至多有一个有效值。分组时先汇总各样品，再对组内结果取均值。
             构造参数 *plotrange* 指定纳入计算的前若干行。
         errors : {'std', 'sem'}, dict or None, default: None

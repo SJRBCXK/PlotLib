@@ -97,10 +97,10 @@ def test_bar_entry_checks():
         (lambda: plotter.plot_bars(0, reduce='mean', width=float('nan')), 'plan.bar_width_range'),
         (lambda: plotter.plot_bars(0, reduce='mean', width=1.5), 'plan.bar_width_range'),
         (lambda: plotter.plot_bars(0, mode='overlay', reduce='mean'), 'plan.bar_mode'),              # pyright: ignore[reportArgumentType]
-        (lambda: plotter.plot_bars(0), 'processor.reduce_ambiguous'),                       # 样品 3 的 F 有 3 行，没写 reduce
+        (lambda: plotter.plot_bars(0), 'compute.reduce_ambiguous'),                       # 样品 3 的 F 有 3 行，没写 reduce
         (lambda: plotter.plot_bars(1, reduce='max', errors='std'), 'plan.errors_need_mean'),
         (lambda: plotter.plot_bars(0, x='group', reduce='mean', errors={0: 3}), 'plan.error_dict_with_groups'),
-        (lambda: DataPlotter(negative).plot_bars(0, reduce='first', errors={0: 3}), 'processor.errors_negative'),
+        (lambda: DataPlotter(negative).plot_bars(0, reduce='first', errors={0: 3}), 'compute.errors_negative'),
         (lambda: plotter.plot_bars(0, reduce='first', errors={1: 3}), 'plan.error_keys'),
         (lambda: DataPlotter(infinite).plot_bars(0, reduce='first'), 'plan.bar_value_infinite'),   # NaN 才表示缺数据
         (lambda: DataPlotter(opposite).plot_bars(0, reduce='mean'), 'plan.bar_value_infinite'),

@@ -23,7 +23,7 @@ from .plan import (SharedRanges, _apply_ranges, _assemble, _check_bar_layout, _c
                    sample_name)
 from .plot_spec import (BarDimension, BarMode, BarSpec, BarStyle, ColorbarStyle, FigureMember, FigureSpec, Layer,
                         Layout, LineStyle, Members)
-from .processor import Reduction, check_reduction, reduce_values, reduce_with_error
+from .compute import Reduction, check_reduction, reduce_groups, reduce_values, reduce_with_error
 from .style import check_bar_style
 
 
@@ -253,12 +253,12 @@ def plan_bars(dataset: DataSet, groups: Group | None, channels: int | Sequence[i
         类别（X 轴）和系列（图例）使用的维度。其中一维为 ``'channel'``，另一维为 ``'sample'`` 或 ``'group'``。
         ``'sample'`` 使用全部样品，按样品号排序。``'group'`` 使用分组顺序。
     reduce : str, callable or None, default: None
-        将每个类别与系列组合汇总为柱高的方法，见 `~plotlib.processor.DataTransformer.Reduce`。
+        将每个类别与系列组合汇总为柱高的方法，见 `~plotlib.compute.reduce_values`。
         None 要求每格至多有一个有效值。分组时先按 *reduce* 汇总每个样品，再对组内结果取均值。
     errors : {'std', 'sem'}, dict or None, default: None
         误差棒。``'std'`` / ``'sem'``：用到分组时是组内各样品汇总值之间的，否则是同一列多行之间的（要配
         ``reduce='mean'``）。``{值通道: 误差通道}``：误差来自另一个通道，按原行与柱高对齐
-        （见 `~plotlib.processor.reduce_with_error`），用到分组时不能用。
+        （见 `~plotlib.compute.reduce_with_error`），用到分组时不能用。
     mode : {'group', 'stack'}, default: 'group'
         并排或堆叠。堆叠时分别累加正值和负值。
     width : float, default: 0.8
@@ -442,7 +442,7 @@ def _sample_table(dataset: DataSet, index: Mapping[tuple[int, int], int], sample
             if (sample, channel) not in index:
                 raise PlotlibValueError('plan.sample_channel_missing', name=name, sample=sample, channel=channel)
             column = dataset.data[:plotrange, index[(sample, channel)]]
-            where = tr('processor.where_sample', name=name, sample=sample, unit=dataset.units[index[(sample, channel)]])
+            where = tr('compute.where_sample', name=name, sample=sample, unit=dataset.units[index[(sample, channel)]])
             if error_map is not None and channel in error_map:
                 if (sample, error_map[channel]) not in index:
                     raise PlotlibValueError('plan.sample_error_channel_missing', name=name, sample=sample,
@@ -459,13 +459,14 @@ def _sample_table(dataset: DataSet, index: Mapping[tuple[int, int], int], sample
 def _group_table(groups: Group, plotrange: int | None, channels: list[int], reduce, errors):
     """
     按组计算柱高和误差，使用各样品的汇总值作为组内统计的输入。
-    ``Group.reduce(rows=...)`` 在读取原分组的数据时截取行。
+    ``reduce_groups(rows=...)`` 在读取原分组的数据时截取行。
     """
-    shape = (len(groups.names), len(channels))      # Group.reduce 的结果按「分组 → 通道」排列
+    shape = (len(groups.names), len(channels))      # reduce_groups 的结果按「分组 → 通道」排列
     if errors is None:
-        return groups.reduce('mean', within=reduce, channels=channels, rows=plotrange).data[0].reshape(shape), None
+        means = reduce_groups(groups, 'mean', within=reduce, channels=channels, rows=plotrange)
+        return means.data[0].reshape(shape), None
     # 柱高和误差共用第一步汇总结果，自定义汇总函数无需重复调用。
-    means, spreads = groups.reduce(['mean', errors], within=reduce, channels=channels, rows=plotrange)
+    means, spreads = reduce_groups(groups, ['mean', errors], within=reduce, channels=channels, rows=plotrange)
     return means.data[0].reshape(shape), spreads.data[0].reshape(shape)
 
 

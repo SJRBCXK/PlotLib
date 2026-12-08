@@ -8,7 +8,15 @@
 ----------
 
 ``dataloader`` 负责文件读取，``dataset`` 定义按样品和通道访问的容器与列视图，
-``processor`` 和 ``group`` 提供选择、计算和分组。
+``selection`` 按条件建立选区，保存源数据集和原表列位置。
+``compute`` 提供样品视图、登记算子和结果归并，``formula`` 用受限表达式逐样品求值，并复用视图和归并。
+``group`` 管理样品分组与配置，不负责执行计算。
+
+柱图与分组汇总共享通道归约规则。以下两个辅助接口说明柱高与误差值的统计口径。
+
+.. autofunction:: plotlib.compute.reduce_values
+
+.. autofunction:: plotlib.compute.reduce_with_error
 
 ``plotter`` 组织绘图流程。``batch`` 按批次解析分组、安排各页并准备共享范围，
 ``plan`` 将单张曲线图的成员与图层解析为 ``FigureSpec``。Matplotlib 和 Plotly 后端
@@ -60,6 +68,16 @@
 先比较载入时的底稿，再整体替换。重排工具按预览行顺序提交父样品号及可选分组配置，会话在登记派生数据集时换算成员编号。
 原始文件收集向导只收集参数，由接线层负责生成 CSV 和导入数据集。
 
+计算窗口从常用入口接收数据集及可选的有序样品号。表单通过 ``forms.compute_request`` 生成
+``ComputeRequest``，步骤记录算子登记名和参数，或记录公式原文。试算和创建使用同一请求结构。
+``Session.preview_compute`` 在完整样品上计算，返回结果矩阵、新增列位置、每个样品实际行数和非有限值统计；
+它不登记条目、不分配编号、不通知目录。 ``views.compute_preview_values`` 默认只投影前 20 行，
+用 ``None`` 表示拼接后补出的格子，保留计算产生的 NaN。右栏筛选只改变可见列。
+
+``Session.compute_dataset`` 重新执行计算，成功后才登记带 ``DerivedSource.compute`` 的子数据集并通知目录。
+相同计算请求和不变的输入下，内置算子或公式的结果与试算一致。附带的请求可以用于后续重算，
+子数据集在登记时固定，并保留原样品号及父数据集来源。分组方案从空配置开始。
+
 以下示例沿用 :doc:`quickstart` 的示例 CSV，``sample_csv`` 指向该文件，运行时无需启动桌面窗口。
 
 .. testcode:: desktop_session
@@ -76,6 +94,26 @@
    assert [item["parent"] for item in dataset_items(session)] == [None, parent]
    session.delete_dataset(parent)
    assert [item["id"] for item in dataset_items(session)] == [child]
+
+.. testcode:: desktop_compute
+
+   from plotlib_gui.requests import ComputeRequest, OperationStep
+   from plotlib_gui.session import Session
+   from plotlib_gui.views import compute_preview_values
+
+   session = Session()
+   parent = session.load(sample_csv, columns_per_sample=4)
+   session.add_scheme(parent, config={"Control": {"num": [1]}})
+   request = ComputeRequest(parent, (1,), OperationStep("normalize", (1,)), "相对电压")
+   preview = session.preview_compute(request)
+   assert list(session.datasets) == [parent]
+   assert preview.new_columns == (3,) and preview.sample_rows == ((1, 2),)
+   view = compute_preview_values(preview, rows=1)
+   assert view["rows"] == [[0.0, 6.0, 8.0, 1.0]] and view["row_count"] == 2
+   child = session.compute_dataset(request)
+   entry = session.entry(child)
+   assert entry.source.compute == request and entry.schemes == {}
+   assert entry.dataset.data.tolist() == preview.dataset.data.tolist()
 
 按分组绘图时，``BatchRecipe`` 保存所用方案名和配置快照。批次编辑只读取这份快照，因此方案改名或删除后仍能重画。
 编辑窗口保留表单草稿并提交读取时的批次版本。单图编辑由会话重画并替换目标图，批次编辑先绘制候选结果，

@@ -73,8 +73,8 @@ class ImportDialog(QDialog):
         buttons.addWidget(self._submit)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 24, 24, 24)
-        layout.setSpacing(16)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(8)
         layout.addWidget(make_label(ui_text("import.title"), "heading"))
         layout.addLayout(form)
         layout.addWidget(footer)
@@ -164,8 +164,8 @@ class ExportDialog(QDialog):
         buttons.addWidget(self._submit)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 24, 24, 24)
-        layout.setSpacing(16)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(8)
         layout.addWidget(make_label(ui_text("export.title"), "heading"))
         layout.addWidget(self._title)
         layout.addLayout(form)

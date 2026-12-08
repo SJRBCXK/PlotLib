@@ -30,12 +30,14 @@ TENSILE_UNITS = ["时间(s)", "应力(MPa)", "应变", "位移(mm)"]
 def rows(units: list[str], k: int, overrides: dict[str, list[float]] | None = None) -> list[list[float]]:
     """
     第 k 个样品的数据：第 0 列各样品相同（频率 / 时间，正值递增），其余列按样品号放大，
-    保证各样品不同、都是正值（对数轴可画，组间的差、比不为 0）。*overrides* 按列标题给定形状，同样按样品号放大。
+    保证各样品不同、都是正值（对数轴可画，组间的差、比不为 0）。*overrides* 按列标题给定形状，
+    除第 0 列外同样按样品号放大（第 0 列是按组计算时的 x，各样品要一致）。
     """
     base = np.linspace(1, 6, ROWS)
     table = np.column_stack([base * (j + 1) * (1 + 0.1 * k * (j > 0)) for j in range(len(units))])
     for unit, values in (overrides or {}).items():
-        table[:, units.index(unit)] = np.asarray(values) * (1 + 0.1 * k)
+        column = units.index(unit)
+        table[:, column] = np.asarray(values) * (1 + 0.1 * k * (column > 0))
     return table.tolist()
 
 

@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QPushButton,
     QSizeGrip,
+    QSizePolicy,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -44,9 +45,7 @@ from plotlib_gui.view_types import PageMismatchValues
 
 _TITLE_HEIGHT = 36
 _MINIMIZED_WIDTH = 204
-_MINIMIZED_HEIGHT = _TITLE_HEIGHT + 4
 _CASCADE_STEP_X = 32
-_CASCADE_STEP_Y = _TITLE_HEIGHT + 4
 ZOOM_STEP = 1.15
 ZOOM_SHORTCUTS = (
     ("figure_zoom_in", ("Ctrl+=", "Ctrl++", "Ctrl+Num++"), "figure.zoom_in"),
@@ -89,17 +88,18 @@ def _arrange_minimized(area: QMdiArea) -> int:
     ]
     if not visible_icons or viewport.width() <= 0:
         return viewport.height()
-    rows_available = max(1, viewport.height() // _MINIMIZED_HEIGHT)
+    dock_row_height = max(window._header.sizeHint().height() for window in visible_icons) + 4
+    rows_available = max(1, viewport.height() // dock_row_height)
     columns_needed = ceil(len(visible_icons) / rows_available)
     minimum_width = max(window.minimumSizeHint().width() for window in visible_icons)
     preferred_width = min(_MINIMIZED_WIDTH, viewport.width() // columns_needed)
     width = min(viewport.width(), max(minimum_width, preferred_width))
     columns = max(1, viewport.width() // width)
-    dock_height = ceil(len(visible_icons) / columns) * _MINIMIZED_HEIGHT
+    dock_height = ceil(len(visible_icons) / columns) * dock_row_height
     bottom = max(viewport.height(), dock_height)
     for index, window in enumerate(visible_icons):
         row, column = divmod(index, columns)
-        window.setGeometry(column * width, bottom - (row + 1) * _MINIMIZED_HEIGHT, width, _MINIMIZED_HEIGHT)
+        window.setGeometry(column * width, bottom - (row + 1) * dock_row_height, width, dock_row_height)
     return bottom - dock_height
 
 
@@ -125,12 +125,14 @@ def cascade_subwindows(area: QMdiArea):
     available_height = max(min_height, _arrange_minimized(area))
 
     # 多一列可以减少每列需要露出的标题栏数。空间不足时再收紧纵向步距。
-    rows_with_full_titles = 1 + (available_height - min_height) // _CASCADE_STEP_Y
+    title_step = max((window._header.sizeHint().height() for window in windows if isinstance(window, FigureWindow)),
+                     default=_TITLE_HEIGHT) + 4
+    rows_with_full_titles = 1 + (available_height - min_height) // title_step
     columns = min(ceil(len(windows) / rows_with_full_titles), width // min_width)
     rows = ceil(len(windows) / columns)
     column_width = width // columns
     offsets = max(1, rows - 1)
-    step_y = min(_CASCADE_STEP_Y, (available_height - min_height) // offsets)
+    step_y = min(title_step, (available_height - min_height) // offsets)
     ratio_width, ratio_height = (0.82, 0.85) if len(windows) == 1 else (0.74, 0.78)
     window_width = min(column_width, max(min_width, round(column_width * ratio_width)))
     window_height = min(available_height - (rows - 1) * step_y,
@@ -153,14 +155,15 @@ class _FigureTitleBar(QFrame):
         self._maximize_icon = _window_icon("maximize")
         self._restore_icon = _window_icon("restore")
         self.setObjectName("figureTitleBar")
-        self.setFixedHeight(_TITLE_HEIGHT)
+        self.setMinimumHeight(_TITLE_HEIGHT)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self.setProperty("active", False)
 
         self._badge = QLabel()
         self._badge.setObjectName("figureBatchBadge")
         self._badge.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
         self._badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._badge.setFixedHeight(20)
+        self._badge.setMinimumHeight(20)
         self._badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self._badge.hide()
         self._title = ElidedLabel()
@@ -181,6 +184,9 @@ class _FigureTitleBar(QFrame):
         layout.addWidget(self._minimize)
         layout.addWidget(self._toggle)
         layout.addWidget(close)
+
+    def sizeHint(self) -> QSize:
+        return super().sizeHint().expandedTo(self.minimumSize())
 
     def set_title(self, title: str, tag: str, full_title: str):
         self._badge.setText(tag)
@@ -236,7 +242,7 @@ class _FigureTitleBar(QFrame):
                 horizontal_limit = viewport.width() - self._window.width()
                 left, right = sorted((0, horizontal_limit))
                 target.setX(max(left, min(target.x(), right)))
-                target.setY(max(0, min(target.y(), viewport.height() - _TITLE_HEIGHT)))
+                target.setY(max(0, min(target.y(), viewport.height() - self.height())))
             self._window.move(target)
             event.accept()
             return

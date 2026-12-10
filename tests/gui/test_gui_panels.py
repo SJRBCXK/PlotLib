@@ -2372,6 +2372,45 @@ def test_onset_view_range_keeps_local_scale_and_stays_out_of_calculation(app):
     assert not dialog._focus_onset.isEnabled() and not signals
 
 
+def test_onset_view_range_wheel_uses_current_span_and_sample_spacing(app):
+    """滚轮可从自动边界起步，缩窄视窗后步长随之减小，Shift 按单点调节。"""
+    from plotlib_gui.panels.onset import OnsetDialog
+
+    dialog = OnsetDialog()
+    dialog.set_source({"id": 8, "name": "relaxation.csv"}, [{"id": 5, "name": "A"}],
+                      [{"id": 0, "unit": "s"}, {"id": 2, "unit": "V"}])
+    dialog._timer.stop()
+    left, right = dialog._range_fields
+
+    def scroll(field, ticks, modifier=Qt.KeyboardModifier.NoModifier):
+        wheel = QWheelEvent(QPointF(), QPointF(), QPoint(), QPoint(0, ticks * 120),
+                            Qt.MouseButton.NoButton, modifier, Qt.ScrollPhase.NoScrollPhase, False)
+        QApplication.sendEvent(field, wheel)
+
+    scroll(left, 1)
+    assert not left.text()
+    values = dialog._diagnosis_values()
+    assert values is not None
+    x = [float(i) for i in range(101)]
+    y = [*x[:-1], 10000.]
+    dialog.set_diagnosis(values, {
+        "algorithm": "integral", "feature_kind": "derivative", "x": x, "y": y, "feature": y,
+        "resampled": False, "quiet": None, "level": None, "band": None, "detected": 20., "onset": 20.,
+    })
+    scroll(left, 1)
+    assert left.text() == "5" and not right.text()
+    scroll(right, -10)
+    assert right.text() == "50"
+    assert dialog._chart.signal_axes.get_ylim()[1] < 100
+    scroll(left, 1)
+    assert left.text() == "7"
+    scroll(left, 1, Qt.KeyboardModifier.ShiftModifier)
+    assert left.text() == "8"
+    scroll(right, -50)
+    assert right.text() == "9" and dialog._range_status.isHidden()
+    assert dialog._chart.feature_axes.get_xlim() == (8., 9.)
+
+
 def test_onset_source_title_and_error_field_remain_visible_at_compact_size(app):
     """缩放保留来源名称，展开高级参数的诊断错误会滚到对应输入。"""
     from plotlib_gui.panels.onset import OnsetDialog

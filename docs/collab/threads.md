@@ -25,7 +25,7 @@
 | `2026-12-02-plotly-window-blackout` | Windows 下主窗口最大化后 Plotly 画布黑屏 | 12-02 兜底和页面改从内存加载已交付、用户验收通过；图窗标题为空待前端回复；WebGL 排进内核计划，[前端兼容性检测已交付](threads/2026-12-02.md#2026-12-02--plotly-主窗口状态切换黑屏--前端--交付webgl-兼容性检测) | [12-02 前端提议](threads/2026-12-02.md#2026-12-02--plotly-主窗口状态切换黑屏--前端--提议) |
 | `2026-12-02-gui-app-layer` | 应用层 `app.py`：进程级的事（启动顺序、全进程服务）集中到一处 | 后端提议，等前端回复后交用户定稿 | [12-02 后端提议](threads/2026-12-02.md#2026-12-02--应用层-apppy--后端--提议) |
 | `2026-12-08-temp-keep-register` | `temp/` 清理与常驻临时项登记表 | 后端已清理并建表，待前端、第三方认领或补登记 | [12-08 后端通知](threads/2026-12-08.md#temp-keep-register) |
-| `2026-12-10-signal-analysis` | 信号分析：L50 滤波、L51 起始点检测 `onset`（四种算法）、L52 周期分析；PyWavelets 改为必需依赖 | L50、L51 与 D36 已验收范围完成[文档收尾](threads/2026-12-10.md#d36-d37-docs-closeout)；[显示范围滚轮调值](threads/2026-12-10.md#d36-onset-range-wheel)单独跟进；L52 暂缓 | [12-10 后端通知](threads/2026-12-10.md#signal-analysis-plan) |
+| `2026-12-10-signal-analysis` | 信号分析：L50 滤波、L51 起始点检测 `onset`（四种算法）、L52 周期分析；PyWavelets 改为必需依赖 | L50、L51 与 D36 已验收范围完成[文档收尾](threads/2026-12-10.md#d36-d37-docs-closeout)；[显示范围滚轮调值](threads/2026-12-10.md#d36-onset-range-wheel-accepted)已通过第三方复验；L52 暂缓 | [12-10 后端通知](threads/2026-12-10.md#signal-analysis-plan) |
 
 ## 已结束的主题
 

@@ -1,10 +1,11 @@
 """编辑起始点检测设置，查看单条判定过程，并预览所选范围的结果。"""
 
 from collections.abc import Sequence
-from math import isfinite
+from math import ceil, floor, isfinite
 
 import numpy as np
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
+from PySide6.QtGui import QWheelEvent
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QStackedWidget, QTabWidget, QVBoxLayout, QWidget
 
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
@@ -342,6 +343,7 @@ class OnsetDialog(QDialog):
         for field, key in zip(self._range_fields, ("onset.range_start", "onset.range_stop")):
             field.setAccessibleName(ui_text(key))
             field.editingFinished.connect(self._apply_view_range)
+            field.installEventFilter(self)
         self._focus_onset = make_action_button(ui_text("onset.focus_onset"), compact=True)
         self._focus_onset.clicked.connect(self._focus_view)
         self._full_range = make_action_button(ui_text("onset.full_range"), compact=True)
@@ -352,6 +354,62 @@ class OnsetDialog(QDialog):
             (start, 1), (make_label("–", "label"), 0), (stop, 1), (self._focus_onset, 0), (self._full_range, 0),
         ))
         return self._range_controls
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        """在诊断图范围输入框上消耗垂直滚轮事件。"""
+        if (isinstance(event, QWheelEvent) and isinstance(watched, NumberField)
+                and watched in self._range_fields and self._range_controls.isEnabled()):
+            delta = event.angleDelta().y()
+            if delta:
+                ticks = max(1, abs(delta) // 120)
+                self._scroll_view_range(
+                    self._range_fields.index(watched), ticks if delta > 0 else -ticks,
+                    bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier),
+                )
+                event.accept()
+                return True
+        return super().eventFilter(watched, event)
+
+    def _scroll_view_range(self, side: int, ticks: int, fine: bool):
+        x = self._chart._x
+        low, high = sorted((float(x[0]), float(x[-1])))
+        by_index = self._x.currentData() == "index"
+        dx = 1.0 if by_index else (high - low) / (len(x) - 1)
+        if not isfinite(dx) or dx <= 0:
+            return
+
+        start, stop = self._view_range
+        lower = low if start is None else start
+        upper = high if stop is None else stop
+        if side == 0:
+            current, minimum, maximum = lower, low, min(high, upper - dx)
+        else:
+            current, minimum, maximum = upper, max(low, lower + dx), high
+        if by_index:
+            minimum, maximum = ceil(minimum), floor(maximum)
+        if minimum > maximum:
+            return
+
+        steps = 1.0 if fine else (upper - lower) * 0.05 / dx
+        step = max(1, round(steps)) * dx if isfinite(steps) else float("inf")
+        value = min(max(current + ticks * step, minimum), maximum)
+        if by_index:
+            value = round(value)
+        if value == current:
+            return
+        label = str(int(value)) if by_index else format(value, ".6g")
+        # 窗口很窄时，六位有效数字可能把边界舍入到另一侧或吞掉当前步长。
+        rounded = float(label)
+        if not minimum <= rounded <= maximum or rounded == current or (rounded > current) != (value > current):
+            label = str(value)
+        other = self._range_fields[1 - side]
+        other_value = self._view_range[1 - side]
+        if not other.input_complete() or other.number() != other_value:
+            other.set_number(other_value)
+        field = self._range_fields[side]
+        field.setText(label)
+        field.setCursorPosition(0)
+        self._apply_view_range()
 
     def _apply_view_range(self):
         start, stop = self._range_fields

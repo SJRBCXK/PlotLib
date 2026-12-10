@@ -28,6 +28,7 @@ from plotlib.figure_editor import BarOrigin, CurveOrigin
 from plotlib.group import GroupBuilder
 from plotlib.plot_spec import CurveKind, FigureRef
 from plotlib_prep import CollectConfig, collect, list_files, write_table
+from plotlib_gui.errors import DesktopError
 from plotlib_gui.forms import (bar_request, bar_values, compute_request, curve_request, curve_values, figure_patch,
                                figure_ref, figure_ref_values, initial_bar_values, initial_curve_values)
 from plotlib_gui.i18n import ui_count, ui_text
@@ -40,6 +41,7 @@ from plotlib_gui.panels.data_views import CellReader, DataPreview
 from plotlib_gui.panels.edit_dialogs import BatchEditConflictDialog, FigurePageDialog
 from plotlib_gui.panels.figure_edit import FigureEditDialog
 from plotlib_gui.panels.feedback import ErrorDialog
+from plotlib_gui.panels.onset import OnsetDialog
 from plotlib_gui.panels.reorder import GroupWorkbenchDialog, ReorderDialog
 from plotlib_gui.records import Batch, BatchProposal, FigureEditOutcome
 from plotlib_gui.requests import FormulaRowsStep, FormulaStep, PlotRequest
@@ -51,14 +53,15 @@ from plotlib_gui.view_types import (BarFormValues, BatchEditConflictValues, Batc
 from plotlib_gui.views import (
     batch_edit_view, channel_items, compute_channel_items, compute_operation_items, compute_preview_values,
     dataset_items, dataset_options, edit_issue_values, figure_edit_view, figure_titles, formula_check_values,
-    formula_rows_check_values, group_planner, group_scheme_items, preview_column_items, result_items, sample_items,
+    formula_rows_check_values, group_planner, group_scheme_items, onset_diagnosis_error_values, onset_diagnosis_values,
+    preview_column_items, result_items, sample_items,
     WindowKey,
 )
 
 type PlotForm = CurvePlotForm | BarPlotForm
 
 _DATASET_ACTIONS = ('data_preview', 'compute_data', 'compute_formula',     # 要先选中一个数据集
-                    'compute_normalize', 'compute_smooth')
+                    'compute_normalize', 'compute_smooth', 'onset')
 _PLOT_ACTIONS = ('plot_line', 'plot_scatter', 'plot_bar')   # 有数据集就能打开（表单里再选）
 # 图窗右键「定位编辑」可直达的大类（单图编辑窗口的页签），按图的种类给；翻页结果要先选页，不给
 _CURVE_SECTIONS = ('page', 'axes', 'appearance', 'members', 'curves')
@@ -111,7 +114,8 @@ class Wiring(QObject):
         self._workbench_scheme: str | None = None              # 它绑定的分组方案；开着时为 None 表示首次保存才建方案
         self._workbench_base: dict[str, dict] = {}             # 工作台载入时这套方案的分组配置，保存时交给 Session 核对
         self._reorder_dialogs: dict[ReorderDialog, int] = {}        # 开着的重排窗口 → 父数据集（同一数据集可开多个）
-        self._compute_dialogs: dict[ComputeDialog, int] = {}        # 开着的计算窗口 → 父数据集（同一数据集可开多个）
+        # 开着的计算窗口和起始点专页 → 父数据集（同一数据集可开多个）
+        self._compute_dialogs: dict[ComputeDialog | OnsetDialog, int] = {}
         self._preview: DataPreview | None = None
         self._preview_id: int | None = None
         self._plotting = False      # 正在绘图（防重入，见 _plot）
@@ -151,6 +155,7 @@ class Wiring(QObject):
         window.compute_requested.connect(self._open_current_compute)            # 「分析」菜单：载荷是页签
         window.compute_operation_requested.connect(                             # 快捷栏：载荷是计算登记名
             lambda name: self._open_current_compute('operation', name))
+        window.onset_requested.connect(self._open_current_onset)               # 「分析」菜单：起始点专页
         groups = window.group_list      # 两级目录「方案 → 组」：组动作都带方案名
         groups.add_scheme_requested.connect(self._add_scheme)
         groups.copy_scheme_requested.connect(self._copy_scheme)
@@ -619,8 +624,8 @@ class Wiring(QObject):
         if entry is not None:
             dialog.set_formula_rows_check(rows, outputs, formula_rows_check_values(entry.dataset, samples, rows, outputs))
 
-    def _preview_compute(self, dialog: ComputeDialog, values: ComputeFormValues) -> None:
-        """用完整输入试算，回填前若干行和对应的请求草稿，以便窗口丢弃过期结果。"""
+    def _preview_compute(self, dialog: ComputeDialog | OnsetDialog, values: ComputeFormValues) -> None:
+        """用完整输入试算，回填前若干行和对应的请求草稿，以便窗口丢弃过期结果。起始点专页的批量预览也走这里。"""
         dialog.set_busy(True)
         try:
             preview = self._session.preview_compute(compute_request(values))
@@ -631,9 +636,9 @@ class Wiring(QObject):
             dialog.set_busy(False)
         dialog.set_preview(values, compute_preview_values(preview))
 
-    def _compute(self, dialog: ComputeDialog, values: ComputeFormValues) -> None:
+    def _compute(self, dialog: ComputeDialog | OnsetDialog, values: ComputeFormValues) -> None:
         """登记子数据集（名字、来源说明跟界面语言，公式折成单行，分行公式只列输出的变量），
-        成功后关掉窗口、子数据集设为当前。"""
+        成功后关掉窗口、子数据集设为当前。起始点专页的创建也走这里。"""
         dialog.set_busy(True)
         try:
             request = compute_request(values)
@@ -656,6 +661,49 @@ class Wiring(QObject):
         dialog.accept()
         self._make_current(dataset_id)
         self._report_success(ui_text('status.computed', name=self._session.entry(dataset_id).name))
+
+    # ------------------------------------------------------------------
+    # 起始点专页：单条诊断只读、就地回填；批量预览和创建沿用计算窗口的链路。
+    # ------------------------------------------------------------------
+
+    def _open_current_onset(self) -> None:
+        """「分析」菜单的入口：按目录当前选中的数据集、全部样品打开起始点专页；没有选中时不打开。"""
+        dataset_id = self._window.dataset_list.current_id()
+        if dataset_id is not None and dataset_id in self._session.datasets:
+            self._open_onset(dataset_id)
+
+    def _open_onset(self, dataset_id: int, samples: list[int] | None = None) -> OnsetDialog:
+        """打开起始点专页，绑定父数据集和样品范围（None 为全部样品），可选通道按范围准备好，返回这个窗口。"""
+        dataset = self._session.entry(dataset_id).dataset
+        dialog = OnsetDialog(self._window)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.set_source({'id': dataset_id, 'name': self._dataset_label(dataset_id)}, sample_items(dataset),
+                          compute_channel_items(dataset, samples), selected_samples=samples)
+        dialog.scope_changed.connect(partial(self._onset_scope, dialog))
+        dialog.diagnosis_requested.connect(partial(self._diagnose_onset, dialog))
+        dialog.preview_requested.connect(partial(self._preview_compute, dialog))
+        dialog.create_requested.connect(partial(self._compute, dialog))
+        dialog.finished.connect(lambda _result: self._compute_dialogs.pop(dialog, None))
+        self._compute_dialogs[dialog] = dataset_id
+        _bring_up(dialog)
+        return dialog
+
+    def _onset_scope(self, dialog: OnsetDialog, dataset_id: int, samples: list[int] | None) -> None:
+        """页内改了样品范围：回填这些样品共有的通道。"""
+        entry = self._session.datasets.get(dataset_id)
+        if entry is not None:       # 数据集刚删掉时窗口也在关，不用回填
+            dialog.set_channels(compute_channel_items(entry.dataset, samples))
+
+    def _diagnose_onset(self, dialog: OnsetDialog, values: ComputeFormValues) -> None:
+        """单条诊断：只读，同步算完回填同一份表单值；参数、样品、通道写错时把报错就地交给页面，不弹窗。"""
+        try:
+            preview = self._session.preview_onset(compute_request(values))
+        except (PlotlibError, DesktopError) as exc:
+            dialog.set_diagnosis_error(values, onset_diagnosis_error_values(exc))
+            return
+        step = values['step']
+        feature = step['params'].get('feature', 'value') if step['kind'] == 'operation' else 'value'
+        dialog.set_diagnosis(values, onset_diagnosis_values(preview, feature if isinstance(feature, str) else 'value'))
 
     def _open_collect(self) -> None:
         """打开收集向导。配置 JSON 的读写也走这里，向导不导入 plotlib_prep。"""

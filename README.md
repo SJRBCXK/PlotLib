@@ -14,7 +14,7 @@ cd PlotLib
 python -m pip install -e .
 ```
 
-基础依赖包括 Matplotlib、NumPy、pandas、SciPy，以及读取 Excel 文件所需的 openpyxl 和 xlrd。可选依赖可以组合安装，例如 `python -m pip install -e ".[interactive,test]"`。
+基础依赖包括 Matplotlib、NumPy、pandas、SciPy、PyWavelets，以及读取 Excel 文件所需的 openpyxl 和 xlrd。可选依赖可以组合安装，例如 `python -m pip install -e ".[interactive,test]"`。
 
 | 可选依赖 | 用途 |
 | --- | --- |
@@ -89,8 +89,8 @@ data_with_z = run_operation(select(data, "Zs'(ohm)", "Zs''(ohm)"), "norm", units
 ```
 
 - 结果列的标题默认按登记的占位模板生成（如 `|Zs'(ohm), Zs''(ohm)|`），用 `units=` 写成实际单位。
-- 需要 x 的计算用 `x=` 给出原表的通道号；x 本身不参与计算。
-- 内置计算包括范数 `norm`、归一化 `normalize`、平滑 `smooth`、求导 `derivative`、起点归零 `zero`、缩放平移 `scale`、累积积分 `integrate` 和基线扣除 `baseline`。按列汇总 `reduce` 为每个样品保留一行结果。
+- 需要 X 的计算可指定原通道号，也可用 `x='index'` 按各样品从 0 起的行序号计算。选择原通道作 X 时，其余所选通道作为 Y。
+- 内置计算包括范数 `norm`、归一化 `normalize`、平滑 `smooth`、求导 `derivative`、起点归零 `zero`、缩放平移 `scale`、累积积分 `integrate`、基线扣除 `baseline` 和滤波 `filter`。按列汇总 `reduce` 和起始点检测 `onset` 为每个样品提取一行结果。
 - `operations()` 列出已登记的计算，`register_operation()` 登记新的计算。
 
 单式公式用 `cN` 引用原通道。例如用两个通道计算阻抗的模。
@@ -106,6 +106,7 @@ data_with_z = run_formula(data, "sqrt(c1**2 + c2**2)", units="|Z|(ohm)")
   以及 `formula_functions()` 列出的函数（返回最少、最多参数个数）：
   - 逐点的 `sqrt`、`ln`、`log10`、`arctan2`、`round`、`clip`、`erf`、`gamma` 等；
   - 整列的 `cumsum`、`derivative(y, x)`、`cumtrapz(y, x)`、`smooth(y, 窗口)`、`unwrap`；
+  - `index(y)` 生成行序号，可写成 `derivative(c0, index(c0))` 对单列数据求导；
   - 筛选和分段的 `where(条件, 是, 否)`、`isnan`、`xor` 等，如 `where(isnan(c1), 0, c1)`；
   - 跳过 NaN 的样品内汇总 `max`、`first`、`std`、`percentile`、`trapz(y, x)` 等（如 `c1 / first(c1)`）。
 - 比较和判断的结果存成 1、0。别的写法一律报错，不会当作代码执行。
@@ -113,7 +114,7 @@ data_with_z = run_formula(data, "sqrt(c1**2 + c2**2)", units="|Z|(ohm)")
 - 用 `y` 指代当前通道，再通过 `each` 指定套用通道，可以对多个原通道分别执行同一份公式。
 - `parse_formula()` 可提前检查公式。能定位的错误会给出字段内字符范围，分行公式还报告行号和字段。
 
-桌面程序可从 **分析** 菜单打开内置计算或公式页。试算默认显示参与计算的通道和结果列，预览筛选只影响查看范围。确认后可把完整计算结果保存为子数据集。 [数据处理指南](docs/api/data.rst) · [桌面程序指南](docs/api/desktop.rst)
+桌面程序可从 **分析** 菜单打开内置计算、公式和起始点检测。试算默认显示参与计算的通道和结果列，预览筛选只影响查看范围。确认后可把完整计算结果保存为子数据集。 [数据处理指南](docs/api/data.rst) · [桌面程序指南](docs/api/desktop.rst)
 
 ## 绘图
 

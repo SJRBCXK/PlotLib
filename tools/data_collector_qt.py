@@ -31,6 +31,8 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import Qt, Signal
 
+from plotlib_gui.theme.qt_theme import with_tabular_digits
+
 
 # ============================================================================
 # Logic 层 — 纯 Python，不依赖 Qt
@@ -616,6 +618,7 @@ class CollectorWizard(QWizard):
 def main():
     """启动独立的原始文件收集向导。"""
     app = QApplication(sys.argv)
+    app.setFont(with_tabular_digits(app.font()))
     wizard = CollectorWizard()
     wizard.show()
     sys.exit(app.exec())

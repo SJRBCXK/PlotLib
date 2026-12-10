@@ -80,6 +80,13 @@
 相同计算请求和不变的输入下，内置算子或公式的结果与试算一致。附带的请求可以用于后续重算，
 子数据集在登记时固定，并保留原样品号及父数据集来源。分组方案从空配置开始。
 
+需要 X 的算子在 ``OperationStep.x`` 中保存原通道号或 ``'index'``。后者按每个样品的有效行范围生成零基序号。
+带通滤波的上下限在表单中是两元素列表，``forms.compute_request`` 将它冻结为元组，``forms.compute_values`` 回填成列表。
+
+``Session.preview_onset`` 对一个样品的一个 Y 通道生成只读诊断，X 来源和算法参数沿用批量请求。是否重采样由 X、Y 都有限的有效点决定。
+``views.onset_diagnosis_values`` 将诊断转为界面载荷，保留特征曲线里的 NaN 断点，将缺失的标记或单边阈值转为 ``None``。
+诊断视窗只在窗口里缩放缓存曲线。批量预览和创建仍用完整的计算范围。
+
 以下示例沿用 :doc:`quickstart` 的示例 CSV，``sample_csv`` 指向该文件，运行时无需启动桌面窗口。
 
 .. testcode:: desktop_session
@@ -137,6 +144,37 @@
    assert entry.source.compute == request
    assert entry.dataset.data[:, -4:].tolist() == [[6.0, 0.0, 8.0, 0.0], [6.0, -1.0, 8.0, 4.0]]
    assert entry.dataset.data.tolist() == preview.dataset.data.tolist()
+
+以下示例读入单列信号。用相同请求验证诊断、批量预览与派生数据集保留的计算设置。
+
+.. testcode:: desktop_onset
+
+   from pathlib import Path
+   from tempfile import TemporaryDirectory
+
+   import numpy as np
+
+   from plotlib_gui.requests import ComputeRequest, OperationStep
+   from plotlib_gui.session import Session
+   from plotlib_gui.views import onset_diagnosis_values
+
+   session = Session()
+   rows = np.arange(201.0)
+   signal = 1 - np.exp(-np.maximum(rows - 40, 0) / 10)
+   with TemporaryDirectory() as folder:
+       path = Path(folder) / 'signal.csv'
+       path.write_text('Ramp,Voltage (V)\n' + '\n'.join(f',{value:.12g}' for value in signal), encoding='utf-8')
+       parent = session.load(path, columns_per_sample=2)
+
+   request = ComputeRequest(parent, (0,), OperationStep('onset', (0,), x='index'))
+   diagnosis = onset_diagnosis_values(session.preview_onset(request))
+   preview = session.preview_compute(request)
+   assert list(session.datasets) == [parent]
+   assert diagnosis['onset'] is not None and diagnosis['onset'] == preview.dataset.data[0, 0]
+   assert preview.dataset.units == ['index']
+   entry = session.entry(session.compute_dataset(request))
+   assert entry.source.compute == request
+   assert np.array_equal(entry.dataset.data, preview.dataset.data)
 
 按分组绘图时，``BatchRecipe`` 保存所用方案名和配置快照。批次编辑只读取这份快照，因此方案改名或删除后仍能重画。
 编辑窗口保留表单草稿并提交读取时的批次版本。单图编辑由会话重画并替换目标图，批次编辑先绘制候选结果，

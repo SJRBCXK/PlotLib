@@ -10,6 +10,8 @@ eis_dataset 的 9 列：
 三个样品的频率都是 1, 10, 100；S0 的 Zs' 是 10, 20, 30、Zs'' 是 -1, -2, -3，S1 = S0 × 2，S2 = S0 × 3。
 """
 import warnings
+from collections.abc import Callable
+from typing import Any
 
 import numpy as np
 import pytest
@@ -17,9 +19,9 @@ import pytest
 from conftest import raises_key
 
 from plotlib import compute
-from plotlib.compute import (Reduction, ResultColumns, baseline, derivative, group_views, merge, merge_groups, norm,
-                             integrate, normalize, operations, reduce_columns, reduce_groups, reduce_values,
-                             register_operation, run_operation, sample_views, scale, smooth, zero)
+from plotlib.compute import (Reduction, ResultColumns, baseline, butterworth, derivative, group_views, merge,
+                             merge_groups, norm, integrate, normalize, operations, reduce_columns, reduce_groups,
+                             reduce_values, register_operation, run_operation, sample_views, scale, smooth, zero)
 from plotlib.dataset import DataSet
 from plotlib.errors import PlotlibKeyError, PlotlibRuntimeError, PlotlibTypeError, PlotlibValueError
 from plotlib.group import Group
@@ -460,7 +462,7 @@ def test_operation_errors(eis_dataset, registry):
         ('nope', {}, PlotlibValueError, 'compute.operation_unknown', {'name': 'nope'}),
         ('per_x', {}, PlotlibValueError, 'compute.operation_x_missing', {'name': 'per_x'}),
         ('norm', {'x': 0}, PlotlibValueError, 'compute.operation_x_unused', {'name': 'norm'}),
-        ('per_x', {'x': True}, PlotlibTypeError, 'compute.x_type', {}),
+        ('per_x', {'x': True}, PlotlibTypeError, 'compute.operation_x_type', {'value': True}),
         ('per_x', {'x': 5}, PlotlibValueError, 'compute.x_missing', {'sample': 0, 'channel': 5}),
         ('norm', {'power': 2}, PlotlibTypeError, 'compute.operation_params', {'name': 'norm'}),
         ('norm', {'units': ('a', 'b')}, PlotlibValueError, 'compute.units_count', {}),
@@ -715,16 +717,181 @@ def test_baseline_operation_gives_corrected_and_baseline():
         baseline(np.ones((4, 1)) * 1j, x=x)
 
 
+def tones(x: np.ndarray, frequencies=(1, 20, 200), amplitudes=(1, 0.5, 0.25)) -> list[np.ndarray]:
+    """几个正弦分开返回（默认 1 Hz 幅值 1、20 Hz 幅值 0.5、200 Hz 幅值 0.25），x 是秒。"""
+    return [amplitude * np.sin(2 * np.pi * frequency * x) for frequency, amplitude in zip(frequencies, amplitudes)]
+
+
+def test_butterworth_keeps_chosen_band():
+    """滤波：零相位巴特沃斯，截止频率按 x 的单位换算（x 是秒时为 Hz）。低通、高通、带通各留下对应的正弦，
+    逐点吻合（没有相位偏移，两端也不留过渡）；默认 4 阶，阶数低时留下的多；逐列各算各的，一维当一列；
+    复数的实部、虚部分开滤。"""
+    t = np.linspace(0, 2, 2001)                         # 1 ms 一个点；首尾都在三个正弦的零点上，两端可逐点比较
+    parts = tones(t)
+    y = sum(parts)
+    cases = [   # (kind, 截止频率, 留下的分量)
+        ('lowpass', 5, 0),
+        ('highpass', 60, 2),
+        ('bandpass', (5, 60), 1),
+    ]
+    for kind, cutoff, kept in cases:
+        found = butterworth(np.column_stack([y, 2 * y]), x=t, kind=kind, cutoff=cutoff)
+        np.testing.assert_allclose(found[:, 0], parts[kept], atol=2e-4, err_msg=kind)
+        np.testing.assert_allclose(found[:, 1], 2 * found[:, 0], rtol=1e-9, atol=1e-12, err_msg=kind)
+        ms = butterworth(y, x=t * 1000, kind=kind, cutoff=np.asarray(cutoff) / 1000)    # x 换成毫秒，频率按 1/ms
+        assert ms.ndim == 1, kind
+        np.testing.assert_allclose(ms, found[:, 0], atol=1e-9, err_msg=kind)
+    assert np.abs(butterworth(y, x=t, cutoff=5, order=1) - parts[0]).max() > 0.01   # 1 阶：20 Hz 还剩不少
+    both = butterworth(y + 2j * y, x=t, cutoff=5)
+    np.testing.assert_allclose(both, (1 + 2j) * butterworth(y, x=t, cutoff=5), atol=1e-12)
+
+
+def test_butterworth_handles_uneven_x():
+    """滤波的 x：不等距时插值到等距网格、算完插回原来的 x，结果和等距时吻合；x 递减时结果按行对应；
+    x 或 y 不是有限值的行跳过、结果为 NaN；有效点不到 2 个的列整列 NaN，不发警告；x 的跨度接近浮点上限也照算；
+    0 行照常；x 要严格单调。"""
+    rng = np.random.default_rng(0)
+    jitter = np.linspace(0, 2, 2001)
+    jitter[1:-1] += rng.uniform(-0.3e-3, 0.3e-3, 1999)                          # 每个点前后抖动 0.3 ms
+    two_rates = np.concatenate([np.linspace(0, 1, 1001), np.linspace(1.0005, 2, 2000)])  # 后一半采样快一倍
+    for name, x in (('jitter', jitter), ('two rates', two_rates)):
+        slow, fast = tones(x, (1, 20), (1, 0.5))
+        y = slow + fast
+        # 来回两次线性插值的误差约为 20 Hz 幅值的 0.4%；不插值、当等距滤时相位差约 0.019，区分得开
+        np.testing.assert_allclose(butterworth(y, x=x, cutoff=5), slow, atol=5e-3, err_msg=name)
+        np.testing.assert_allclose(butterworth(y, x=x, kind='highpass', cutoff=5), fast, atol=5e-3, err_msg=name)
+        np.testing.assert_allclose(butterworth(y[::-1], x=x[::-1], cutoff=5), butterworth(y, x=x, cutoff=5)[::-1],
+                                   atol=1e-9, err_msg=name)                    # x 递减
+    t = np.linspace(0, 2, 2001)
+    slow, fast = tones(t, (1, 20), (1, 0.5))
+    holed_y, holed_x = slow + fast, t.copy()
+    holed_y[500], holed_y[700], holed_x[900] = nan, inf, nan
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        found = butterworth(holed_y, x=holed_x, cutoff=5)
+        few = butterworth(np.array([[1.0, nan], [2.0, 5.0], [3.0, nan]]), x=np.arange(3.0), cutoff=0.1)
+        lost = butterworth(np.ones((3, 1)), x=np.array([nan, 1.0, nan]), cutoff=0.1)
+        huge = butterworth(np.array([1.0, 2.0, 3.0]), x=np.array([-1e308, 0.0, 1e308]), cutoff=1e-309)
+    assert np.isfinite(huge).all()                                              # 跨度接近浮点上限，间隔仍算得出
+    assert np.isnan(found[[500, 700, 900]]).all()
+    np.testing.assert_allclose(np.delete(found, [500, 700, 900]), np.delete(slow, [500, 700, 900]), atol=2e-3)
+    assert np.isfinite(few[:, 0]).all() and np.isnan(few[:, 1]).all()
+    assert np.isnan(lost).all()
+    assert butterworth(np.empty((0, 2)), x=np.empty(0), cutoff=1).shape == (0, 2)
+    for bad in ([0.0, 1.0, 1.0, 2.0], [0.0, 1.0, 0.5, 2.0], [0.0, 1.0, nan, 0.5, 2.0]):   # 重复、来回、隔着 NaN 来回
+        with raises_key(PlotlibValueError, 'compute.filter_x_monotonic'):
+            butterworth(np.ones(len(bad)), x=np.array(bad), cutoff=0.1)
+
+
+def test_butterworth_checks_parameters():
+    """滤波的参数：kind 只认三种；截止频率是正的有限实数，带通给两个且下限小于上限，都要低于奈奎斯特频率
+    （采样间隔按平均算，和 x 同单位），也不能低到滤波器在数值上算不出来；阶数是 1～10 的整数。"""
+    t = np.linspace(0, 2, 2001)                         # 1 ms 一个点：奈奎斯特频率 500 Hz
+    values = np.sin(t)
+    calls = [   # (参数, 错误类型, 键, 要核对的参数)
+        ({'kind': 'notch', 'cutoff': 5}, PlotlibValueError, 'compute.filter_kind', {'value': 'notch'}),
+        ({'kind': 1, 'cutoff': 5}, PlotlibValueError, 'compute.filter_kind', {'value': 1}),
+        ({'cutoff': '5'}, PlotlibTypeError, 'compute.filter_cutoff', {'kind': 'lowpass'}),
+        ({'cutoff': True}, PlotlibTypeError, 'compute.filter_cutoff', {}),
+        ({'cutoff': (5, 60)}, PlotlibTypeError, 'compute.filter_cutoff', {'kind': 'lowpass'}),
+        ({'kind': 'bandpass', 'cutoff': 5}, PlotlibTypeError, 'compute.filter_cutoff', {'kind': 'bandpass'}),
+        ({'kind': 'bandpass', 'cutoff': (5,)}, PlotlibTypeError, 'compute.filter_cutoff', {}),
+        ({'kind': 'bandpass', 'cutoff': (5, '60')}, PlotlibTypeError, 'compute.filter_cutoff', {}),
+        ({'cutoff': 0}, PlotlibValueError, 'compute.filter_cutoff', {'value': 0}),
+        ({'kind': 'highpass', 'cutoff': -1}, PlotlibValueError, 'compute.filter_cutoff', {'value': -1}),
+        ({'cutoff': inf}, PlotlibValueError, 'compute.filter_cutoff', {}),
+        ({'cutoff': nan}, PlotlibValueError, 'compute.filter_cutoff', {}),
+        ({'cutoff': 10 ** 400}, PlotlibValueError, 'compute.filter_cutoff', {}),
+        ({'kind': 'bandpass', 'cutoff': (60, 5)}, PlotlibValueError, 'compute.filter_cutoff', {}),
+        ({'kind': 'bandpass', 'cutoff': (5, 5)}, PlotlibValueError, 'compute.filter_cutoff', {}),
+        ({'cutoff': 500}, PlotlibValueError, 'compute.filter_nyquist', {'value': 500}),
+        ({'kind': 'bandpass', 'cutoff': (5, 600)}, PlotlibValueError, 'compute.filter_nyquist', {'value': 600}),
+        ({'cutoff': 1e-7}, PlotlibValueError, 'compute.filter_unstable', {'value': 1e-7, 'nyquist': 500}),
+        ({'kind': 'bandpass', 'cutoff': (1e-7, 5)}, PlotlibValueError, 'compute.filter_unstable', {'value': 1e-7}),
+        ({'cutoff': 5, 'order': 0}, PlotlibValueError, 'compute.filter_order', {'value': 0}),
+        ({'cutoff': 5, 'order': 11}, PlotlibValueError, 'compute.filter_order', {'value': 11}),
+        ({'cutoff': 5, 'order': 2.0}, PlotlibTypeError, 'compute.filter_order', {'value': 2.0}),
+        ({'cutoff': 5, 'order': True}, PlotlibTypeError, 'compute.filter_order', {'value': True}),
+    ]
+    for kwargs, error, key, given in calls:
+        with raises_key(error, key, **given):
+            butterworth(values, x=t, **kwargs)
+    with raises_key(PlotlibValueError, 'compute.filter_nyquist', value=5, nyquist=0.5):
+        butterworth(values, x=t * 1000, cutoff=5)                                   # x 是毫秒：奈奎斯特频率 0.5
+    butterworth(values, x=t, cutoff=np.float32(499), order=np.int64(10))            # NumPy 的数照收
+
+
+def test_filter_operation_follows_each_sample_x():
+    """登记的滤波：追加方式，名字接 kind（默认 lowpass），标题同输入；每个样品按自己的 x 换算截止频率；
+    没给截止频率报参数错误。"""
+    ds = DataSet()
+    for k, count in enumerate((2001, 4001)):            # 样品 1 采样快一倍、行数多一倍
+        t = np.linspace(0, 2, count)
+        ds.expandata(DataSet().form_array(np.column_stack([t, sum(tones(t))]), [f'S{k}'] * 2, ['t(s)', 'y(V)'], k,
+                                          repeat_times=2))
+    out = run_operation(select(ds, 'y(V)'), 'filter', x=0, cutoff=5)
+    assert (out.units[2], out.names[2], out.names[5]) == ('y(V)', 'S0_lowpass', 'S1_lowpass')
+    np.testing.assert_allclose(out.data[:2001, 2], tones(out.data[:2001, 0])[0], atol=2e-4)
+    np.testing.assert_allclose(out.data[:, 5], tones(out.data[:, 3])[0], atol=2e-4)
+    assert np.isnan(out.data[2001:, 2]).all()
+    band = run_operation(select(ds, 'y(V)'), 'filter', x=0, kind='bandpass', cutoff=(5, 60), order=3)
+    assert band.names[2] == 'S0_bandpass'
+    np.testing.assert_allclose(band.data[:, 5], tones(band.data[:, 3])[1], atol=1e-3)
+    with raises_key(PlotlibTypeError, 'compute.operation_params'):
+        run_operation(select(ds, 'y(V)'), 'filter', x=0)
+
+
 def test_operators_check_x():
-    """要 x 的算子（求导、积分、基线）：x 要是一维实数、长度等于行数，不对时报库的错误。"""
+    """要 x 的算子（求导、积分、基线、滤波）：x 要是一维实数、长度等于行数，不对时报库的错误。"""
     values = np.arange(4.0)
-    for operator in (derivative, integrate, baseline):
+    for operator in (derivative, integrate, baseline, butterworth):
         name = operator.__name__
+        kwargs: dict[str, Any] = {'cutoff': 0.1} if operator is butterworth else {}     # 滤波必须给截止频率
         for x in (np.arange(3.0), np.ones((4, 1))):
             with raises_key(PlotlibValueError, 'compute.x_shape', name=name, rows=4, shape=x.shape):
-                operator(values, x=x)
+                operator(values, x=x, **kwargs)
         with raises_key(PlotlibTypeError, 'compute.x_complex', name=name):
-            operator(values, x=np.arange(4.0) + 1j)
+            operator(values, x=np.arange(4.0) + 1j, **kwargs)
+
+
+def test_x_can_be_row_index(registry):
+    """对比显式序号数组与 x='index'，覆盖直接调用、不同长度的样品及自定义算子。
+
+    同时校验结果标题、全部选中通道的输出列数，以及缺少 X、算子无需 X 和非法 X 的诊断键。
+    """
+    values = np.column_stack([np.array([0.0, 1.0, 4.0, 9.0, 16.0, 25.0]), np.array([3.0, 1.0, 4.0, 1.0, 5.0, 9.0])])
+    index = np.arange(6.0)
+    operators: list[tuple[Callable[..., Any], dict[str, Any]]] = [
+        (derivative, {}), (integrate, {}), (baseline, {'algorithm': 'linear', 'points': 2}), (butterworth, {'cutoff': 0.2})]
+    for operator, kwargs in operators:
+        np.testing.assert_array_equal(operator(values, x='index', **kwargs), operator(values, x=index, **kwargs))
+        with raises_key(PlotlibTypeError, 'compute.x_text', name=operator.__name__, value='rows'):
+            operator(values, x='rows', **kwargs)
+    ds = ragged_dataset()                                                            # 各样品行数不同
+    sel = select(ds, 'I')
+    out = run_operation(sel, 'derivative', x='index')
+    for view in sample_views(sel):
+        rows = view.values.shape[0]
+        np.testing.assert_array_equal(out.data[:rows, out.column_positions[(view.id, 3)]],
+                                      derivative(view.values, x=np.arange(rows))[:, 0])
+    assert out.units[3] == out.units[7] == 'd(I)/d(index)'
+    assert run_operation(sel, 'integrate', x='index').units[-1] == '∫(I)d(index)'
+    every = select(ds, *sorted(set(ds.units)))                                       # 全部通道都选：都参与计算
+    assert len(run_operation(every, 'derivative', x='index').units) == 2 * len(every.columns)
+    register_operation('per_row', lambda values, *, x: values / (x[:, None] + 1), needs_x=True, mode='append',
+                       units='{y}/{x}')
+    custom = run_operation(select(curve_dataset(), 'y(V)'), 'per_row', x='index')
+    np.testing.assert_allclose(custom.data[:, 3], [0, 0.5, 3, 4])                     # x² / (序号 + 1)
+    assert custom.units[3] == 'y(V)/index'
+    calls = [   # (算子名, 参数, 错误类型, 键)
+        ('derivative', {}, PlotlibValueError, 'compute.operation_x_missing'),
+        ('norm', {'x': 'index'}, PlotlibValueError, 'compute.operation_x_unused'),
+        ('derivative', {'x': 'rows'}, PlotlibTypeError, 'compute.operation_x_type'),
+        ('derivative', {'x': True}, PlotlibTypeError, 'compute.operation_x_type'),
+    ]
+    for name, kwargs, error, key in calls:
+        with raises_key(error, key):
+            run_operation(sel, name, **kwargs)
 
 
 def test_derivative_against_x():

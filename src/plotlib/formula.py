@@ -30,8 +30,8 @@ from typing import Any
 
 import numpy as np
 
-from .compute import (_REDUCTIONS, ResultColumns, _checked_selection, derivative, integrate, merge, sample_views,
-                      smooth)
+from .compute import (_REDUCTIONS, ResultColumns, _checked_selection, butterworth, derivative, integrate, merge,
+                      onset, sample_views, smooth)
 from .dataset import DataSet, _is_index
 from .errors import PlotlibTypeError, PlotlibValueError
 from .i18n import tr
@@ -197,6 +197,11 @@ def _accumulate(ufunc):
     return lambda x: ufunc.accumulate(np.atleast_1d(x))
 
 
+def _index(y):
+    """按参数的行数生成零基序号。标量当作一行，因此只生成 0。"""
+    return np.arange(np.atleast_1d(np.asarray(y)).shape[0], dtype=np.float64)
+
+
 def _derivative(y, x):
     """对 x 求导，同登记的计算 ``derivative`` （x 要严格单调）。"""
     y, x = _as_columns(y, x)
@@ -213,6 +218,32 @@ def _trapz(y, x):
     """梯形法积分，得一个数。"""
     y, x = _as_columns(y, x)
     return np.trapezoid(y, x)
+
+
+def _onset(y, x, *settings):
+    """起始点的 x，同登记的计算 ``onset`` 的默认算法 integral，得一个数；找不到为 NaN。
+
+    后面依次可给平滑宽度、窗口宽度（x 的单位）和阈值（导数全幅的百分比），各是一个数；尺度要按数据试。
+    """
+    values = [_scalar(value, 'onset', index) for index, value in enumerate(settings, start=3)]
+    smooth, window, threshold = values + [None] * (3 - len(values))
+    y, x = _as_columns(y, x)
+    return onset(y, x=x, smooth=smooth, window=window, threshold=5.0 if threshold is None else threshold)[0]
+
+
+def _filter(kind: str):
+    """滤波函数，同登记的计算 ``filter`` ：截止频率按 x 的单位换算，阶数可省（默认 4）。
+
+    低通、高通是 ``(y, x, 截止频率[, 阶数])``，带通是 ``(y, x, 下限, 上限[, 阶数])``。
+    """
+    edges = 2 if kind == 'bandpass' else 1                      # 截止频率的个数
+
+    def apply(y, x, *settings):
+        cutoff = tuple(_scalar(value, kind, index) for index, value in enumerate(settings[:edges], start=3))
+        order = _whole(settings[edges], kind, 3 + edges) if len(settings) > edges else 4
+        y, x = _as_columns(y, x)
+        return butterworth(y, x=x, kind=kind, cutoff=cutoff if edges == 2 else cutoff[0], order=order)
+    return apply
 
 
 # 函数名 → (函数, 最少参数个数, 最多参数个数)；加函数就在这里加一行。
@@ -275,15 +306,19 @@ _FUNCTIONS: dict[str, tuple[Callable[..., object], int, int]] = {
     'erfc': (_scalar_math(math.erfc), 1, 1),
     'gamma': (_scalar_math(math.gamma), 1, 1),
     'lgamma': (_scalar_math(math.lgamma), 1, 1),
-    # 整列：累计、导数、积分、相位展开（结果仍是一列）
+    # 整列：累计、导数、积分、相位展开、平滑与滤波（结果仍是一列）
     'cumsum': (np.cumsum, 1, 1),
     'cumprod': (np.cumprod, 1, 1),
+    'index': (_index, 1, 1),            # index(y)：行序号 0, 1, …，没有 x 列时代替 x，如 derivative(y, index(y))
     'derivative': (_derivative, 2, 2),  # derivative(y, x)，x 要严格单调
     'cumtrapz': (_cumtrapz, 2, 2),      # cumtrapz(y, x)，梯形累计积分，从 0 开始
     'unwrap': (lambda x: np.unwrap(np.atleast_1d(x)), 1, 1),   # 相位（弧度）展开，去掉 2π 跳变
     'cummax': (_accumulate(np.maximum), 1, 1),
     'cummin': (_accumulate(np.minimum), 1, 1),
     'smooth': (_smooth, 1, 2),          # smooth(y, 窗口)，同登记的计算 smooth
+    'lowpass': (_filter('lowpass'), 3, 4),      # lowpass(y, x, 截止频率, 阶数)，同登记的计算 filter
+    'highpass': (_filter('highpass'), 3, 4),
+    'bandpass': (_filter('bandpass'), 4, 5),    # bandpass(y, x, 下限, 上限, 阶数)
     # 条件与判断：比较、and、or、not、a if 条件 else b 直接写
     'where': (np.where, 3, 3),          # where(条件, 是, 否)
     'xor': (np.logical_xor, 2, 2),
@@ -306,6 +341,7 @@ _FUNCTIONS: dict[str, tuple[Callable[..., object], int, int]] = {
     'ptp': (_sample_reduction(np.ptp), 1, 1),                    # 最大 - 最小
     'percentile': (_sample_percentile, 2, 2),                    # percentile(x, 0～100)
     'trapz': (_trapz, 2, 2),                                     # trapz(y, x)，梯形积分
+    'onset': (_onset, 2, 5),                                     # onset(y, x, 平滑, 窗口, 阈值%)，后三个可省
 }
 
 
@@ -314,6 +350,9 @@ def formula_functions() -> Mapping[str, tuple[int, int]]:
     公式里能用的函数，``{函数名: (最少参数个数, 最多参数个数)}``；只读。
 
     大多逐点计算；``cumsum``、``derivative(y, x)``、``cumtrapz(y, x)``、``unwrap`` 等对整列计算，结果仍是一列。
+    ``index(y)`` 沿 ``y`` 的行轴生成从 0 起的序号。对单列信号求导可用 ``derivative(y, index(y))``。
+    ``lowpass``、``highpass``、``bandpass`` 用 X 单位的倒数填写截止频率，最后可选填阶数。
+    ``onset(y, x)`` 用积分百分比法得到一个起始点坐标，可依次追加平滑宽度、分窗宽度和阈值百分比。
     ``round(x, digits)`` 的小数位数是整数，范围为 -308 到 308。
     ``min max mean median std var sem rms first last sum prod ptp percentile trapz`` 是样品内汇总（跳过 NaN，``std``、``var``
     是样本统计量），结果是一个数，再和整列一起运算，如 ``c1 / max(c1)``、``c1 - first(c1)``。
@@ -544,6 +583,7 @@ def run_formula(sel: Selection | DataSet, formula: str | Iterable[tuple[str, str
 
     公式按样品独立求值。使用 ``y`` 时，每个所选通道单独执行整份公式。
     分行计算中的中间值保留标量或一维数组的原形状，选入 *outputs* 的值才会转换成结果列。
+    用 ``index(cN)`` 或 ``index(y)`` 可生成与该通道等长的零基序号，供求导、积分、滤波和起始点检测作为 X。
 
     Parameters
     ----------
@@ -593,6 +633,9 @@ def run_formula(sel: Selection | DataSet, formula: str | Iterable[tuple[str, str
     >>> each = run_formula(data, 'y - first(y)', each=[0, 1])
     >>> each.units[2:], each.data[:, 2:].tolist()
     (['t (s) - first(t (s))', 'V - first(V)'], [[0.0, 0.0], [1.0, 7.0]])
+    >>> by_row = run_formula(select(data, 'V'), 'derivative(c1, index(c1))')
+    >>> by_row.data[:, -1].tolist()
+    [7.0, 7.0]
     """
     parsed = parse_formula(formula, outputs=outputs)
     if parsed.rows and label is not None:

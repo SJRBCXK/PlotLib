@@ -34,6 +34,7 @@ from plotlib_gui.panels.compute import ComputeDialog
 from plotlib_gui.panels.curve_plot_form import CurvePlotForm
 from plotlib_gui.panels.data_views import DataPreview
 from plotlib_gui.panels.feedback import ErrorDialog
+from plotlib_gui.panels.onset import OnsetDialog
 from plotlib_gui.panels.reorder import GroupWorkbenchDialog, ReorderDialog
 from plotlib_gui.records import DerivedSource
 from plotlib_gui.requests import CurveRequest
@@ -41,7 +42,8 @@ from plotlib_gui.view_types import ComputeFormValues
 from plotlib_gui.session import Session
 from plotlib_gui.theme.qt_theme import ElidedLabel
 from plotlib_gui.views import (compute_channel_items, compute_operation_items, compute_preview_values,
-                               formula_check_values, formula_rows_check_values, preview_column_items, sample_items)
+                               formula_check_values, formula_rows_check_values, onset_diagnosis_values,
+                               preview_column_items, sample_items)
 from plotlib_gui.wiring import Wiring, install_error_hook
 from plotlib_prep import CollectConfig
 from conftest import add_groups, write_samples_file
@@ -1140,6 +1142,84 @@ def test_compute_dialog_checks_previews_and_creates(workbench, tmp_path, monkeyp
     session.delete_dataset(1)
     assert [given_dialog._dataset_id for given_dialog in open_dialogs(window, ComputeDialog)] == [2]
 
+
+
+def onset_file(tmp_path, name):
+    """三个样品，0～2 s、401 行：通道 1 在 0.6 s 起阶跃，通道 2 是它的两倍，带固定种子的噪声。"""
+    t = np.linspace(0, 2, 401)
+    rng = np.random.default_rng(0)
+    samples = {}
+    for i in range(3):
+        y = (t >= 0.6) + 0.02 * rng.standard_normal(t.size)
+        samples[f"S{i}"] = np.column_stack([t, y, 2 * y]).tolist()
+    return str(write_samples_file(tmp_path / name, ["t(s)", "V(V)", "W(V)"], samples))
+
+
+def test_onset_dialog_diagnoses_previews_and_creates(workbench, tmp_path, monkeypatch):
+    """起始点专页：「分析」菜单的入口随当前数据集启停，按当前数据集、全部样品打开；页内改范围时回填共同通道。
+    单条诊断走 Session 的 preview_onset，成功回填同一份表单值和诊断数据，写错的参数就地回填报错（不弹窗、不动 Session）；
+    批量预览和创建沿用计算窗口的链路；父数据集改名时换来源名，删掉时关窗。"""
+    session, window = workbench
+    given: dict[str, list] = {}
+    for method in ('set_source', 'set_channels', 'set_diagnosis', 'set_diagnosis_error', 'set_preview'):
+        original = getattr(OnsetDialog, method)
+        monkeypatch.setattr(OnsetDialog, method,
+                            lambda self, *args, _name=method, _original=original, **kwargs: (
+                                given.setdefault(_name, []).append((args, kwargs)), _original(self, *args, **kwargs)))
+    assert not window._actions['onset'].isEnabled()
+    window.onset_requested.emit()                                       # 没有数据集：不打开
+    assert open_dialogs(window, OnsetDialog) == []
+
+    window.open_data_requested.emit(onset_file(tmp_path, 'a.csv'), 4)
+    dataset = session.entry(1).dataset
+    assert window._actions['onset'].isEnabled()
+    window._actions['onset'].trigger()
+    (dialog,) = open_dialogs(window, OnsetDialog)
+    assert given['set_source'][-1] == (({'id': 1, 'name': 'a.csv'}, sample_items(dataset),
+                                        compute_channel_items(dataset, None)), {'selected_samples': None})
+    dialog.scope_changed.emit(1, [2, 0])
+    assert given['set_channels'][-1] == ((compute_channel_items(dataset, [2, 0]),), {})
+
+    # 单条诊断：成功回填诊断数据；写错的参数就地报错，对应到字段
+    params = {'algorithm': 'threshold', 'direction': 'both', 'feature': 'energy', 'baseline': None, 'smooth': None,
+              'h': None, 'hold': None}
+    single: ComputeFormValues = {'dataset': 1, 'samples': [2], 'title': None,
+                                 'step': {'kind': 'operation', 'name': 'onset', 'channels': [1], 'x': 0,
+                                          'params': params}}
+    dialog.diagnosis_requested.emit(single)
+    expected = onset_diagnosis_values(session.preview_onset(compute_request(single)), 'energy')
+    assert given['set_diagnosis'][-1] == ((single, expected), {})
+    assert expected['feature_kind'] == 'energy'
+    errors_before = len(open_dialogs(window, ErrorDialog))
+    wrong: ComputeFormValues = {**single, 'step': {**single['step'], 'params': {**params, 'smooth': -1.0}}}  # type: ignore[typeddict-item]
+    dialog.diagnosis_requested.emit(wrong)
+    (args, _), = given['set_diagnosis_error']
+    assert args[0] == wrong and (args[1]['key'], args[1]['field']) == ('compute.onset_length', 'smooth')
+    assert len(open_dialogs(window, ErrorDialog)) == errors_before and list(session.datasets) == [1]
+    dialog.diagnosis_requested.emit({**single, 'samples': [0, 2]})      # 不是一条曲线：桌面的报错，没有字段
+    assert given['set_diagnosis_error'][-1][0][1]['key'] == 'error.session.onset_single'
+    assert given['set_diagnosis_error'][-1][0][1]['field'] is None
+
+    # 批量预览、创建：同计算窗口
+    batch: ComputeFormValues = {**single, 'samples': None, 'step': {**single['step'], 'channels': [1, 2]}}  # type: ignore[typeddict-item]
+    dialog.preview_requested.emit(batch)
+    assert given['set_preview'][-1][0] == (batch, compute_preview_values(session.preview_compute(compute_request(batch))))
+    dialog.create_requested.emit(batch)
+    child = session.entry(2)
+    assert child.name == ui_text('compute.dataset_name', name='a.csv',
+                                 description=ui_text('compute.source_operation',
+                                                     operation=ui_text('compute.op_onset')))
+    assert open_dialogs(window, OnsetDialog) == [] and window.dataset_list.current_id() == 2
+
+    # 父数据集改名换来源名，删掉时关窗
+    click_dataset(window, 1)
+    window._actions['onset'].trigger()
+    (dialog,) = open_dialogs(window, OnsetDialog)
+    session.rename_dataset(1, '改名.csv')
+    assert any('改名.csv' in label.toolTip() for label in dialog.findChildren(ElidedLabel))
+    assert open_dialogs(window, OnsetDialog) == [dialog]
+    session.delete_dataset(1)
+    assert open_dialogs(window, OnsetDialog) == []
 
 def test_analysis_menu_and_shortcuts_open_compute_for_current_dataset(workbench, tmp_path):
     """「分析」菜单和快捷栏：四个动作随当前数据集启停；按当前数据集、全部样品打开计算窗口，

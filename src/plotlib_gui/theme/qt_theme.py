@@ -147,6 +147,15 @@ def user_inter_fonts():
         yield from user_fonts.glob("Inter-VariableFont*.ttf")
 
 
+def with_tabular_digits(font: QFont) -> QFont:
+    """复制字体并请求 OpenType 的 ``tnum`` 特性，实际支持由字体决定。"""
+    result = QFont(font)
+    tag = QFont.Tag.fromString("tnum")
+    if tag is not None:
+        result.setFeature(tag, 1)
+    return result
+
+
 def configure_fonts(app):
     """注册可用字体并设置应用默认字体，返回采用的拉丁字族。"""
     source_han = FONT_DIR / "SourceHanSansCN-VF.otf"
@@ -197,7 +206,7 @@ def configure_fonts(app):
         app.installEventFilter(_WindowHinting(app))
     if profile != "native":
         font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
-    app.setFont(font)
+    app.setFont(with_tabular_digits(font))
     return latin
 
 

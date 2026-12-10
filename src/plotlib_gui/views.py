@@ -8,6 +8,7 @@
 
 import copy
 import inspect
+from math import isfinite, isnan
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import fields as dataclass_fields
 from dataclasses import is_dataclass
@@ -22,9 +23,10 @@ from plotlib.group import Group, GroupBuilder
 from plotlib.plan import channel_unit, sample_name
 from plotlib.plot_spec import AxisStyle, FigureRef
 
+from .errors import DesktopError
 from .forms import bar_values, curve_values, figure_ref_values
 from .i18n import ui_count, ui_text
-from .records import Batch, ComputePreview, DatasetEntry, DerivedSource, EditIssue, FileSource
+from .records import Batch, ComputePreview, DatasetEntry, DerivedSource, EditIssue, FileSource, OnsetPreview
 from .requests import BarRequest, PlotRequest
 from .session import Session
 from .view_types import (AxisRangeMode, BatchEditDataValues, BatchEditViewValues, ChannelItem, ComputeMode,
@@ -32,7 +34,8 @@ from .view_types import (AxisRangeMode, BatchEditDataValues, BatchEditViewValues
                          ComputePreviewValues, DatasetItem, FormulaCheckValues, FormulaDiagnosticValues,
                          FormulaMissingChannelsItem,
                          DatasetOption, EditAxisKey, EditIssueTarget, EditIssueValues, FigureEditViewValues, FigureKey,
-                         GroupConfigValues, GroupItem, GroupOptions, GroupPlanner, GroupSchemeItem, PreviewColumnItem,
+                         GroupConfigValues, GroupItem, GroupOptions, GroupPlanner, GroupSchemeItem,
+                         OnsetDiagnosisErrorValues, OnsetDiagnosisValues, PreviewColumnItem,
                          ResultFigureItem, ResultItem, SampleItem, WindowState)
 
 type WindowKey = tuple[int, FigureKey]      # (批次编号, 图的键)；Plotly 的「全部页」键为 None
@@ -264,6 +267,49 @@ def compute_preview_values(preview: ComputePreview, rows: int = 20) -> ComputePr
         {'id': sample, 'name': sample_name(dataset, sample, positions=positions), 'rows': count}
         for sample, count in preview.nonfinite]
     return {'columns': columns, 'rows': table, 'row_count': total, 'nonfinite': nonfinite}
+
+
+type OnsetFeatureKind = Literal['derivative', 'value', 'energy', 'aic', 'levels']
+_ONSET_FEATURE_KINDS: dict[str, OnsetFeatureKind] = {'integral': 'derivative', 'aic': 'aic', 'wavelet': 'levels'}
+# 报错键 → 页面上对应的参数；长度、百分比的报错带着参数名
+_ONSET_ERROR_FIELDS = {'compute.onset_h': 'h', 'compute.onset_levels': 'levels', 'compute.onset_wavelet': 'wavelet',
+                       'compute.onset_direction': 'direction', 'compute.onset_feature': 'feature',
+                       'compute.onset_locate': 'locate', 'compute.onset_algorithm': 'algorithm'}
+
+
+def onset_diagnosis_values(preview: OnsetPreview, feature: str = 'value') -> OnsetDiagnosisValues:
+    """
+    把一条曲线的起始点诊断转成页面用的普通数据。
+
+    曲线是等距网格上的 float 列表，保留原数据的行序，AIC 搜索区间外的 NaN 原样保留；标量的 NaN、无穷转成 None。
+    特征种类按算法定，``'threshold'`` 用请求里的 *feature* 参数。安静段按 x 从小到大给出；
+    只找一个方向时阈值带的另一侧为 None，``'aic'``、``'wavelet'`` 没有基线和阈值带。
+    """
+    details = preview.details
+    algorithm = details.algorithm
+    kind = _ONSET_FEATURE_KINDS.get(algorithm, cast(OnsetFeatureKind, feature))
+    quiet = None if any(isnan(edge) for edge in details.quiet) else sorted(float(edge) for edge in details.quiet)
+    band = None if all(isnan(edge) for edge in details.band) else [_finite_or_none(edge) for edge in details.band]
+    return {'algorithm': algorithm, 'feature_kind': kind, 'x': details.x.tolist(), 'y': details.y.tolist(),
+            'feature': details.feature.astype(float).tolist(), 'resampled': preview.resampled, 'quiet': quiet,
+            'level': _finite_or_none(details.level), 'band': band, 'detected': _finite_or_none(details.detected),
+            'onset': _finite_or_none(details.onset)}
+
+
+def onset_diagnosis_error_values(error: PlotlibError | DesktopError) -> OnsetDiagnosisErrorValues:
+    """
+    诊断的报错交给页面就地显示：报错键、当前语言的完整文字和对应的参数名。
+
+    长度、百分比的报错用报错里的参数名，其余参数按报错键对应；样品、通道这类桌面报错对应不到参数，为 None。
+    """
+    name = error.values.get('name') if error.key in ('compute.onset_length', 'compute.onset_percent') else None
+    field = name if isinstance(name, str) else _ONSET_ERROR_FIELDS.get(error.key)
+    return {'key': error.key, 'message': str(error), 'field': field}
+
+
+def _finite_or_none(value: float) -> float | None:
+    """有限的数转成 float，NaN 和无穷为 None。"""
+    return float(value) if isfinite(value) else None
 
 
 # ============================================================================

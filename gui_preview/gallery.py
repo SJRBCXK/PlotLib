@@ -26,6 +26,7 @@ from plotlib_gui.panels.feedback import ErrorDialog
 from plotlib_gui.panels.figure_edit import FigureEditDialog
 from plotlib_gui.panels.figure_window import FigureWindow, cascade_subwindows
 from plotlib_gui.panels.file_dialogs import ExportDialog
+from plotlib_gui.panels.onset import OnsetDialog
 from plotlib_gui.panels.reorder import GroupWorkbenchDialog, ReorderDialog
 from plotlib_gui.records import DatasetEntry, FileSource
 from plotlib_gui.session import Session
@@ -53,7 +54,7 @@ from plotlib_gui.view_types import (
 )
 from plotlib_gui.views import (
     compute_channel_items, compute_operation_items, compute_preview_values, dataset_items, formula_check_values,
-    group_planner, sample_items,
+    group_planner, onset_diagnosis_values, sample_items,
 )
 
 _DEMO_DATASETS: list[DatasetItem] = [
@@ -683,6 +684,56 @@ def _compute_preview_window(
     return dialog
 
 
+def _onset_preview_window(window: MainWindow, session: Session, dataset_id: int) -> OnsetDialog:
+    entry = session.entry(dataset_id)
+    dataset = entry.dataset
+    dialog = OnsetDialog(window)
+    dialog.set_source({"id": dataset_id, "name": entry.name}, sample_items(dataset), compute_channel_items(dataset, None))
+    dialog.scope_changed.connect(lambda _id, samples: dialog.set_channels(compute_channel_items(dataset, samples)))
+
+    def diagnose(values: ComputeFormValues):
+        request = compute_request(values)
+        step = values["step"]
+        assert step["kind"] == "operation"
+        feature = step["params"].get("feature", "value")
+        dialog.set_diagnosis(values, onset_diagnosis_values(session.preview_onset(request), str(feature)))
+
+    def preview(values: ComputeFormValues):
+        result = session.preview_compute(compute_request(values))
+        dialog.set_preview(values, compute_preview_values(result))
+
+    def create(values: ComputeFormValues):
+        child = session.compute_dataset(compute_request(values), description=ui_text("onset.window"))
+        window.dataset_list.set_datasets(dataset_items(session))
+        window.dataset_list.set_current(child)
+        dialog.accept()
+
+    dialog.diagnosis_requested.connect(diagnose)
+    dialog.preview_requested.connect(preview)
+    dialog.create_requested.connect(create)
+    return dialog
+
+
+def _preview_onset(window: MainWindow):
+    """用长记录中的短暂起点展示诊断视窗与批量结果。"""
+    dataset = DataSet()
+    time = np.linspace(0, 65, 3251)
+    titles = ["Time (s)", "Signal (V)"]
+    for id_, name, start in ((3, "Reference", 0.32), (9, "Treated", 0.4)):
+        signal = (1 - np.exp(-9 * np.maximum(time - start, 0))) ** 1.8 + 0.1 * time + 0.005 * np.sin(17 * time)
+        values = np.column_stack([time, signal])
+        dataset.expandata(DataSet().form_array(values, [name] * 2, titles, id_, repeat_times=2))
+    session = Session()
+    session.datasets[0] = DatasetEntry(0, "relaxation.csv", dataset, {}, FileSource("relaxation.csv", 3))
+    window.dataset_list.set_datasets(dataset_items(session))
+    window.dataset_list.set_current(0)
+    dialog = _onset_preview_window(window, session, 0)
+    dialog._x.set_value(0)
+    dialog._timer.stop()
+    dialog._request_diagnosis()
+    dialog.open()
+
+
 def _preview_compute(window: MainWindow, state: str):
     dataset = DataSet()
     x = np.arange(26, dtype=float)
@@ -722,7 +773,7 @@ def _preview_compute(window: MainWindow, state: str):
             dialog.open()
 
         def update_actions(dataset_id: int | None):
-            for action in ("compute_data", "compute_formula", "compute_normalize", "compute_smooth"):
+            for action in ("compute_data", "compute_formula", "compute_normalize", "compute_smooth", "onset"):
                 window.set_action_enabled(action, dataset_id is not None)
             if dataset_id is None:
                 summary = ui_text("status.no_dataset")
@@ -732,13 +783,19 @@ def _preview_compute(window: MainWindow, state: str):
                                    channels=len(set(entry.dataset.channel_idx)))
             window.status_strip.set_summary(summary)
 
+        def open_onset():
+            dataset_id = window.dataset_list.current_id()
+            if dataset_id is not None:
+                _onset_preview_window(window, session, dataset_id).open()
+
         window.compute_requested.connect(open_current)
         window.compute_operation_requested.connect(lambda name: open_current("operation", name))
+        window.onset_requested.connect(open_onset)
         window.dataset_list.current_changed.connect(update_actions)
         update_actions(window.dataset_list.current_id())
         return
 
-    samples = None if state == "compute-operation" else [9]
+    samples = None if state in ("compute-operation", "compute-filter") else [9]
     dialog = _compute_preview_window(window, session, 0, samples)
     dialog.open()
     if state == "compute-checklist":
@@ -749,6 +806,12 @@ def _preview_compute(window: MainWindow, state: str):
     elif state == "compute-operation":
         dialog.set_operation("normalize")
         dialog._channels.set_selected([1])
+    elif state == "compute-filter":
+        dialog.set_operation("filter")
+        dialog._x.set_value(0)
+        dialog._filter_kind.set_value("bandpass")
+        dialog._filter_cutoff.setText("0.03")
+        dialog._filter_cutoff_high.setText("0.2")
     else:
         dialog.set_mode("formula")
         dialog._formula.setPlainText("c1^2" if state == "compute-error" else "where(c1 > 0, log10(c1), nan)")
@@ -855,7 +918,9 @@ def build_preview(state: str) -> MainWindow:
         QTimer.singleShot(0, lambda: _preview_collection(window))
         return window
 
-    if state in ("analysis-shortcuts", "compute-operation", "compute-formula", "compute-formula-rows",
+    if state == "onset":
+        QTimer.singleShot(0, lambda: _preview_onset(window))
+    if state in ("analysis-shortcuts", "compute-operation", "compute-filter", "compute-formula", "compute-formula-rows",
                  "compute-error", "compute-checklist"):
         QTimer.singleShot(0, lambda: _preview_compute(window, state))
         return window
@@ -944,7 +1009,7 @@ def main():
             "edit-batch", "edit-bar-batch", "edit-figure", "edit-bar-figure", "edit-conflict", "edit-pages",
             "export", "export-plotly", "error-details", "reorder", "derive", "collect",
             "analysis-shortcuts", "compute-operation", "compute-formula", "compute-formula-rows", "compute-error",
-            "compute-checklist",
+            "compute-checklist", "compute-filter", "onset",
         ),
         default="empty",
     )

@@ -13,14 +13,18 @@ from conftest import add_groups, write_samples_file
 from plotlib.compute import operations
 from plotlib.dataset import DataSet
 from plotlib.plan import sample_name
-from plotlib_gui.records import DatasetEntry, DerivedSource, FileSource
+from plotlib.errors import PlotlibTypeError, PlotlibValueError
+from plotlib.operators import onset_details
+from plotlib_gui.errors import DesktopValueError
+from plotlib_gui.records import DatasetEntry, DerivedSource, FileSource, OnsetPreview
 from plotlib_gui.requests import BarRequest, ComputeRequest, CurveRequest, FormulaStep, OperationStep
 from plotlib_gui.session import Session
 from plotlib_gui.view_types import WindowState
 from plotlib_gui.views import (WindowKey, channel_items, compute_channel_items, compute_operation_items,
                                compute_preview_values, dataset_items, dataset_options, formula_check_values,
-                               formula_rows_check_values, group_items, group_options, group_planner, preview_column_items, result_items,
-                               sample_items)
+                               formula_rows_check_values, group_items, group_options, group_planner,
+                               onset_diagnosis_error_values, onset_diagnosis_values, preview_column_items,
+                               result_items, sample_items)
 
 UNITS = ["t(s)", "V(V)", "I(A)"]       # 通道 0、1、2
 
@@ -405,6 +409,80 @@ def test_compute_preview_values_mark_results_and_padding(tmp_path):
         ComputeRequest(padded, None, OperationStep('reduce', channels=(1,)))))
     assert reduced['rows'] == [[2.0, 7.0]]                                            # 提取：每个样品一行
 
+
+
+def test_onset_diagnosis_values_are_plain_data():
+    """起始点诊断交给页面的是普通 Python 数据：曲线是 float 列表（AIC 搜索区间外的 NaN 保留），标量的 NaN、无穷是 None；
+    特征种类按算法（threshold 按所选特征）；安静段按 x 从小到大；单方向的阈值带另一侧为 None，aic、wavelet 没有带；
+    未检出时起点、检测点为 None，曲线照给；插值标记照 Session 给的。"""
+    t = np.linspace(0, 2, 801)
+    rng = np.random.default_rng(0)
+    step = (t >= 0.6) + 0.02 * rng.standard_normal(t.size)
+    cases = [   # (参数, 信号, x, 特征种类)
+        ({'smooth': 0.161, 'window': 0.025, 'threshold': 25}, step, t, 'derivative'),
+        ({'algorithm': 'threshold', 'direction': 'up'}, step, t, 'value'),
+        ({'algorithm': 'threshold', 'feature': 'energy'}, step, t, 'energy'),
+        ({'algorithm': 'aic', 'smooth': 0.161, 'window': 0.025, 'threshold': 25}, step, t, 'aic'),
+        ({'algorithm': 'wavelet'}, step, t, 'levels'),
+        ({'algorithm': 'threshold'}, step[::-1], 2 - t, 'value'),                 # x 递减
+    ]
+    for kwargs, y, x, kind in cases:
+        details = onset_details(y, x=x, **kwargs)
+        values = onset_diagnosis_values(OnsetPreview(details, resampled=False), kwargs.get('feature', 'value'))
+        label = str(kwargs)
+        assert values['algorithm'] == details.algorithm and values['feature_kind'] == kind, label
+        assert values['resampled'] is False
+        for name in ('x', 'y', 'feature'):
+            assert len(values[name]) == x.size and all(type(v) is float for v in values[name]), (label, name)
+        assert values['x'] == details.x.tolist(), label
+        assert values['onset'] == float(details.onset) and values['detected'] == float(details.detected), label
+        quiet = values['quiet']
+        assert quiet is not None and quiet == sorted(quiet) and set(quiet) == set(details.quiet), label
+        if kind in ('aic', 'levels'):
+            assert values['level'] is None and values['band'] is None, label
+        else:
+            assert values['level'] == details.level, label
+    assert any(isnan(v) for v in onset_diagnosis_values(
+        OnsetPreview(onset_details(step, x=t, **cases[3][0]), resampled=True))['feature'])     # AIC 区间外
+    up = onset_diagnosis_values(OnsetPreview(onset_details(step, x=t, **cases[1][0]), resampled=True))
+    assert up['band'] is not None and up['band'][0] is None and isinstance(up['band'][1], float)
+    assert up['resampled'] is True
+    both = onset_diagnosis_values(OnsetPreview(onset_details(step, x=t, **cases[0][0]), resampled=False))
+    assert both['band'] is not None and all(isinstance(edge, float) for edge in both['band'])
+    noise = onset_diagnosis_values(OnsetPreview(onset_details(step - (t >= 0.6), x=t, algorithm='threshold'),
+                                                resampled=False))
+    assert noise['onset'] is None and noise['detected'] is None and len(noise['feature']) == t.size
+
+
+def test_onset_diagnosis_errors_point_at_fields():
+    """诊断报错交给页面：键、当前语言的完整文字，能对应到参数的给出参数名（长度、百分比按报错里的名字），
+    对应不到的为 None。"""
+    t = np.linspace(0, 2, 801)
+    y = (t >= 0.6) * 1.0
+    cases = [   # (参数, 键, 字段)
+        ({'smooth': -1}, 'compute.onset_length', 'smooth'),
+        ({'algorithm': 'threshold', 'hold': 0}, 'compute.onset_length', 'hold'),
+        ({'quiet': 0}, 'compute.onset_percent', 'quiet'),
+        ({'threshold': 150}, 'compute.onset_percent', 'threshold'),
+        ({'algorithm': 'wavelet', 'h': -1}, 'compute.onset_h', 'h'),
+        ({'algorithm': 'wavelet', 'levels': 0}, 'compute.onset_levels', 'levels'),
+        ({'algorithm': 'wavelet', 'wavelet': 'morl'}, 'compute.onset_wavelet', 'wavelet'),
+        ({'algorithm': 'threshold', 'direction': 'left'}, 'compute.onset_direction', 'direction'),
+        ({'algorithm': 'threshold', 'feature': 'slope'}, 'compute.onset_feature', 'feature'),
+        ({'locate': 'middle'}, 'compute.onset_locate', 'locate'),
+        ({'algorithm': 'cusum'}, 'compute.onset_algorithm', 'algorithm'),
+    ]
+    for kwargs, key, field in cases:
+        try:
+            onset_details(y, x=t, **kwargs)
+        except (PlotlibValueError, PlotlibTypeError) as error:
+            values = onset_diagnosis_error_values(error)
+            assert values == {'key': key, 'message': str(error), 'field': field}, kwargs
+        else:
+            raise AssertionError(kwargs)
+    single = DesktopValueError('error.session.onset_single')
+    assert onset_diagnosis_error_values(single) == {'key': 'error.session.onset_single', 'message': str(single),
+                                                    'field': None}
 
 def adopt(session, dataset):
     """直接把数据集登记成条目（读文件做不出各样品行数、通道数不同的数据集，只在测试里这样做）。"""

@@ -109,8 +109,9 @@ class PreviewColumnItem(TypedDict):
     unit: NotRequired[str]
 
 
-type ComputeParameterValue = str | int | float | bool | None
+type ComputeParameterValue = str | int | float | bool | list[float] | None
 type ComputeMode = Literal["append", "extract"]
+type ComputeX = int | Literal["index"] | None
 
 
 class OperationComputeValues(TypedDict):
@@ -119,7 +120,7 @@ class OperationComputeValues(TypedDict):
     kind: Literal["operation"]
     name: str
     channels: list[int]  # 按用户选择顺序传递。
-    x: int | None
+    x: ComputeX  # 原通道号、从零起的行序号或无需 X。
     params: dict[str, ComputeParameterValue]
 
 
@@ -217,6 +218,30 @@ class ComputePreviewValues(TypedDict):
     rows: list[list[int | float | complex | None]]  # 按行排列，列顺序与表头相同。
     row_count: int  # 完整表格的行数，用来区分已显示和总行数。
     nonfinite: list[ComputeNonfiniteItem]
+
+
+class OnsetDiagnosisValues(TypedDict):
+    """单条起始点诊断，三条数组共用诊断网格，保留源数据行序。"""
+
+    algorithm: str
+    feature_kind: Literal["derivative", "value", "energy", "aic", "levels"]
+    x: list[float]
+    y: list[float]
+    feature: list[float]  # AIC 的搜索区间外为 NaN。
+    resampled: bool
+    quiet: list[float] | None  # 安静段按 X 值从小到大排列。
+    level: float | None
+    band: list[float | None] | None  # 单侧阈值的另一侧为 None。
+    detected: float | None
+    onset: float | None  # 未检出时仍返回可用曲线。
+
+
+class OnsetDiagnosisErrorValues(TypedDict):
+    """就地显示的诊断错误，可定位到登记参数或输入通道。"""
+
+    key: str
+    message: str
+    field: str | None
 
 
 class ResultExportSelection(TypedDict):

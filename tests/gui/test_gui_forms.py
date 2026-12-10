@@ -243,7 +243,8 @@ def test_invalid_values_raise_value_error():
 
 def test_compute_requests_round_trip_through_form_values():
     """计算设置 ↔ 计算表单值：内置计算、单式公式（可带套用通道）、分行公式，样品全部或指定顺序、标题三种写法都原样往返；
-    参数、行、输出、套用通道都按填写顺序；单式公式没用 y 时表单不带 each；不认识的计算方式报错。"""
+    参数、行、输出、套用通道都按填写顺序；单式公式没用 y 时表单不带 each；带通的一对截止频率在表单里是列表、
+    存进设置是元组；不认识的计算方式报错。"""
     requests = [
         ComputeRequest(1, None, OperationStep('normalize', channels=(2, 1))),
         ComputeRequest(2, (3, 0), OperationStep('smooth', channels=(1,), params=(('window', 7),)), title='V 平滑'),
@@ -252,10 +253,16 @@ def test_compute_requests_round_trip_through_form_values():
         ComputeRequest(5, None, FormulaStep('y - first(y)', each=(2, 1))),
         ComputeRequest(6, (0,), FormulaRowsStep((('base', 'first(c1)'), ('d', 'c1 - base')), ('d', 'base')), title=''),
         ComputeRequest(7, None, FormulaRowsStep((('d', 'y - first(y)'),), ('d',), each=(1,))),
+        ComputeRequest(8, None, OperationStep('filter', channels=(1,), x=0,
+                                              params=(('kind', 'bandpass'), ('cutoff', (5.0, 60.0))))),
     ]
     for request in requests:
         values = compute_values(request)
         assert compute_request(values) == request
+    bandpass = compute_values(requests[7])['step']
+    assert bandpass['params']['cutoff'] == [5.0, 60.0]  # type: ignore[typeddict-item]  # 表单里是列表
+    stored = compute_request({**compute_values(requests[7]), 'step': {**bandpass, 'params': {'cutoff': [1.0, 2.0]}}})  # type: ignore[typeddict-item]
+    assert isinstance(stored.step, OperationStep) and stored.step.params == (('cutoff', (1.0, 2.0)),)   # 存成元组
     assert compute_values(requests[1]) == {
         'dataset': 2, 'samples': [3, 0], 'title': 'V 平滑',
         'step': {'kind': 'operation', 'name': 'smooth', 'channels': [1], 'x': None, 'params': {'window': 7}}}

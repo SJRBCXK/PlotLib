@@ -41,6 +41,7 @@ class MainWindow(QMainWindow):
     data_preview_requested = Signal()
     compute_requested = Signal(str)
     compute_operation_requested = Signal(str)
+    onset_requested = Signal()
     plot_form_requested = Signal(str)
 
     def __init__(self):
@@ -151,6 +152,7 @@ class MainWindow(QMainWindow):
         formula = self._add_action(analysis_menu, "compute_formula", ui_text("workspace.compute_formula_action"),
                                    lambda: self.compute_requested.emit("formula"))
         formula.setIconText(ui_text("workspace.compute_formula_shortcut"))
+        self._add_action(analysis_menu, "onset", ui_text("onset.action"), self.onset_requested.emit)
 
         plot_menu = menu_bar.addMenu(ui_text("workspace.menu.plot"))
         self._add_action(

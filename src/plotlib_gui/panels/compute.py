@@ -4,18 +4,18 @@ from collections.abc import Sequence
 from typing import Literal
 
 from PySide6.QtCore import QRegularExpression, QSignalBlocker, Qt, QTimer, Signal
-from PySide6.QtGui import QRegularExpressionValidator
+from PySide6.QtGui import QIntValidator, QRegularExpressionValidator
 from PySide6.QtWidgets import (
-    QAbstractItemView, QDialog, QHBoxLayout, QLineEdit, QMenu, QSizePolicy, QStackedWidget,
+    QAbstractItemView, QDialog, QHBoxLayout, QLabel, QLineEdit, QMenu, QSizePolicy, QStackedWidget,
     QTabWidget, QTextEdit, QVBoxLayout, QWidget,
 )
 
 from plotlib import formula_functions
 from plotlib_gui.i18n import ui_count, ui_text
 from plotlib_gui.panels.data_views import FilteredNumericPreview, _CheckFilterButton
-from plotlib_gui.panels.form_fields import ChoiceField, IntegerField, NumberField
+from plotlib_gui.panels.form_fields import ChoiceField, ComputeXField, IntegerField, NumberField
 from plotlib_gui.panels.formula_editor import FormulaEditor
-from plotlib_gui.theme.item_badge import BADGE_LABEL_ROLE, BadgeLabel, BadgeRowDelegate
+from plotlib_gui.theme.item_badge import BadgeLabel
 from plotlib_gui.theme.qt_theme import (
     ElidedLabel, FormGrid, make_action_button, make_dialog_footer, make_input_row, make_label, make_panel, plain_tooltip,
 )
@@ -25,7 +25,7 @@ from plotlib_gui.view_types import (
     OperationComputeValues, SampleItem,
 )
 
-_OPERATIONS = ("norm", "normalize", "smooth", "derivative", "reduce", "zero", "scale", "integrate", "baseline")
+_OPERATIONS = ("norm", "normalize", "smooth", "derivative", "reduce", "zero", "scale", "integrate", "baseline", "filter")
 _BASELINE_PARAMETERS = {"linear": "points", "modpoly": "degree", "snip": "half_window", "arpls": "lam"}
 _EXAMPLES = (
     "c1 ** 2",
@@ -165,7 +165,8 @@ class ComputeDialog(QDialog):
         self._x.currentIndexChanged.connect(self._draft_changed)
         for name, (_, field) in self._parameters.items():
             if isinstance(field, ChoiceField):
-                field.currentIndexChanged.connect(self._change_operation if name == "algorithm" else self._draft_changed)
+                change = self._change_operation if name in ("algorithm", "kind") else self._draft_changed
+                field.currentIndexChanged.connect(change)
             else:
                 field.textChanged.connect(self._draft_changed)
         self._mode.currentChanged.connect(self._change_mode)
@@ -178,10 +179,7 @@ class ComputeDialog(QDialog):
 
     def _build_operation_tab(self) -> QWidget:
         self._operation = ChoiceField()
-        self._x = ChoiceField()
-        self._x.setObjectName("computeXChannel")
-        self._x_badges = BadgeRowDelegate(self._x)
-        self._x.setItemDelegate(self._x_badges)
+        self._x = ComputeXField()
         self._channels = _CheckFilterButton[int](
             ui_text("data_preview.all_channels"), "data_preview.filter_none_channels", ui_text("compute.channels"),
         )
@@ -201,19 +199,30 @@ class ComputeDialog(QDialog):
         self._baseline_algorithm = ChoiceField(
             [(ui_text(f"compute.baseline_{key}"), key) for key in _BASELINE_PARAMETERS],
         )
+        self._filter_kind = ChoiceField([(ui_text(f"compute.filter_{kind}"), kind)
+                                         for kind in ("lowpass", "highpass", "bandpass")])
+        self._filter_cutoff = NumberField("")
+        self._filter_cutoff_high = NumberField("")
+        filter_order = IntegerField("")
+        filter_order.setValidator(QIntValidator(1, 10, filter_order))
         order, window = QLineEdit(), QLineEdit()
         for field in (order, window):
             field.setValidator(QRegularExpressionValidator(QRegularExpression(r"[+-]?[0-9]+"), field))
-        self._parameters: dict[str, tuple[QWidget, ChoiceField | QLineEdit]] = {}
+        self._parameters: dict[str, tuple[QLabel, ChoiceField | QLineEdit]] = {}
         for name, field in (
             ("method", method), ("how", reduce), ("order", order), ("window", window),
             ("at", reference), ("factor", NumberField("")), ("offset", NumberField("")),
             ("algorithm", self._baseline_algorithm), ("points", IntegerField("")), ("degree", IntegerField("")),
             ("half_window", IntegerField("")), ("lam", NumberField("")),
+            ("kind", self._filter_kind), ("cutoff", self._filter_cutoff),
+            ("cutoff_high", self._filter_cutoff_high), ("filter_order", filter_order),
         ):
             label = make_label(ui_text(f"compute.param_{name}"), "label")
             form.add_row(label, field)
             self._parameters[name] = (label, field)
+        self._filter_hint = make_label(ui_text("compute.filter_units"), "status")
+        self._filter_hint.setWordWrap(True)
+        form.add_span(self._filter_hint)
         return self._tab(form)
 
     def _build_formula_tab(self) -> QWidget:
@@ -328,6 +337,8 @@ class ComputeDialog(QDialog):
         for item in self._operations.values():
             for parameter in item["parameters"]:
                 name = parameter["name"]
+                if item["name"] == "filter" and name == "order":
+                    name = "filter_order"
                 if name in self._parameters and "default" in parameter:
                     _, field = self._parameters[name]
                     value = parameter["default"]
@@ -365,13 +376,7 @@ class ComputeDialog(QDialog):
         choices = {channel["id"]: BadgeLabel(f'c{channel["id"]}', channel["unit"]) for channel in channels}
         self._channels.set_options(choices, reset=True)
         self._channel_order = list(choices)
-        x = self._x.currentData()
-        self._x.set_choices([(ui_text("compute.choose_x"), None), *[(label.text, key) for key, label in choices.items()]],
-                            x if x in choices else None)
-        self._x_badges.fit_badges(choices.values())
-        for row, label in enumerate(choices.values(), start=1):
-            self._x.setItemData(row, label, BADGE_LABEL_ROLE)
-            self._x.setItemData(row, plain_tooltip(label.text), Qt.ItemDataRole.ToolTipRole)
+        self._x.set_channels(choices)
         self._formula_channels = choices
         self._formula_each.set_options(choices, reset=True)
         self._update_channel_menu()
@@ -497,9 +502,15 @@ class ComputeDialog(QDialog):
     def _change_operation(self):
         item = self._operations.get(self._operation.currentData())
         needs_x = item is not None and item["needs_x"]
-        for widget in (self._x, self._x_label, self._x_hint):
+        for widget in (self._x, self._x_label):
             widget.setVisible(needs_x)
+        is_filter = item is not None and item["name"] == "filter"
+        self._x_hint.setVisible(needs_x and not is_filter)
         active = self._active_parameters(item) if item is not None else ()
+        self._filter_hint.setVisible(is_filter)
+        self._parameters["cutoff"][0].setText(ui_text(
+            "compute.param_cutoff_low" if self._filter_kind.currentData() == "bandpass" else "compute.param_cutoff",
+        ))
         for name, (label, field) in self._parameters.items():
             label.setVisible(name in active)
             field.setVisible(name in active)
@@ -511,6 +522,11 @@ class ComputeDialog(QDialog):
         if item["name"] == "baseline":
             active = _BASELINE_PARAMETERS.get(self._baseline_algorithm.currentData())
             return [name for name in names if name in ("algorithm", active)]
+        if item["name"] == "filter":
+            fields = ["kind", "cutoff"]
+            if self._filter_kind.currentData() == "bandpass":
+                fields.append("cutoff_high")
+            return [*fields, "filter_order"]
         return names
 
     def _operation_values(self) -> OperationComputeValues | None:
@@ -542,6 +558,12 @@ class ComputeDialog(QDialog):
                     params[name] = int(field.text())
                 except ValueError:
                     return None
+        if item["name"] == "filter":
+            params["order"] = params.pop("filter_order")
+            if params["kind"] == "bandpass":
+                low, high = params["cutoff"], params.pop("cutoff_high")
+                assert isinstance(low, float) and isinstance(high, float)
+                params["cutoff"] = [low, high]
         return {"kind": "operation", "name": item["name"], "channels": channels, "x": x, "params": params}
 
     def _values(self) -> ComputeFormValues | None:
@@ -599,6 +621,9 @@ class ComputeDialog(QDialog):
         return item["name"] == "baseline" if parts is None else len(parts) > 1
 
     def _sync_controls(self):
+        by_index = self._x.currentData() == "index"
+        self._x_hint.setText(ui_text("compute.x_index_hint" if by_index else "compute.x_hint"))
+        self._filter_hint.setText(ui_text("compute.filter_units_index" if by_index else "compute.filter_units"))
         part_titles = self._uses_part_titles()
         self._title_mode.setVisible(not part_titles)
         self._title.setVisible(not part_titles)
@@ -660,7 +685,7 @@ class ComputeDialog(QDialog):
         step = values["step"]
         if step["kind"] == "operation":
             inputs = set(step["channels"])
-            if step["x"] is not None:
+            if isinstance(step["x"], int):
                 inputs.add(step["x"])
         else:
             assert self._check is not None  # 当前公式只有通过检查才可试算。

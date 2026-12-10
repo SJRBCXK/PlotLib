@@ -123,7 +123,7 @@ X 的有效值须严格单调，可递增或递减，也可不等距。下例先
    [[3.0, 6.0]]
 
 ``zero`` 逐列减去首个有效值、最小值、最大值或平均值。``scale`` 对每个值先乘倍率再加偏移量。
-``integrate`` 用 ``x`` 指定原通道号，沿样品行序做梯形法累积积分。这三个算子都保留原行数。
+``integrate`` 沿样品行序做梯形法累积积分，``x`` 可以是原通道号或 ``'index'``。这三个算子都保留原行数。
 
 .. testcode:: data
 
@@ -203,6 +203,94 @@ X 的有效值须严格单调，可递增或递减，也可不等距。下例先
 自定义组结果可通过 ``merge_groups(..., x=0)`` 附上共同的 X 通道。组内 X 必须等长，
 默认要求对应数值完全一致；有测量精度差异时可显式给 ``rtol``、``atol``。有效行内的 NaN 位置也须对应。
 绘图的分组用法见 :doc:`plotting`。
+
+用行序号作为 X
+--------------
+
+只记录一列信号时，需要 X 的登记算子可显式传入 ``x='index'``。每个样品独立按 ``0, 1, …, n - 1`` 编号，步长为 1。
+求导、积分、基线扣除、滤波和起始点算子也支持直接在数组调用中传入 ``x='index'``。
+公式中用 ``index(y)`` 生成等长的序号，例如 ``lowpass(y, index(y), 0.05)`` 或 ``onset(y, index(y))``。
+按序号时，频率单位为周期/点，长度单位为点。连续有效点的奈奎斯特频率为 0.5；中间缺测时以有效点的平均间隔计算上限。
+检测结果采用零基行序号坐标，有效点触发重采样时也可能落在相邻序号之间。有实际时间或位置通道时，可以选用其坐标进行数值计算。
+
+.. testcode:: data
+
+   import numpy as np
+   from plotlib import DataSet, run_formula, run_operation
+
+   signal_only = DataSet().form_array(np.array([[1.0], [4.0], [7.0]]), ['Signal'], ['V'], 0, repeat_times=1)
+   indexed = run_operation(signal_only, 'derivative', x='index')
+   expression = run_formula(signal_only, 'derivative(c0, index(c0))')
+   print(indexed.data[:, -1].tolist(), indexed.units[-1])
+   print(np.array_equal(indexed.data[:, -1], expression.data[:, -1]))
+
+.. testoutput:: data
+
+   [3.0, 3.0, 3.0] d(V)/d(index)
+   True
+
+滤波与起始点检测
+----------------
+
+登记的 ``filter`` 对选定通道做零相位巴特沃斯滤波，保留原通道并追加结果。
+默认低通。低通和高通指定一个 ``cutoff``，带通以 ``(下限, 上限)`` 指定两个截止频率。
+截止频率使用 X 单位的倒数，X 为秒时输入赫兹。设有效点的平均采样间隔为 Δx，各截止频率须小于 ``0.5 / Δx``。阶数 ``order`` 为 1～10，默认 4。
+数组可以直接传给 :func:`~plotlib.operators.butterworth`，公式里可以写 ``lowpass(y, x, fc)``、
+``highpass(y, x, fc)`` 或 ``bandpass(y, x, f1, f2)``，最后还可以加阶数。
+
+登记的 ``onset`` 对每个所选样品的每个计算通道提取一个起始点，结果沿用 X 的标题与单位，未检出为 NaN。
+数组算子 :func:`~plotlib.operators.onset` 可同时处理多列，:func:`~plotlib.operators.onset_details` 可检查一列的信号、特征和判定点。
+两者都先选择 X 与信号值均有限的点，必要时插值到等距网格。滤波结果再插回原坐标，起始点直接取诊断网格上的坐标。
+下例对低通结果做起始点检测，并用同一列单独生成诊断。
+
+.. testcode:: data
+
+   import numpy as np
+   from plotlib import DataSet, run_formula, run_operation, sample_views, select
+   from plotlib.operators import onset_details
+
+   time = np.linspace(0, 2, 201)
+   signal = 1 - np.exp(-8 * np.maximum(time - 0.55, 0))
+   relaxation = DataSet().form_array(np.column_stack([time, signal]), ['Relaxation'] * 2,
+                                     ['Time (s)', 'Signal (V)'], 0, repeat_times=2)
+   signal_columns = select(relaxation, 'Signal (V)')
+   filtered = run_operation(signal_columns, 'filter', x=0, cutoff=8, units='Filtered signal (V)')
+   onsets = run_operation(select(filtered, 'Filtered signal (V)'), 'onset', x=0)
+   diagnosis = onset_details(next(sample_views(filtered))[2], x=time)
+   print(filtered.data.shape, onsets.data.shape)
+   print(np.isclose(onsets.data[0, 0], diagnosis.onset))
+
+.. testoutput:: data
+
+   (201, 3) (1, 1)
+   True
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 76
+
+   * - 算法
+     - 用法
+   * - ``integral``
+     - 默认的积分百分比法，适合平缓离开基线的弛豫曲线。根据采样率调 ``smooth``、``window`` 与 ``threshold``。
+   * - ``threshold``
+     - 适合有可辨安静段的信号。可给 ``direction``、噪声倍数 ``h`` 和数值、导数或能量特征。
+   * - ``aic``
+     - 适合起点前后方差明显不同的信号。先用积分法粗定，查看诊断 AIC 曲线上的谷底。
+   * - ``wavelet``
+     - 适合阶跃或明显折点。由小波各层的响应定位，可调 ``levels`` 与噪声倍数 ``h``。
+
+要沿样品自己的起始点对齐时间轴，可以用分行公式。``onset(y, x)`` 用积分百分比法，
+也可依次给平滑宽度、分窗宽度和判定阈值，长度用 X 的单位。下例根据滤波信号的起点对齐时间轴，只输出平移后的时间轴。
+
+.. testcode:: data
+
+   aligned = run_formula(filtered, [('t0', 'onset(c2, c0)'), ('t', 'c0 - t0')], outputs=['t'])
+   print(np.isclose(aligned.data[0, -1], -diagnosis.onset))
+
+.. testoutput:: data
+
+   True
 
 用公式生成通道
 --------------

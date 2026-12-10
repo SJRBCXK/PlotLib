@@ -2107,7 +2107,7 @@ def test_workspace_shortcuts_fit_and_share_menu_state(app):
     toolbar = window.quick_toolbar
     assert toolbar.height() == window.catalog_tabs.tabBar().height()
     ordered = toolbar.actions()
-    assert ordered[6].isSeparator()
+    assert [index for index, action in enumerate(ordered) if action.isSeparator()] == [3, 7]
     actions = [action for action in ordered if not action.isSeparator()]
     assert actions == [window._actions[name] for name in (
         "import_data", "data_preview", "new_group", "compute_normalize", "compute_smooth", "compute_formula",
@@ -2159,7 +2159,8 @@ def test_analysis_actions_fit_and_emit_their_calculation(app, monkeypatch):
     assert [item.text() for item in menus] == ["File", "Data", "Groups", "Analysis", "Plot", "View"]
     analysis = menus[3].menu()
     data, formula = window._actions["compute_data"], window._actions["compute_formula"]
-    assert isinstance(analysis, QMenu) and analysis.actions() == [data, formula]
+    onset = window._actions["onset"]
+    assert isinstance(analysis, QMenu) and analysis.actions() == [data, formula, onset]
     assert formula.text() == "Formula…"
     for action in window.quick_toolbar.actions():
         button = window.quick_toolbar.widgetForAction(action)
@@ -2167,9 +2168,12 @@ def test_analysis_actions_fit_and_emit_their_calculation(app, monkeypatch):
 
     requested: list[str] = []
     formulas: list[str] = []
+    onsets: list[bool] = []
     window.compute_operation_requested.connect(requested.append)
     window.compute_requested.connect(formulas.append)
+    window.onset_requested.connect(lambda: onsets.append(True))
     assert not data.isEnabled()
+    assert not onset.isEnabled() and onset not in window.quick_toolbar.actions()
     for name, text in (("compute_normalize", "Normalize…"), ("compute_smooth", "Smooth…"),
                        ("compute_formula", "Formula…")):
         action = window._actions[name]
@@ -2182,8 +2186,214 @@ def test_analysis_actions_fit_and_emit_their_calculation(app, monkeypatch):
     window.set_action_enabled("compute_data", True)
     data.trigger()
     formula.trigger()
+    window.set_action_enabled("onset", True)
+    onset.trigger()
     assert requested == ["normalize", "smooth"]
     assert formulas == ["formula", "operation", "formula"]
+    assert onsets == [True]
+
+
+def test_filter_form_sends_cutoff_shape_for_each_kind(app):
+    """带通传有序的一对截止频率，其他类型只传标量。"""
+    from plotlib_gui.panels.compute import ComputeDialog
+
+    dialog = ComputeDialog()
+    dialog.set_source({"id": 3, "name": "run"}, [{"id": 5, "name": "sample"}],
+                      [{"id": 0, "unit": "s"}, {"id": 2, "unit": "V"}])
+    dialog.set_operations([{"name": "filter", "needs_x": True, "mode": "append", "parameters": [
+        {"name": "kind", "default": "lowpass"}, {"name": "cutoff"}, {"name": "order", "default": 4},
+    ]}])
+    dialog._x.set_value(0)
+    assert dialog._values() is None
+    dialog._filter_cutoff.setText("2.5")
+    for kind, cutoff in (("lowpass", 2.5), ("bandpass", [2.5, 8.0]), ("highpass", 2.5)):
+        dialog._filter_kind.set_value(kind)
+        if kind == "bandpass":
+            assert dialog._values() is None
+            dialog._filter_cutoff_high.setText("8")
+        values = dialog._values()
+        assert values is not None and values["step"]["kind"] == "operation"
+        assert values["step"]["params"] == {"kind": kind, "cutoff": cutoff, "order": 4}
+        assert values["step"]["channels"] == [2]
+
+
+def test_compute_and_onset_default_to_index_on_a_single_channel(app):
+    """单列可直接计算和诊断，序号进请求但不充当输入列。"""
+    from plotlib_gui.panels.compute import ComputeDialog
+    from plotlib_gui.panels.onset import OnsetDialog
+    from plotlib_gui.view_types import DatasetOption, SampleItem
+
+    source: DatasetOption = {"id": 8, "name": "signal.csv"}
+    samples: list[SampleItem] = [{"id": 5, "name": "A"}]
+    channels: list[ChannelItem] = [{"id": 0, "unit": "V"}]
+    compute = ComputeDialog()
+    compute.set_source(source, samples, channels)
+    compute.set_operations([{"name": "filter", "needs_x": True, "mode": "append", "parameters": [
+        {"name": "kind", "default": "lowpass"}, {"name": "cutoff"}, {"name": "order", "default": 4},
+    ]}])
+    compute._filter_cutoff.setText("0.1")
+    assert compute._x.itemData(0) == "index" and compute._x.currentData() == "index"
+    assert compute._filter_hint.text() == ui_text("compute.filter_units_index")
+    values = compute._values()
+    assert values is not None and values["step"]["kind"] == "operation"
+    assert values["step"]["x"] == "index" and values["step"]["channels"] == [0]
+    compute.set_preview(values, {"columns": [{"sample": 5, "channel": 0, "title": "V", "is_result": False},
+                                              {"sample": 5, "channel": 1, "title": "V", "is_result": True}],
+                                 "rows": [[0.0, 0.2]], "row_count": 1, "nonfinite": []})
+    assert [column["channel"] for column in compute._result_preview.visible_columns] == [0, 1]
+    compute._x.set_value(0)
+    assert compute._values() is None and compute._filter_hint.text() == ui_text("compute.filter_units")
+    compute._x.set_value("index")
+    assert compute._values() == values
+
+    onset = OnsetDialog()
+    onset.set_source(source, samples, channels)
+    assert onset._x.itemData(0) == "index" and onset._x.currentData() == "index"
+    assert onset._length_hint.text() == ui_text("onset.length_index")
+    values = onset._diagnosis_values()
+    assert values is not None and values["step"]["kind"] == "operation"
+    assert values["step"]["x"] == "index" and values["step"]["channels"] == [0]
+    onset.set_diagnosis(values, {
+        "algorithm": "integral", "feature_kind": "derivative", "x": [0., 1., 2.], "y": [0., 0., 1.],
+        "feature": [0., 0., 1.], "resampled": False, "quiet": None, "level": None, "band": None,
+        "detected": 2., "onset": 2.,
+    })
+    assert ui_text("compute.x_index") in onset._axes_summary.text()
+    onset._x.set_value(0)
+    assert onset._diagnosis_values() is None
+    onset._x.set_value("index")
+    assert onset._diagnosis_values() == values
+
+
+def test_onset_dialog_separates_diagnosis_and_batch_scope(app):
+    """切换诊断对象保留批量结果，改计算参数时两种预览一同失效。"""
+    from plotlib_gui.panels.onset import OnsetDialog
+    from plotlib_gui.view_types import ComputeFormValues
+
+    dialog = OnsetDialog()
+    dialog.set_source({"id": 8, "name": "run"}, [{"id": 5, "name": "A"}, {"id": 9, "name": "B"}],
+                      [{"id": 0, "unit": "s"}, {"id": 2, "unit": "V"}, {"id": 7, "unit": "A"}])
+    diagnoses: list[ComputeFormValues] = []
+    batches: list[ComputeFormValues] = []
+    dialog.diagnosis_requested.connect(diagnoses.append)
+    dialog.preview_requested.connect(batches.append)
+    dialog._x.set_value(0)
+    dialog._request_diagnosis()
+    dialog._preview_button.click()
+    assert diagnoses[0]["samples"] == [5] and batches[0]["samples"] is None
+    single, batch = diagnoses[0]["step"], batches[0]["step"]
+    assert single["kind"] == "operation" and batch["kind"] == "operation"
+    assert single["channels"] == [2] and batch["channels"] == [2, 7]
+    assert single["params"] == batch["params"] == {
+        "algorithm": "integral", "baseline": None, "smooth": None, "window": None, "quiet": 1.0,
+        "threshold": 5.0, "locate": "departure",
+    }
+    dialog.set_preview(batches[0], {"columns": [], "rows": [], "row_count": 0, "nonfinite": []})
+    dialog._diagnostic_y.set_value(7)
+    dialog._request_diagnosis()
+    assert dialog._create_button.isEnabled()
+    dialog.set_diagnosis_error(diagnoses[0], {"key": "test", "message": "Outdated", "field": "x"})
+    assert dialog._diagnostic_status.text() != "Outdated"
+    dialog.set_diagnosis(diagnoses[-1], {
+        "algorithm": "integral", "feature_kind": "derivative", "x": [3.0, 2.0, 1.0], "y": [0.0, 0.2, 0.8],
+        "feature": [0.0, 0.2, 0.6], "resampled": True, "quiet": [2.5, 3.0], "level": 0.0, "band": [None, 0.25],
+        "detected": 1.0, "onset": 2.0,
+    })
+    assert dialog._chart.feature_axes.get_xlim() == (3.0, 1.0)
+    assert len(dialog._chart.signal_axes.patches) == 1
+    assert list(dialog._chart.signal_axes.lines[-1].get_xdata()) == [2.0, 2.0]
+    assert ui_text("onset.spacing", value="1") in dialog._diagnostic_status.text()
+    assert ui_text("onset.resampled") in dialog._diagnostic_status.text()
+    dialog._algorithm.set_value("wavelet")
+    dialog._request_diagnosis()
+    wavelet = diagnoses[-1]["step"]
+    assert wavelet["kind"] == "operation" and wavelet["params"] == {
+        "algorithm": "wavelet", "baseline": None, "direction": "both", "h": None, "wavelet": "sym4", "levels": 6,
+    }
+    assert not dialog._create_button.isEnabled()
+
+
+def test_onset_view_range_keeps_local_scale_and_stays_out_of_calculation(app):
+    """递减曲线放大短区间时局部缩放 Y，同曲线刷新保留视窗，换曲线恢复全段。"""
+    from plotlib_gui.panels.onset import OnsetDialog
+    from plotlib_gui.view_types import OnsetDiagnosisValues
+
+    dialog = OnsetDialog()
+    dialog.set_source({"id": 8, "name": "relaxation.csv"}, [{"id": 5, "name": "A"}, {"id": 9, "name": "B"}],
+                      [{"id": 0, "unit": "s"}, {"id": 2, "unit": "V"}])
+    dialog._x.set_value(0)
+    dialog._timer.stop()
+    values = dialog._diagnosis_values()
+    assert values is not None
+    diagnosis: OnsetDiagnosisValues = {
+        "algorithm": "integral", "feature_kind": "derivative", "x": [65., 10., 2., 1., 0.],
+        "y": [10000., 500., 3., 2., 1.], "feature": [300., 100., float("nan"), 0., 0.],
+        "resampled": False, "quiet": [1.5, 2.], "level": None, "band": None, "detected": 0., "onset": 1.,
+    }
+    dialog.set_diagnosis(values, diagnosis)
+    signals = []
+    dialog.diagnosis_requested.connect(signals.append)
+    left, right = dialog._range_fields
+    left.setText("0")
+    right.setText("2")
+    right.editingFinished.emit()
+    axes = dialog._chart.feature_axes
+    assert axes.get_xlim() == (2., 0.)
+    assert dialog._chart.signal_axes.get_ylim() == pytest.approx((0.9, 3.1))
+    assert axes.get_ylim()[0] < 0 < axes.get_ylim()[1] < 1
+    assert values == dialog._diagnosis_values() and not signals
+
+    right.setText("-1")
+    right.editingFinished.emit()
+    assert axes.get_xlim() == (2., 0.)
+    assert dialog._range_status.text() == ui_text("onset.range_invalid")
+    right.setText("2")
+    right.editingFinished.emit()
+    dialog._algorithm.set_value("aic")
+    updated = dialog._diagnosis_values()
+    assert updated is not None
+    dialog.set_diagnosis(updated, {**diagnosis, "algorithm": "aic"})
+    assert axes.get_xlim() == (2., 0.)
+    dialog._focus_onset.click()
+    high, low = axes.get_xlim()
+    assert 0 <= low < 1 < high < 10
+    dialog._full_range.click()
+    assert not left.text() and not right.text() and axes.get_xlim() == (65., 0.)
+    assert dialog._chart.signal_axes.get_ylim()[1] > 10000
+
+    left.setText("0")
+    right.setText("2")
+    right.editingFinished.emit()
+    dialog._diagnostic_sample.set_value(9)
+    switched = dialog._diagnosis_values()
+    assert switched is not None
+    dialog.set_diagnosis(switched, {**diagnosis, "onset": None})
+    assert axes.get_xlim() == (65., 0.) and not left.text() and not right.text()
+    assert not dialog._focus_onset.isEnabled() and not signals
+
+
+def test_onset_source_title_and_error_field_remain_visible_at_compact_size(app):
+    """缩放保留来源名称，展开高级参数的诊断错误会滚到对应输入。"""
+    from plotlib_gui.panels.onset import OnsetDialog
+
+    dialog = OnsetDialog()
+    apply_theme(dialog)
+    name = "relaxation.csv"
+    dialog.set_source({"id": 8, "name": name}, [{"id": 5, "name": "A"}],
+                      [{"id": 0, "unit": "s"}, {"id": 2, "unit": "V"}])
+    dialog.show()
+    dialog.resize(dialog.minimumSize())
+    app.processEvents()
+    assert dialog._source.text() == name
+    dialog._x.set_value(0)
+    values = dialog._diagnosis_values()
+    assert values is not None
+    dialog.set_diagnosis_error(values, {"key": "compute.onset_percent", "message": "Invalid quiet share", "field": "quiet"})
+    app.processEvents()
+    field = dialog._fields["integral"]["quiet"]
+    viewport = dialog._settings_scroll.viewport()
+    position = field.mapTo(viewport, field.rect().center())
+    assert field.isVisible() and viewport.rect().contains(position)
 
 
 def test_new_group_entries_open_workbench_directly(app):

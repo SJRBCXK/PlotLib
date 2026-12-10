@@ -273,13 +273,15 @@ def compute_request(values: ComputeFormValues) -> ComputeRequest:
     """将草稿转为计算请求，保留样品、通道、参数、公式各行、输出和套用通道的顺序。
 
     公式原文原样带入。None 表示全部样品、自动标题或没有套用通道，空标题由空字符串表示。
+    参数里的列表（如带通的一对截止频率）存成元组，设置保持不可变。
     这里只转换数据结构，参数值和公式在计算时校验。
     """
     step = values['step']
     computed: OperationStep | FormulaStep | FormulaRowsStep
     if step['kind'] == 'operation':
         computed = OperationStep(name=step['name'], channels=tuple(step['channels']), x=step['x'],
-                                 params=tuple(step['params'].items()))
+                                 params=tuple((name, tuple(value) if isinstance(value, list) else value)
+                                              for name, value in step['params'].items()))
     elif step['kind'] == 'formula':
         each = step.get('each')
         computed = FormulaStep(text=step['text'], each=None if each is None else tuple(each))
@@ -296,12 +298,14 @@ def compute_request(values: ComputeFormValues) -> ComputeRequest:
 
 
 def compute_values(request: ComputeRequest) -> ComputeFormValues:
-    """从已记录的计算请求恢复界面草稿，保留自动标题与显式空标题的区别；单式公式没有套用通道时不带 ``each``。"""
+    """从已记录的计算请求恢复界面草稿，保留自动标题与显式空标题的区别；单式公式没有套用通道时不带 ``each``；
+    参数里的元组转回列表。"""
     step = request.step
     form_step: OperationComputeValues | FormulaComputeValues | FormulaRowsComputeValues
     if isinstance(step, OperationStep):
         form_step = {'kind': 'operation', 'name': step.name, 'channels': list(step.channels), 'x': step.x,
-                     'params': dict(step.params)}
+                     'params': {name: list(value) if isinstance(value, tuple) else value
+                                for name, value in step.params}}
     elif isinstance(step, FormulaStep):
         form_step = {'kind': 'formula', 'text': step.text}
         if step.each is not None:

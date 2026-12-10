@@ -13,7 +13,8 @@ dependencies = [
     "pandas",
     "openpyxl",   # Dataloader 读取 .xlsx（pandas.read_excel 的引擎）
     "xlrd",       # Dataloader 读取旧版 Excel .xls（openpyxl 不支持 .xls）
-    "scipy",      # 计算：基线扣除的 arPLS（稀疏矩阵求解），以及 scripts/eis_bode.py 的寻峰
+    "scipy",      # 计算：基线扣除的 arPLS（稀疏矩阵求解）、滤波、起始点检测的平滑，以及 scripts/eis_bode.py 的寻峰
+    "PyWavelets", # 计算：起始点检测的小波算法（平稳小波变换；SciPy 新版已删掉 scipy.signal.cwt）
 ]
 
 # 可选依赖：pip install -e ".[interactive]" / pip install -e ".[test]"，可组合：".[interactive,gui]"

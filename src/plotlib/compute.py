@@ -32,8 +32,8 @@ from .errors import PlotlibKeyError, PlotlibTypeError, PlotlibValueError
 from .group import Group
 from .i18n import tr
 # 算子写在 operators.py，这里导入后登记；`from plotlib.compute import normalize` 等写法照旧可用
-from .operators import (_as_table, _corrected_and_baseline, baseline, derivative, integrate, norm, normalize, scale,
-                        smooth, zero)
+from .operators import (OnsetDetails, _as_table, _corrected_and_baseline, baseline, butterworth, derivative,
+                        integrate, norm, normalize, onset, onset_details, scale, smooth, zero)
 from .selection import Selection, select
 
 
@@ -44,7 +44,7 @@ from .selection import Selection, select
 #   四、汇总            一列数值 → 一个数（reduce_values 等，分组汇总、柱状图共用）
 #   五、按组汇总        reduce_groups
 #   六、逐样品汇总      reduce_columns（其余算子在 operators.py：norm、normalize、smooth、zero、derivative、
-#                       scale、integrate、baseline，这里导入后登记）
+#                       scale、integrate、baseline、butterworth、onset，这里导入后登记）
 #   七、登记内置计算    每个内置计算一行 register_operation
 # 加一个内置计算：在 operators.py 末尾写算子（报错文案进 messages/），再到第七节加一行登记。
 
@@ -660,7 +660,7 @@ def operations() -> Mapping[str, OperationSpec]:
     return MappingProxyType(dict(_OPERATIONS))
 
 
-def run_operation(sel: Selection | DataSet, name: str, /, *, x: int | None = None,
+def run_operation(sel: Selection | DataSet, name: str, /, *, x: int | Literal['index'] | None = None,
                   units: str | Iterable[str] | None = None, **params) -> DataSet:
     """
     按登记名对选区里的每个样品做计算，结果组成新的数据集，原数据集不变。
@@ -675,9 +675,10 @@ def run_operation(sel: Selection | DataSet, name: str, /, *, x: int | None = Non
         选区；直接给数据集等于选全部列。
     name : str
         登记名，见 `operations`。
-    x : int, optional
-        x 的通道号（原数据集里的），需要 x 的计算必须给，不需要的不能给。x 不必在选区里；
-        选区里有它时，它本身不参与计算。
+    x : int or 'index', optional
+        仅为需要 X 的算子指定此参数。使用原通道号时，X 取自源数据集，所选的同号通道从 Y 输入中剔除。
+        使用 ``'index'`` 时为每个样品单独生成从 0 起、步长为 1 的序号数组，选区内各通道均可参与计算。
+        算子在两种模式下都接收数组，序号模式的自动标题用 ``index`` 替换模板中的 ``{x}``。
     units : str or iterable of str, optional
         结果列标题，可含物理单位。显式传入时优先于算子返回的标题；未传入时先用算子给的标题，再用登记模板。
     **params
@@ -686,7 +687,7 @@ def run_operation(sel: Selection | DataSet, name: str, /, *, x: int | None = Non
     Returns
     -------
     DataSet
-        新数据集，归并方式按登记的 *mode*。
+        新数据集。登记为追加模式时保留所选样品的原通道并追加结果，提取模式只保留结果列。
 
     Raises
     ------
@@ -694,7 +695,7 @@ def run_operation(sel: Selection | DataSet, name: str, /, *, x: int | None = Non
         *name* 没有登记；需要 x 却没给，或不需要却给了；某个样品没有 x 通道；选区里除了 x 没有别的通道；
         *units* 个数不对；登记了 *parts* 的算子未返回约定的列数。
     TypeError
-        *x* 不是整数通道号；*params* 里有算子不认识的参数或缺了必需的参数。
+        *x* 既不是整数通道号也不是 ``'index'``；*params* 里有算子不认识的参数或缺了必需的参数。
 
     Examples
     --------
@@ -704,6 +705,9 @@ def run_operation(sel: Selection | DataSet, name: str, /, *, x: int | None = Non
     >>> output = run_operation(select(data, 'V'), 'derivative', x=0, units='V/s')
     >>> output.units, output.data[:, -1].tolist()
     (['t (s)', 'V', 'V/s'], [2.0, 2.0, 2.0])
+    >>> by_row = run_operation(select(data, 'V'), 'derivative', x='index')    # 没有 x 列时按行序号
+    >>> by_row.units[-1], by_row.data[:, -1].tolist()
+    ('d(V)/d(index)', [2.0, 3.0, 4.0])
     """
     spec = _OPERATIONS.get(name) if isinstance(name, str) else None
     if spec is None:
@@ -712,8 +716,9 @@ def run_operation(sel: Selection | DataSet, name: str, /, *, x: int | None = Non
         raise PlotlibValueError('compute.operation_x_missing', name=name)
     if not spec.needs_x and x is not None:
         raise PlotlibValueError('compute.operation_x_unused', name=name)
-    if x is not None and not _is_index(x):
-        raise PlotlibTypeError('compute.x_type', value=x)
+    by_row = isinstance(x, str) and x == 'index'
+    if x is not None and not by_row and not _is_index(x):
+        raise PlotlibTypeError('compute.operation_x_type', value=x)
     _check_params(spec, params)
     units = _frozen_units(units)
     sel = _checked_selection(sel)
@@ -725,7 +730,10 @@ def run_operation(sel: Selection | DataSet, name: str, /, *, x: int | None = Non
             raise PlotlibValueError('compute.operation_no_channels', name=name, sample=view.id, channel=x)
         kwargs = dict(params)
         x_unit = ''
-        if x is not None:
+        if by_row:                                              # 行序号：每个样品按自己的行数编号
+            kwargs['x'] = np.arange(view.values.shape[0], dtype=np.float64)
+            x_unit = 'index'
+        elif x is not None:
             position = source.column_positions.get((view.id, int(x)))
             if position is None:
                 raise PlotlibValueError('compute.x_missing', sample=view.id, channel=x)
@@ -1163,3 +1171,5 @@ register_operation('scale', scale, needs_x=False, mode='append', units='{y}')
 register_operation('integrate', integrate, needs_x=True, mode='append', units='∫({y})d({x})')
 register_operation('baseline', _corrected_and_baseline, needs_x=True, mode='append',
                    units=('{y}', 'baseline({y})'), parts=('corrected', 'baseline'))
+register_operation('filter', butterworth, needs_x=True, mode='append', units='{y}', label_param='kind')
+register_operation('onset', onset, needs_x=True, mode='extract', units='{x}')

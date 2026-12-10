@@ -33,6 +33,7 @@ from plotlib_gui.main_window import MainWindow
 from plotlib_gui.panels.bar_plot_form import BarPlotForm
 from plotlib_gui.panels.collect import CollectWizard
 from plotlib_gui.panels.compute import ComputeDialog
+from plotlib_gui.panels.onset import OnsetDialog
 from plotlib_gui.panels.curve_plot_form import CurvePlotForm
 from plotlib_gui.panels.data_views import DataPreview, SampleTable
 from plotlib_gui.panels.data_views import _CheckFilterButton
@@ -84,6 +85,8 @@ _PREVIEWS = (
     ("collect", "collect-raw-files", CollectWizard),
     ("analysis-shortcuts", "analysis-shortcuts", None),
     ("compute-operation", "compute-operation", ComputeDialog),
+    ("compute-filter", "compute-filter", ComputeDialog),
+    ("onset", "onset", OnsetDialog),
     ("compute-formula", "compute-formula", ComputeDialog),
     ("compute-formula-rows", "compute-formula-rows", ComputeDialog),
     ("compute-error", "compute-error", ComputeDialog),
@@ -345,6 +348,25 @@ def _capture_variants(window: MainWindow, state: str, capture: Callable[[str, QW
         dialog.set_operation("baseline")
         dialog._preview_button.click()
         capture("compute-baseline", dialog)
+    elif state == "compute-filter":
+        dialog = _child(window, ComputeDialog)
+        dialog._x.set_value("index")
+        dialog._channels.set_selected([1])
+        dialog._preview_button.click()
+        capture("compute-filter-index", dialog)
+    elif state == "onset":
+        dialog = _child(window, OnsetDialog)
+        dialog._focus_onset.click()
+        capture("onset-focus", dialog)
+        dialog._preview_button.click()
+        capture("onset-results", dialog)
+        dialog._tabs.setCurrentIndex(0)
+        dialog._x.set_value("index")
+        dialog._channels.set_selected([1])
+        dialog._timer.stop()
+        dialog._request_diagnosis()
+        dialog._focus_onset.click()
+        capture("onset-index", dialog)
     elif state == "compute-formula-rows":
         dialog = _child(window, ComputeDialog)
         sheet = dialog._formula_editor
@@ -498,7 +520,7 @@ def _render_previews(app: QApplication, output: Path, *, compact: bool, scale: i
             if compact and state in ("curve-schemes", "bar-schemes"):
                 minimum = widget.minimumSizeHint().expandedTo(widget.minimumSize())
                 widget.resize(minimum.width(), max(minimum.height(), 480))
-            elif compact and state in ("compute-formula", "compute-formula-rows", "compute-error"):
+            elif compact and state in ("compute-formula", "compute-formula-rows", "compute-error", "compute-filter", "onset"):
                 widget.resize(widget.minimumSize())
             elif compact and state in ("appearance", "data-preview", "derive", "collect", "error-details", "group-workbench",
                                        "edit-batch", "edit-bar-batch", "edit-figure", "edit-bar-figure",

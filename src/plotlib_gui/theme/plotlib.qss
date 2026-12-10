@@ -901,6 +901,9 @@ QLabel[role="formulaHeading"] { color: #94a3b8; }
 QLabel[role="formulaEqual"] { color: #64748b; }
 QTextEdit#formulaInput[invalid="true"] { color: #9f2d20; placeholder-text-color: #9f2d20; }
 QPushButton#formulaOutputs[invalid="true"] { border-bottom-color: #9f2d20; }
+QDialog#onsetDialog QLineEdit[invalid="true"],
+QDialog#onsetDialog QComboBox[invalid="true"],
+QDialog#onsetDialog QPushButton[invalid="true"] { border-bottom-color: #9f2d20; }
 
 QToolButton#formulaRowAction {
     background: transparent;

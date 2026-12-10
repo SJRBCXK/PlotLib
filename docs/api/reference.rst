@@ -108,6 +108,10 @@ API 参考
    operators.scale
    operators.integrate
    operators.baseline
+   operators.butterworth
+   operators.onset
+   operators.onset_details
+   operators.OnsetDetails
    reduce_groups
    run_operation
    operations
@@ -120,6 +124,9 @@ API 参考
 :func:`run_formula` 支持单式、分行和逐通道套用，按请求顺序向每个样品追加结果列。
 :func:`parse_formula` 可在计算前检查表达式、分行引用和输出变量。用 :func:`formula_functions`
 查看支持的函数及其参数个数范围。示例见 :doc:`data`。
+
+公式函数 ``index(y)`` 生成与 ``y`` 等长的行序号，按样品从 0 开始。将它作为 X，可对单列信号求导、积分、滤波或检测起始点。
+例如 ``derivative(c0, index(c0))`` 或 ``onset(c0, index(c0))``。
 
 .. autosummary::
    :toctree: generated

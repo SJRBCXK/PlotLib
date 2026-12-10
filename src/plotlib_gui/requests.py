@@ -135,15 +135,17 @@ class OperationStep:
         登记名，如 ``'normalize'``、``'derivative'``。
     channels : tuple of int
         参与计算的通道（原通道号），按这个顺序交给计算。
-    x : int or None
-        x 的通道号，需要 x 的计算（如求导）才给。
+    x : int, 'index' or None
+        X 来源。整数为原通道号，``'index'`` 为每个样品从 0 起、步长为 1 的行序号。
+        None 用于无需 X 的算子。
     params : tuple of (str, object)
-        交给计算的参数，如 ``(('window', 5),)``；值只用数、字符串这类能写进工程文件的东西。
+        按表单顺序保存的算子参数，如 ``(('window', 5),)``。表单中的列表型参数保存为元组，
+        例如带通滤波的一对截止频率，便于随派生记录保留同一份计算设置。
     """
 
     name: str
     channels: tuple[int, ...]
-    x: int | None = None
+    x: int | Literal['index'] | None = None
     params: tuple[tuple[str, Any], ...] = ()
 
 

@@ -585,6 +585,8 @@ def test_compute_dataset_registers_a_child_like_the_library(tmp_path):
          lambda: run_operation(Selection(parent, positions(parent, (2, 0), (1, 2))), 'normalize')),
         (ComputeRequest(1, None, OperationStep('derivative', channels=(1,), x=0)),
          lambda: run_operation(Selection(parent, positions(parent, every, (1,))), 'derivative', x=0)),
+        (ComputeRequest(1, None, OperationStep('derivative', channels=(0, 1), x='index')),        # 按行序号
+         lambda: run_operation(Selection(parent, positions(parent, every, (0, 1))), 'derivative', x='index')),
         (ComputeRequest(1, (1,), OperationStep('smooth', channels=(2,), params=(('window', 3),)), title='I 平滑'),
          lambda: run_operation(Selection(parent, positions(parent, (1,), (2,))), 'smooth', window=3, units='I 平滑')),
         (ComputeRequest(1, None, OperationStep('reduce', channels=(1, 2), params=(('how', 'max'),))),
@@ -709,6 +711,85 @@ def test_compute_failures_leave_session_unchanged(tmp_path):
                 action(request)
             assert (list(session.datasets), heard) == ([1], []), (request, action.__name__)
     assert session.compute_dataset(ComputeRequest(1, None, normalize)) == 2          # 失败没有占用编号
+
+
+def onset_dataset():
+    """三个样品，通道 0 是 x（秒）、通道 1 是 0.6 s 起的阶跃加噪声、通道 2 是同一阶跃的两倍：
+    样品 0 等距；样品 1 的 x 等距、y 中间缺 10 个点（剩下的点不等距）；样品 2 的 x 本身不等距。"""
+    rng = np.random.default_rng(0)
+    even = np.linspace(0, 2, 401)
+    uneven = np.sort(np.concatenate([[0.0, 2.0], rng.uniform(0, 2, 399)]))
+    dataset = DataSet()
+    for sample, x in enumerate((even, even, uneven)):
+        y = (x >= 0.6) + 0.02 * rng.standard_normal(x.size)
+        if sample == 1:
+            y[100:110] = np.nan
+        dataset.expandata(DataSet().form_array(np.column_stack([x, y, 2 * y]), [f'S{sample}'] * 3,
+                                               ['t (s)', 'V', 'W'], sample, repeat_times=3))
+    return dataset
+
+
+def test_preview_onset_matches_batch_without_touching_session():
+    """对照相同样品和通道的诊断与批量起点，核对缺测或不等距坐标触发的插值标记。
+
+    按零基序号计算时，通道 0 仍可作为 Y。所有试算均应保留原有数据目录和通知状态。
+    """
+    session = Session()
+    heard = []
+    dataset_id = adopt(session, onset_dataset())
+    session.subscribe(lambda topic, item_id: heard.append((topic, item_id)))
+    params = (('algorithm', 'threshold'),)
+    batch = session.preview_compute(ComputeRequest(dataset_id, None, OperationStep('onset', (1, 2), x=0, params=params)))
+    for sample, resampled in ((0, False), (1, True), (2, True)):
+        for channel in (1, 2):
+            preview = session.preview_onset(
+                ComputeRequest(dataset_id, (sample,), OperationStep('onset', (channel,), x=0, params=params)))
+            # 提取结果的通道从 0 重新编号，按输入通道的顺序：源通道 1、2 → 结果通道 0、1
+            expected = batch.dataset.data[0, batch.dataset.column_positions[(sample, channel - 1)]]
+            assert preview.details.onset == expected and abs(expected - 0.6) <= 0.02, (sample, channel)
+            assert preview.details.algorithm == 'threshold'
+            assert preview.resampled is resampled, (sample, channel)
+    by_row = (('algorithm', 'threshold'),)                    # 按行序号：通道 0 也能当计算通道
+    rows = session.preview_compute(ComputeRequest(dataset_id, (0,), OperationStep('onset', (0, 1), x='index',
+                                                                                 params=by_row)))
+    preview = session.preview_onset(ComputeRequest(dataset_id, (0,), OperationStep('onset', (1,), x='index',
+                                                                                    params=by_row)))
+    assert preview.details.onset == rows.dataset.data[0, rows.dataset.column_positions[(0, 1)]]
+    assert abs(preview.details.onset - 120) <= 4 and preview.resampled is False     # 0.6 s × 200 点/s
+    assert session.preview_onset(ComputeRequest(dataset_id, (0,), OperationStep('onset', (0,), x='index'))) is not None
+    assert (heard, sorted(session.datasets)) == ([], [dataset_id])
+
+
+def test_preview_onset_checks_the_single_curve():
+    """诊断只看一条曲线：样品不写（全部）或不止一个、通道不止一个、算子不是 onset、没给 x、通道就是 x，
+    都报 error.session.onset_single；样品、通道、x 不存在或类型不对同批量计算；参数写错报库的错误。"""
+    session = Session()
+    dataset_id = adopt(session, onset_dataset())
+    onset_step = OperationStep('onset', (1,), x=0)
+    failures = [   # (设置, 错误类型, 键)
+        (ComputeRequest(dataset_id, None, onset_step), ValueError, 'error.session.onset_single'),
+        (ComputeRequest(dataset_id, (0, 1), onset_step), ValueError, 'error.session.onset_single'),
+        (ComputeRequest(dataset_id, (0,), OperationStep('onset', (1, 2), x=0)), ValueError,
+         'error.session.onset_single'),
+        (ComputeRequest(dataset_id, (0,), OperationStep('normalize', (1,))), ValueError, 'error.session.onset_single'),
+        (ComputeRequest(dataset_id, (0,), FormulaStep('c1')), ValueError, 'error.session.onset_single'),
+        (ComputeRequest(dataset_id, (0,), OperationStep('onset', (1,))), ValueError, 'error.session.onset_single'),
+        (ComputeRequest(dataset_id, (0,), OperationStep('onset', (0,), x=0)), ValueError,
+         'error.session.onset_single'),
+        (ComputeRequest(dataset_id, (7,), onset_step), ValueError, 'error.session.samples_missing'),
+        (ComputeRequest(dataset_id, (0,), OperationStep('onset', (5,), x=0)), ValueError,
+         'error.session.channels_missing'),
+        (ComputeRequest(dataset_id, (0,), OperationStep('onset', (1,), x=5)), ValueError,
+         'error.session.channels_missing'),
+        (ComputeRequest(dataset_id, (0,), OperationStep('onset', (1,), x=True)), TypeError,  # type: ignore[arg-type]
+         'error.session.channel_id_type'),
+        (ComputeRequest(dataset_id, (0,), OperationStep('onset', (1,), x=0, params=(('smooth', -1),))), ValueError,
+         'compute.onset_length'),
+    ]
+    for request, error, key in failures:
+        with pytest.raises(error) as caught:
+            session.preview_onset(request)
+        assert getattr(caught.value, 'key', None) == key, (request, str(caught.value))
 
 
 def test_batch_redraws_with_groups_at_plot_time(tmp_path):

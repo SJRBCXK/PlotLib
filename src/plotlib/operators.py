@@ -11,6 +11,8 @@ array([[-1.  ],
 """
 import math
 import warnings
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
 
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
@@ -281,8 +283,9 @@ def derivative(values, *, x) -> np.ndarray:
     ----------
     values : array_like
         二维数组（行 × 列）；一维数组当一列，结果也是一维。
-    x : array_like
+    x : array_like or 'index'
         一维，长度等于行数；去掉 NaN 后至少 2 个值，且严格单调（递增或递减都行，隔着 NaN 也不能折返）。
+        写 ``'index'`` 时按行序号 0, 1, …（步长 1）。
 
     Returns
     -------
@@ -294,7 +297,7 @@ def derivative(values, *, x) -> np.ndarray:
     ValueError
         不到 2 行；*x* 不是一维、长度与行数不匹配、有效值不到 2 个、有重复值或不单调；*values* 不是一维或二维。
     TypeError
-        *x* 是复数。
+        *x* 是复数，或写成 ``'index'`` 以外的字符串。
 
     Examples
     --------
@@ -377,7 +380,11 @@ def scale(values, *, factor: float = 1.0, offset: float = 0.0) -> np.ndarray:
 
 
 def _as_x(x, rows: int, name: str) -> np.ndarray:
-    """算子的 x：一维实数、长度等于行数，至少双精度。"""
+    """算子的 x：一维实数、长度等于行数，至少双精度；``'index'`` 是行序号 0, 1, …, rows − 1。"""
+    if isinstance(x, str):
+        if x != 'index':
+            raise PlotlibTypeError('compute.x_text', name=name, value=x)
+        return np.arange(rows, dtype=np.float64)
     x = np.asarray(x)
     if x.ndim != 1 or x.shape[0] != rows:
         raise PlotlibValueError('compute.x_shape', name=name, rows=rows, shape=x.shape)
@@ -399,8 +406,8 @@ def integrate(values, *, x) -> np.ndarray:
     ----------
     values : array_like
         二维数组（行 × 列）；一维数组当一列，结果也是一维。
-    x : array_like
-        一维实数数组，长度等于行数。
+    x : array_like or 'index'
+        一维实数数组，长度等于行数。写 ``'index'`` 时按行序号 0, 1, …（步长 1）。
 
     Returns
     -------
@@ -412,7 +419,7 @@ def integrate(values, *, x) -> np.ndarray:
     ValueError
         *x* 不是一维或长度不等于行数；*values* 不是一维或二维。
     TypeError
-        *x* 是复数。
+        *x* 是复数，或写成 ``'index'`` 以外的字符串。
 
     Examples
     --------
@@ -453,8 +460,8 @@ def baseline(values, *, x, algorithm: str = 'modpoly', points: int = 5, degree: 
     ----------
     values : array_like
         二维数组（行 × 列），只收实数；一维数组当一列，结果也是一维。
-    x : array_like
-        一维实数数组，长度等于行数。``'linear'``、``'modpoly'`` 按 x 拟合。
+    x : array_like or 'index'
+        一维实数数组，长度等于行数；写 ``'index'`` 时按行序号 0, 1, …（步长 1）。``'linear'``、``'modpoly'`` 按 x 拟合。
         ``'snip'``、``'arpls'`` 将保留的点等距处理，x 用于筛选有效行。
     algorithm : {'linear', 'modpoly', 'snip', 'arpls'}, default: 'modpoly'
         - ``'linear'``：端点直线。开头、末尾各 *points* 个有效点的平均连成直线，适合基线大致平直的数据；
@@ -484,7 +491,7 @@ def baseline(values, *, x, algorithm: str = 'modpoly', points: int = 5, degree: 
     ValueError
         *algorithm* 不认识；所选算法的参数超出范围；*x* 不是一维或长度不等于行数；*values* 不是一维或二维。
     TypeError
-        所选算法的参数类型不对（整数参数不收 ``bool`` 和小数）；*values* 或 *x* 是复数。
+        所选算法的参数类型不对（整数参数不收 ``bool`` 和小数）；*values* 或 *x* 是复数；*x* 写成 ``'index'`` 以外的字符串。
 
     Examples
     --------
@@ -624,3 +631,875 @@ def _corrected_and_baseline(values, *, x, algorithm: str = 'modpoly', points: in
     with np.errstate(over='ignore', invalid='ignore'):
         corrected = data - found
     return np.stack([corrected, found], axis=2).reshape(data.shape[0], data.shape[1] * 2)   # 0 行时列数也要写明
+
+
+# ── 滤波 ──────────────────────────────────────
+_FILTER_KINDS = ('lowpass', 'highpass', 'bandpass')
+_FILTER_MAX_ORDER = 10
+_UNIFORM_RTOL = 1e-6        # 相邻 x 的间隔和平均间隔差得比这小时算等距，直接滤波、不插值
+
+
+def butterworth(values, *, x, kind: str = 'lowpass', cutoff: float | np.floating | Sequence[float] | np.ndarray,
+                order: int | np.integer = 4) -> np.ndarray:
+    """
+    逐列做零相位巴特沃斯滤波，行数不变。
+
+    用 `scipy.signal.butter` 设计二阶节滤波器，再用 `scipy.signal.sosfiltfilt` 正反各滤一遍。
+    双向滤波抵消相位偏移，分贝衰减为单向的两倍。两端各用「有效点数减一」个点做奇对称延拓，以减轻边缘瞬态。
+    截止频率按 X 的单位换算。X 以秒计时频率用 Hz，以毫秒计时频率用 kHz。
+
+    每列只用 x 和 y 都有限的行，其余行结果为 NaN；有效点不到 2 个的列整列为 NaN。
+    采样间隔取有效 x 的平均间隔；间隔不均匀（相对差超过 1e-6）时，先线性插值到同样点数的等距网格，
+    滤完再插值回原来的 x。插值会带来误差，信号每个周期的点数越少误差越大。复数的实部、虚部分开滤。
+
+    Parameters
+    ----------
+    values : array_like
+        二维数组（行 × 列）；一维数组当一列，结果也是一维。
+    x : array_like or 'index'
+        一维实数数组，长度等于行数；有限值要严格单调（递增或递减都行，隔着无效值也不能折返）。
+        写 ``'index'`` 时按行序号 0, 1, …（步长 1），截止频率的单位为周期/点。连续有效点的奈奎斯特频率为 0.5；
+        信号中间缺测时，仍按保留下来的行序号计算平均间隔和上限。
+    kind : {'lowpass', 'highpass', 'bandpass'}, default: 'lowpass'
+        低通保留截止频率以下，高通保留以上，带通保留两个截止频率之间。
+    cutoff : float or sequence of float
+        截止频率（按单向滤波的 -3 dB 点定义），单位为 X 单位的倒数。低通和高通给一个正数。
+        带通给长度为 2 的一维列表、元组或数组，顺序为 ``(下限, 上限)``。下限须小于上限，各频率须小于奈奎斯特频率。
+    order : int, default: 4
+        阶数，1～10。阶数越高过渡带越陡，两端的过渡也越长。
+
+    Returns
+    -------
+    numpy.ndarray
+        和 *values* 形状相同。
+
+    Raises
+    ------
+    ValueError
+        *kind* 不认识；*cutoff* 不是正的有限数，带通的下限不小于上限，不低于某列的奈奎斯特频率，
+        或低到滤波器在数值上算不出来（约为奈奎斯特频率的 1e-9，这时先降采样）；*order* 超出 1～10；
+        *x* 不是一维、长度与行数不匹配或不单调；*values* 不是一维或二维。
+    TypeError
+        *cutoff* 的个数或类型不对；*order* 不是整数（不收 ``bool`` 和小数）；*x* 是复数，
+        或写成 ``'index'`` 以外的字符串。
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from plotlib.operators import butterworth
+    >>> t = np.linspace(0, 2, 2001)                                  # 秒，1 ms 一个点
+    >>> slow, fast = np.sin(2 * np.pi * t), np.sin(2 * np.pi * 50 * t)
+    >>> kept = butterworth(slow + fast, x=t, cutoff=10)               # 低通 10 Hz，去掉 50 Hz
+    >>> bool(np.abs(kept - slow).max() < 1e-3)
+    True
+    >>> by_row = butterworth(slow + fast, x='index', cutoff=0.01)    # 10 Hz × 0.001 s/点
+    >>> np.allclose(by_row, kept)
+    True
+    """
+    if not isinstance(kind, str) or kind not in _FILTER_KINDS:
+        raise PlotlibValueError('compute.filter_kind', value=kind, choices=list(_FILTER_KINDS))
+    edges = _filter_edges(kind, cutoff)
+    if not _is_index(order):
+        raise PlotlibTypeError('compute.filter_order', value=order, limit=_FILTER_MAX_ORDER)
+    if not 1 <= order <= _FILTER_MAX_ORDER:
+        raise PlotlibValueError('compute.filter_order', value=order, limit=_FILTER_MAX_ORDER)
+    data, flat = _as_table(values, 'butterworth')
+    x = _as_x(x, data.shape[0], 'butterworth')
+    steps = np.diff(x[np.isfinite(x)])                          # 先去掉无效值再看相邻：隔着无效值折返也算
+    if steps.size and not ((steps > 0).all() or (steps < 0).all()):
+        raise PlotlibValueError('compute.filter_x_monotonic')
+    result = np.full(data.shape, np.nan, dtype=np.result_type(data.dtype, np.float64))
+    for column in range(data.shape[1]):
+        valid = np.isfinite(data[:, column]) & np.isfinite(x)
+        if valid.sum() >= 2:
+            result[valid, column] = _butterworth_column(data[valid, column], x[valid], kind, edges, int(order))
+    return result[:, 0] if flat else result
+
+
+def _filter_edges(kind: str, cutoff) -> tuple[float, ...]:
+    """检查截止频率：低通、高通一个正数，带通两个正数且下限小于上限；返回各截止频率。"""
+    if kind == 'bandpass':
+        pair = isinstance(cutoff, (tuple, list, np.ndarray)) and np.ndim(cutoff) == 1 and len(cutoff) == 2
+        if not (pair and all(_is_real_number(edge) for edge in cutoff)):
+            raise PlotlibTypeError('compute.filter_cutoff', kind=kind, value=cutoff)
+        edges = tuple(cutoff)
+    else:
+        if not _is_real_number(cutoff):
+            raise PlotlibTypeError('compute.filter_cutoff', kind=kind, value=cutoff)
+        edges = (cutoff,)
+    if not all(_is_finite(edge) and edge > 0 for edge in edges) or (len(edges) == 2 and edges[0] >= edges[1]):
+        raise PlotlibValueError('compute.filter_cutoff', kind=kind, value=cutoff)
+    return tuple(float(edge) for edge in edges)
+
+
+def _butterworth_column(y: np.ndarray, x: np.ndarray, kind: str, edges: tuple[float, ...],
+                        order: int) -> np.ndarray:
+    """一列有效数据的滤波：x 严格单调、至少 2 个点；不等距时插值到等距网格滤完再插回。"""
+    from scipy import signal                                    # 用到时才导入，不拖慢 import plotlib
+    count = y.shape[0]
+    with np.errstate(over='ignore'):                            # 跨度真超出浮点范围时间隔是无穷，奈奎斯特频率为 0
+        step = x[-1] / (count - 1) - x[0] / (count - 1)         # 平均间隔，x 递减时为负；先除再减，跨度接近上限也不溢出
+        gaps = np.diff(x)
+    nyquist = 0.5 / abs(step)
+    if max(edges) >= nyquist:
+        raise PlotlibValueError('compute.filter_nyquist', value=max(edges), nyquist=nyquist)
+    sos = signal.butter(order, [edge / nyquist for edge in edges] if len(edges) == 2 else edges[0] / nyquist,
+                        btype=kind, output='sos')
+    uniform = np.abs(gaps - step).max() <= _UNIFORM_RTOL * abs(step)
+    if not uniform and step < 0:                                # 插值要 x 递增：倒过来算完再倒回去
+        return _butterworth_column(y[::-1], x[::-1], kind, edges, order)[::-1]
+    grid = x if uniform else x[0] + step * np.arange(count)
+    grid[-1] = x[-1]                                            # 末点对齐，插回时不越界
+    try:
+        filtered = signal.sosfiltfilt(sos, y if uniform else np.interp(grid, x, y), padlen=count - 1)
+    except np.linalg.LinAlgError:                               # 截止频率只有奈奎斯特频率的 1e-9 左右时，初值的方程奇异
+        raise PlotlibValueError('compute.filter_unstable', value=min(edges), nyquist=nyquist) from None
+    return filtered if uniform else np.interp(x, grid, filtered)
+
+
+# ── 起始点检测 ──────────────────────────────────
+# 起始点与诊断共用等距网格和判定逻辑。检测点用于定位候选区间，最终起点由所选算法在区间内确定。
+_ONSET_ALGORITHMS = ('integral', 'threshold', 'aic', 'wavelet')
+_ONSET_DIRECTIONS = ('both', 'up', 'down')
+_ONSET_FEATURES = ('value', 'derivative', 'energy')
+_ONSET_LOCATES = ('departure', 'knee')
+_ONSET_MIN_POINTS = 16      # 有效点再少就不找（平滑、分窗、两段拟合都没有余地）
+_ONSET_MAX_LEVELS = 10
+_WAVELET_FLOOR = 1e-3       # 小波每层的噪声估计不低于该层最大系数的这个比例：没有噪声时，支撑尾端的小系数不算显著
+_SG_ORDER = 3               # Savitzky-Golay 平滑的多项式阶数。
+_INTEGRAL_SMOOTH = 11       # 积分法与 AIC 的默认平滑点数，以 50 Hz 压电弛豫样例为参考。
+_INTEGRAL_WINDOW = 10       # 默认分窗点数，同时用于判定偏离需要持续的长度。
+
+
+@dataclass(frozen=True)
+class OnsetDetails:
+    """
+    一列数据的起始点判定过程，由 `onset_details` 给出，供脚本检查、画诊断图。
+
+    信号和特征共享一份 X 网格，顺序沿用输入行序。先剔除 X 或信号非有限的行，有效点不等距时再做线性插值。
+
+    Attributes
+    ----------
+    algorithm : str
+        用的算法。
+    x, y : numpy.ndarray
+        网格上的 x 和信号。
+    feature : numpy.ndarray
+        判定用的特征曲线，和 *x* 一样长：``'integral'`` 是平滑后的导数，``'threshold'`` 是所选特征，
+        ``'aic'`` 是各分界点的 AIC 值（窗口外为 NaN），``'wavelet'`` 是每个点超过噪声门槛的层数。
+    quiet : tuple of float
+        安静段的 X 边界 ``(起, 止)``，按输入行序给出。止点是半开区间后的第一个点，触及末尾时取最后一个点。
+        判定不出时两项均为 NaN。
+    level : float
+        特征在安静段的基线；``'aic'``、``'wavelet'`` 没有，为 NaN。
+    band : tuple of float
+        阈值带 ``(下, 上)``：特征持续落在带外才算检测到；只找一个方向时另一侧为无穷。
+        ``'aic'``、``'wavelet'`` 的两项均为 NaN。
+    detected : float
+        检测点的 x（精修之前）；``'aic'`` 是粗定点。找不到为 NaN。
+    onset : float
+        起始点的 x，和 `onset` 的结果相同；找不到为 NaN。
+    """
+    algorithm: str
+    x: np.ndarray
+    y: np.ndarray
+    feature: np.ndarray
+    quiet: tuple[float, float]
+    level: float
+    band: tuple[float, float]
+    detected: float
+    onset: float
+
+
+@dataclass(frozen=True)
+class _Found:
+    """网格上的判定结果（都是下标）；没找到时 detected、onset 为 None。"""
+    feature: np.ndarray
+    quiet: tuple[int, int] | None = None
+    level: float = np.nan
+    band: tuple[float, float] = (np.nan, np.nan)
+    detected: int | None = None
+    onset: int | None = None
+
+
+def onset(values, *, x, algorithm: str = 'integral', direction: str = 'both', baseline: float | None = None,
+          smooth: float | None = None, h: float | None = None, feature: str = 'value', hold: float | None = None,
+          window: float | None = None, quiet: float = 1.0, threshold: float = 5.0, locate: str = 'departure',
+          wavelet: str = 'sym4', levels: int | np.integer = 6) -> np.ndarray:
+    """
+    逐列检测信号的起始点，返回对应的 X 坐标。未检出时返回 NaN。
+
+    四种算法分两派：``'integral'``、``'aic'`` 的判据相对于信号自身的变化量，不估计噪声，对滤过的、量化的数据
+    同样适用，但尺度（*smooth*、*window*、*threshold*）要按数据试，也不能用来判断「有没有变化」（纯噪声里也会
+    给出最显著的一次变化）；``'threshold'``、``'wavelet'`` 按噪声统计判定，参数可以由数据自己定，没有变化时通常得 NaN
+    （2001 个点的白噪声上实测：数值、导数特征几乎不误报，小波约 2%，能量特征约 9%），但要求噪声估得准：
+
+    - ``'integral'`` （默认）：积分百分比法。平滑后求导，导数按 *window* 分窗求均值，
+      相邻窗均值之差取绝对值后累积（向上、向下的偏离都算，找的是第一次偏离），到总量的 *quiet* % 之前算安静段；
+      导数连续 *window* 偏离安静段的基线超过 *threshold* % 全幅处为检测点。适合「静止 → 变化」的信号
+      （阶跃、斜坡、弛豫、压电响应），不怕线性漂移。起点之前至少要有「半个平滑窗口 + 一个窗口」长的安静段。
+      阈值相对于整条记录的全幅，记录里后面有更大的变化（如卸载）时阈值跟着变大，需要时先截取；
+    - ``'threshold'`` ：基线阈值法（Hodges 与 Bui，1996）。*feature* 选数值、导数或 TKEO 能量
+      （Kaiser，1990，适合均值不变、幅度突然变大的爆发信号），持续 *hold* 越出「基线 ± h 倍噪声」处为检测点。
+      安静段由两段均值模型粗定，再用检测结果迭代修正。粗定假设记录里只有一次主要变化，记录里还有加载、卸载等
+      别的大变化时，最显著的分界可能不在起点，这时手动给 *baseline*；
+    - ``'aic'`` ：Maeda（1985）的 AIC 拾取，按「前后两段各自平稳」的模型寻找最可能的分界点。
+      先用 ``'integral'`` （同样的 *smooth*、*window*、*quiet*、*threshold*）粗定，再从记录开头到粗定点后留出余量的区间内寻找 AIC 最小值。
+      适合阶跃、方差突变（爆发），噪声大时仍准；对缓慢的变化偏晚；
+    - ``'wavelet'`` ：平稳小波变换（PyWavelets）的多尺度检测。每层系数超过 h 倍噪声即标记，
+      相邻两层在随尺度放大的容差内都被标记的最早位置为检测点（真实的突变和折点跨尺度存在，噪声通常不会）。
+      对阶跃、折点灵敏，不怕噪声和线性漂移；看不出起点处一阶导数连续的 S 形变化，也会被孤立的尖峰触发。
+      每层的噪声估计不低于该层最大系数的千分之一，没有噪声的数据也能用；噪声小于一个量化刻度的数据
+      （读数只在零星几个点跳一格）会把这些跳动当成变化，这时用 ``'integral'``。
+
+    ``'integral'``、``'threshold'``、``'wavelet'`` 的检测点因为要越过阈值而偏晚，平滑也会把变化往前摊；
+    最后在检测点附近用网格上的未平滑信号拟合局部模型，定出起点。数值、导数特征用「两段直线」（左右各一条，残差最小的分界点，
+    即安静段延长线和变化段切线的交点，工程上的外推起始点），能量特征用两段方差（AIC）。
+    变化是慢慢弯起来时，外推起始点比曲线刚开始弯的地方晚一点，``'integral'`` 默认再和往回走的点取中点（见 *locate*）。
+
+    长度类参数（*baseline*、*smooth*、*hold*、*window*）都用 x 的单位，内部按平均采样间隔换算成点数。
+    每列只用 X 和 Y 都有限的行。采样不等间距时先线性插值到等距网格，起始点坐标取自实际用于判定的网格。
+    有效点不到 16 个或信号为常数时返回 NaN。
+    方向按行序：「向上」是数值沿行序变大。不用随机数，同样的输入总得到同样的结果。
+
+    Parameters
+    ----------
+    values : array_like
+        二维数组（行 × 列），只收实数；一维数组当一列。
+    x : array_like or 'index'
+        一维实数数组，长度等于行数；有限值要严格单调（递增或递减都行）。
+        写 ``'index'`` 时用剔除缺测前的零基行序号作为 X，长度类参数以点计。
+        结果沿用该坐标。中间缺测引起重采样时，结果可落在相邻行序号之间。
+    algorithm : {'integral', 'threshold', 'aic', 'wavelet'}, default: 'integral'
+        见上。只校验所选算法用到的参数。
+    direction : {'both', 'up', 'down'}, default: 'both'
+        ``'threshold'``、``'wavelet'`` 只找向上的变化、向下的变化，或两者。``'integral'``、``'aic'`` 找第一次偏离，
+        不分方向，不用这个参数。
+    baseline : float, optional
+        安静段的长度：数据开头这一段 x 范围。不给时按算法自动判定。
+    smooth : float, optional
+        三阶 Savitzky-Golay 平滑窗口宽度，不到 5 个点时按 5 个点计算。不给时：
+        ``'integral'``、``'aic'`` 默认 11 个点，其他采样率可结合诊断曲线调整；
+        ``'threshold'`` 取「导数的噪声带不超过导数峰值的 10%」的最小宽度，最多是数据长度的 1/10。
+        ``'wavelet'`` 不用。
+    h : float, optional
+        ``'threshold'``、``'wavelet'`` 的阈值是噪声的几倍。不给时用普适阈值 √(2 ln n) （Donoho 与 Johnstone，1994；n 是点数，
+        2000 个点时约 3.9），数据越长越严，纯噪声里误报的机会不随长度变多。
+    feature : {'value', 'derivative', 'energy'}, default: 'value'
+        ``'threshold'`` 的特征：平滑后的数值、平滑后的导数（不怕线性漂移）、TKEO 能量的滑动平均
+        （窗口至少 2h² 个点，抑制能量的重尾噪声）。
+    hold : float, optional
+        ``'threshold'`` 要求特征持续越过阈值的长度。不给时取平滑宽度，导数特征取一半（阶跃的导数只是一个尖峰）。
+    window : float, optional
+        ``'integral'``、``'aic'`` 的分窗宽度，同时用于判定偏离需要持续的长度。
+        默认 10 个点。可参考特征曲线调整，阶跃信号的窗口应短于平滑导数峰的宽度，避免把变化段的峰值摊平。
+    quiet : float, default: 1.0
+        ``'integral'``、``'aic'`` 判定安静段的累积百分比，须大于 0 且小于 100。
+    threshold : float, default: 5.0
+        ``'integral'``、``'aic'`` 的阈值，按平滑导数的第 1 和第 99 百分位数之差的百分比填写，须大于 0 且小于 100。
+    locate : {'departure', 'knee'}, default: 'departure'
+        ``'integral'`` 最后怎么定位（``'aic'`` 的粗定也用它）。往回走到导数回到基线水平的点偏早
+        （平滑把变化往前摊，约半个平滑窗口），两段直线交点在慢慢弯起来的信号上偏晚（找的是拐角）：
+
+        - ``'departure'`` ：取两者的中点（往回走的点更晚时取它），两个方向相反的偏差互相抵消，贴近第一次偏离；
+          尖锐的起点（阶跃）上会早约 1/4 个平滑窗口；
+        - ``'knee'`` ：两段直线交点，即外推起始点，适合阶跃这类尖锐的起点。
+    wavelet : str, default: 'sym4'
+        ``'wavelet'`` 用的离散小波，见 ``pywt.wavelist(kind='discrete')``。
+    levels : int, default: 6
+        ``'wavelet'`` 的分解层数，1～10；最粗一层的尺度不超过数据长度的 1/8，数据短时自动减少。
+
+    Returns
+    -------
+    numpy.ndarray
+        形状 ``(1, 列数)``，每列一个起点的 x；一维输入得形状 ``(1,)``。
+
+    Raises
+    ------
+    ValueError
+        *algorithm*、*direction*、*feature*、*locate* 不认识；长度、*h* 不是正的有限数；百分比不在 0 和 100 之间；
+        小波名不认识；*levels* 超出 1～10；*x* 不是一维、长度与行数不匹配或不单调；*values* 不是一维或二维。
+    TypeError
+        参数类型不对（整数参数不收 ``bool`` 和小数）；*values* 或 *x* 是复数；*x* 写成 ``'index'`` 以外的字符串。
+
+    See Also
+    --------
+    onset_details : 同样的判定，给出特征曲线、安静段和阈值，用来检查结果。
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from plotlib.operators import onset
+    >>> t = np.linspace(0, 2, 2001)                                   # 秒
+    >>> y = np.where(t >= 0.6, 1 - np.exp(-(t - 0.6) / 0.08), 0.0)    # 0.6 s 开始的指数上升
+    >>> y = y + 0.02 * np.random.default_rng(0).standard_normal(t.size)
+    >>> found = onset(y, x=t, smooth=0.16, window=0.025, threshold=25)   # 尺度按数据试：1 kHz、噪声较大
+    >>> bool(abs(found[0] - 0.6) < 0.02)
+    True
+    """
+    settings = _onset_settings(algorithm=algorithm, direction=direction, baseline=baseline, smooth=smooth, h=h,
+                               feature=feature, hold=hold, window=window, quiet=quiet, threshold=threshold,
+                               locate=locate, wavelet=wavelet, levels=levels)
+    data, flat, x = _onset_inputs(values, x, 'onset')
+    result = np.full((1, data.shape[1]), np.nan)
+    for column in range(data.shape[1]):
+        grid, _, found = _onset_column(data[:, column], x, settings)
+        if found.onset is not None:
+            result[0, column] = grid[found.onset]
+    return result[:, 0] if flat else result
+
+
+def onset_details(values, *, x, algorithm: str = 'integral', direction: str = 'both', baseline: float | None = None,
+                  smooth: float | None = None, h: float | None = None, feature: str = 'value',
+                  hold: float | None = None, window: float | None = None, quiet: float = 1.0,
+                  threshold: float = 5.0, locate: str = 'departure', wavelet: str = 'sym4',
+                  levels: int | np.integer = 6) -> OnsetDetails:
+    """
+    一列数据的起始点判定过程：网格、特征曲线、安静段、基线与阈值带、检测点和起点。
+
+    使用 `onset` 的同一套判定规则。调参时可在信号曲线上标注安静段和起点，再用特征曲线检查检测点与阈值的关系。
+
+    Parameters
+    ----------
+    values : array_like
+        一维数组，或只有一列的二维数组。
+    x : array_like or 'index'
+        实数坐标数组，或用 ``'index'`` 采用输入的零基行序号。与 `onset` 一致。
+    algorithm, direction, baseline, smooth, h, feature, hold, window, quiet, threshold, locate, wavelet, levels
+        同 `onset`。
+
+    Returns
+    -------
+    OnsetDetails
+        判定过程；未检出时保留可用曲线，``onset`` 为 NaN。各标量和区间的缺失值见 `OnsetDetails`。
+
+    Raises
+    ------
+    ValueError
+        *values* 不止一列；其余同 `onset`。
+    TypeError
+        同 `onset`。
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from plotlib.operators import onset_details
+    >>> t = np.linspace(0, 2, 2001)
+    >>> y = (t >= 0.6) + 0.02 * np.random.default_rng(0).standard_normal(t.size)
+    >>> found = onset_details(y, x=t, smooth=0.16, window=0.025, threshold=25, locate='knee')   # 阶跃：用拐角
+    >>> round(float(found.onset), 3), found.feature.shape
+    (0.6, (2001,))
+    >>> flat = onset_details(np.zeros(32), x='index')
+    >>> flat.x.size, bool(np.isnan(flat.onset)), bool(np.isnan(flat.feature).all())
+    (32, True, True)
+    """
+    settings = _onset_settings(algorithm=algorithm, direction=direction, baseline=baseline, smooth=smooth, h=h,
+                               feature=feature, hold=hold, window=window, quiet=quiet, threshold=threshold,
+                               locate=locate, wavelet=wavelet, levels=levels)
+    data, _, x = _onset_inputs(values, x, 'onset_details')
+    if data.shape[1] != 1:
+        raise PlotlibValueError('compute.onset_details_column', shape=data.shape)
+    grid, signal, found = _onset_column(data[:, 0], x, settings)
+
+    def at(index: int | None) -> float:
+        return float(grid[index]) if index is not None else np.nan
+
+    # 安静段是半开区间，止于下一个点；给的安静段比记录还长时止于最后一个点
+    quiet_x = ((at(found.quiet[0]), at(min(found.quiet[1], grid.shape[0] - 1))) if found.quiet is not None
+               else (np.nan, np.nan))
+    return OnsetDetails(algorithm=settings['algorithm'], x=grid, y=signal, feature=found.feature, quiet=quiet_x,
+                        level=float(found.level), band=(float(found.band[0]), float(found.band[1])),
+                        detected=at(found.detected), onset=at(found.onset))
+
+
+def _onset_settings(*, algorithm, direction, baseline, smooth, h, feature='value', hold=None, window=None, quiet=1.0,
+                    threshold=5.0, locate='departure', wavelet='sym4', levels: int | np.integer = 6) -> dict:
+    """检查起始点检测的参数（只查所选算法用到的），整理成字典。"""
+    if not isinstance(algorithm, str) or algorithm not in _ONSET_ALGORITHMS:
+        raise PlotlibValueError('compute.onset_algorithm', value=algorithm, choices=list(_ONSET_ALGORITHMS))
+    _check_onset_length('baseline', baseline)
+    if algorithm != 'wavelet':
+        _check_onset_length('smooth', smooth)
+    statistical = algorithm in ('threshold', 'wavelet')         # 按噪声判定的两种才有方向和倍数
+    if statistical:
+        if not isinstance(direction, str) or direction not in _ONSET_DIRECTIONS:
+            raise PlotlibValueError('compute.onset_direction', value=direction, choices=list(_ONSET_DIRECTIONS))
+        if h is not None and not _is_real_number(h):
+            raise PlotlibTypeError('compute.onset_h', value=h)
+        if h is not None and not (_is_finite(h) and h > 0):
+            raise PlotlibValueError('compute.onset_h', value=h)
+    settings = {'algorithm': algorithm, 'direction': direction if statistical else 'both', 'baseline': baseline,
+                'smooth': None if algorithm == 'wavelet' else smooth, 'h': h if statistical else None,
+                'feature': 'value', 'hold': None, 'window': None, 'quiet': 1.0, 'threshold': 5.0,
+                'locate': 'departure', 'wavelet': 'sym4', 'levels': 6}
+    if algorithm == 'threshold':
+        if not isinstance(feature, str) or feature not in _ONSET_FEATURES:
+            raise PlotlibValueError('compute.onset_feature', value=feature, choices=list(_ONSET_FEATURES))
+        _check_onset_length('hold', hold)
+        settings.update(feature=feature, hold=hold)
+    elif algorithm in ('integral', 'aic'):                     # aic 用 integral 粗定，收同样的参数
+        _check_onset_length('window', window)
+        _check_onset_percent('quiet', quiet)
+        _check_onset_percent('threshold', threshold)
+        if not isinstance(locate, str) or locate not in _ONSET_LOCATES:
+            raise PlotlibValueError('compute.onset_locate', value=locate, choices=list(_ONSET_LOCATES))
+        settings.update(window=window, quiet=float(quiet), threshold=float(threshold), locate=locate)
+    elif algorithm == 'wavelet':
+        import pywt                                             # 用到时才导入，不拖慢 import plotlib
+        if not isinstance(wavelet, str) or wavelet not in pywt.wavelist(kind='discrete'):  # pyright: ignore[reportAttributeAccessIssue]
+            raise PlotlibValueError('compute.onset_wavelet', value=wavelet)
+        if not _is_index(levels):
+            raise PlotlibTypeError('compute.onset_levels', value=levels, limit=_ONSET_MAX_LEVELS)
+        if not 1 <= levels <= _ONSET_MAX_LEVELS:
+            raise PlotlibValueError('compute.onset_levels', value=levels, limit=_ONSET_MAX_LEVELS)
+        settings.update(wavelet=wavelet, levels=int(levels))
+    return settings
+
+
+def _check_onset_length(name: str, value) -> None:
+    """长度类参数：None，或正的有限实数（x 的单位）。"""
+    if value is None:
+        return
+    if not _is_real_number(value):
+        raise PlotlibTypeError('compute.onset_length', name=name, value=value)
+    if not (_is_finite(value) and value > 0):
+        raise PlotlibValueError('compute.onset_length', name=name, value=value)
+
+
+def _check_onset_percent(name: str, value) -> None:
+    """百分比参数：0 和 100 之间（不含两端）的实数。"""
+    if not _is_real_number(value):
+        raise PlotlibTypeError('compute.onset_percent', name=name, value=value)
+    if not (_is_finite(value) and 0 < value < 100):
+        raise PlotlibValueError('compute.onset_percent', name=name, value=value)
+
+
+def _onset_inputs(values, x, name: str) -> tuple[np.ndarray, bool, np.ndarray]:
+    """整理数值和 x：只收实数，x 的有限值严格单调。"""
+    data, flat = _as_table(values, name)
+    if np.iscomplexobj(data):
+        raise PlotlibTypeError('compute.onset_complex')
+    x = _as_x(x, data.shape[0], name)
+    steps = np.diff(x[np.isfinite(x)])
+    if steps.size and not ((steps > 0).all() or (steps < 0).all()):
+        raise PlotlibValueError('compute.onset_x_monotonic')
+    return data.astype(np.float64), flat, x
+
+
+def _onset_grid(y: np.ndarray, x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """x 和 y 都有限的行；间隔不均匀时线性插值到同样点数的等距网格（行序不变）。"""
+    valid = np.isfinite(y) & np.isfinite(x)
+    y, x = y[valid], x[valid]
+    count = y.shape[0]
+    if count < 2:
+        return x, y
+    with np.errstate(over='ignore'):                            # 相邻两点的跨度真超出浮点范围时为无穷，按不等距处理
+        step = x[-1] / (count - 1) - x[0] / (count - 1)         # 先除再减，跨度接近浮点上限也不溢出
+        gaps = np.diff(x)
+    if np.abs(gaps - step).max() <= _UNIFORM_RTOL * abs(step):
+        return x, y
+    grid = x[0] + step * np.arange(count)
+    grid[-1] = x[-1]
+    if step > 0:
+        return grid, np.interp(grid, x, y)
+    return grid, np.interp(grid[::-1], x[::-1], y[::-1])[::-1]
+
+
+def _onset_column(y: np.ndarray, x: np.ndarray, settings: dict) -> tuple[np.ndarray, np.ndarray, _Found]:
+    """一列：整理到网格，按算法判定；点太少或是常数时什么也不找。返回 (网格 x, 网格上的信号, 判定)。
+
+    判定在幅值缩放到 1 以内的信号上做，平方、方差、对数不会上溢或下溢；乘的是 2 的整数次幂，浮点运算逐位等比，
+    幅值正常时结果和不缩放完全相同。判定给出的特征曲线、基线和阈值带再换回原信号的单位。
+    """
+    grid, signal = _onset_grid(y, x)
+    count = signal.shape[0]
+    if count < _ONSET_MIN_POINTS or signal.min() == signal.max():
+        return grid, signal, _Found(feature=np.full(count, np.nan))
+    exponent = math.frexp(float(np.max(np.abs(signal))))[1]     # 最大幅值 = m·2^exponent，0.5 ≤ m < 1
+    scaled = np.ldexp(signal, -exponent)
+    scale = _OnsetScale(scaled, grid, settings)
+    algorithm = settings['algorithm']
+    if algorithm == 'integral':
+        found = _onset_integral(scaled, scale, settings)
+    elif algorithm == 'threshold':
+        found = _onset_threshold(scaled, scale, settings)
+    elif algorithm == 'aic':
+        found = _onset_aic(scaled, scale, settings)
+    else:
+        found = _onset_wavelet(scaled, scale, settings)
+    return grid, signal, _in_units(found, settings, exponent)
+
+
+def _in_units(found: _Found, settings: dict, exponent: int) -> _Found:
+    """把缩放后的判定换回原信号的单位：信号乘过 2^−exponent，数值、导数特征乘回 2^exponent，能量（平方）乘回
+    4^exponent；AIC 各段的方差都乘过 4^−exponent，整体加回 (n − 1)·ln 4^exponent；小波的特征是层数，不用换。"""
+    algorithm = settings['algorithm']
+    if algorithm == 'wavelet' or exponent == 0:
+        return found
+    if algorithm == 'aic':                                      # 分界点 k = 2～n−2，有限值有 n − 3 个
+        return replace(found, feature=found.feature + (np.isfinite(found.feature).sum() + 2) * exponent * math.log(4))
+    power = 2 * exponent if settings['feature'] == 'energy' else exponent
+    with np.errstate(over='ignore'):                            # 原单位的能量可能超出浮点范围，那就是无穷
+        return replace(found, feature=np.ldexp(found.feature, power), level=float(np.ldexp(found.level, power)),
+                       band=(float(np.ldexp(found.band[0], power)), float(np.ldexp(found.band[1], power))))
+
+
+class _OnsetScale:
+    """一列在网格上的尺度：点数、采样间隔、阈值倍数、平滑宽度和安静段长度（点数）。"""
+
+    def __init__(self, signal: np.ndarray, grid: np.ndarray, settings: dict):
+        self.count = signal.shape[0]
+        self.step = abs(float(grid[-1] / (self.count - 1) - grid[0] / (self.count - 1)))   # 先除再减，不溢出
+        self.h = settings['h'] if settings['h'] is not None else math.sqrt(2 * math.log(self.count))
+        largest = self.count if self.count % 2 else self.count - 1           # 平滑窗口是奇数，不超过点数
+        self.cap = max(5, min(_odd(self.count // 10), largest))
+        if settings['smooth'] is not None:
+            self.width = min(max(5, _odd(self.points(settings['smooth']))), largest)
+        elif settings['algorithm'] in ('integral', 'aic'):      # 纯相对的判据不估噪声，尺度用起手值
+            self.width = min(_INTEGRAL_SMOOTH, largest)
+        else:
+            self.width = _auto_width(signal, self.h, self.cap)
+        self.edge = self.width // 2
+        baseline = settings['baseline']
+        self.quiet = None if baseline is None else min(max(5, round(self.points(baseline))), self.count)
+
+    def points(self, length: float) -> float:
+        """x 的长度换算成点数。"""
+        return length / self.step
+
+
+def _odd(value: float) -> int:
+    """不小于 *value* 的奇数。"""
+    whole = int(math.ceil(value))
+    return whole if whole % 2 else whole + 1
+
+
+def _robust(values: np.ndarray) -> tuple[float, float]:
+    """中位数和由 MAD 换算的标准差（正态时无偏）；MAD 为 0 时退回标准差。"""
+    center = float(np.median(values))
+    spread = float(np.median(np.abs(values - center))) / 0.6745
+    return center, spread if spread > 0 else float(np.std(values))
+
+
+def _quiet_level(curve: np.ndarray, quiet: tuple[int, int], width: int, smoothed_noise: float | None) -> tuple[float, float]:
+    """特征在安静段的基线和噪声。
+
+    平滑后相邻点高度相关，安静段不到平滑宽度的 10 倍时独立样本太少，噪声估不稳；这时改用全段的白噪声
+    按平滑系数换算出的 *smoothed_noise* （能量特征没有换算关系，仍用安静段）。
+    """
+    level, noise = _robust(curve[quiet[0]:quiet[1]])
+    if smoothed_noise is not None and quiet[1] - quiet[0] < 10 * width:
+        noise = smoothed_noise
+    return level, noise
+
+
+def _smoothed_noise(signal: np.ndarray, scale: '_OnsetScale', feature: str) -> float | None:
+    """白噪声经 Savitzky-Golay 平滑（求导）后的标准差：白噪声标准差 × 系数的范数（求导再除以采样间隔）。"""
+    from scipy.signal import savgol_coeffs
+    if feature == 'energy':
+        return None
+    deriv = 1 if feature == 'derivative' else 0
+    gain = float(np.linalg.norm(savgol_coeffs(scale.width, _SG_ORDER, deriv=deriv, use='dot')))
+    return _white_noise(signal) * gain / (scale.step if deriv else 1.0)
+
+
+def _white_noise(signal: np.ndarray) -> float:
+    """噪声的标准差：间隔 k = 1、2、4……个点的差分各求稳健标准差，除以 √2 后取最大，k 最多到点数的 1/50。
+
+    白噪声各个间隔结果一样；滤过的噪声相邻点相关，一阶差分几乎抵消了它，间隔超过相关长度后才显出真实大小。
+    漂移让同一间隔的差分整体平移，被中位数减掉；台阶和变化段只占少数差分。MAD 为 0（量化数据）时退回标准差。
+    """
+    largest, lag = max(1, signal.shape[0] // 50), 1
+    noise = 0.0
+    while lag <= largest:
+        noise = max(noise, _robust(signal[lag:] - signal[:-lag])[1] / math.sqrt(2))
+        lag *= 2
+    return noise
+
+
+def _savgol(signal: np.ndarray, width: int, deriv: int = 0, delta: float = 1.0) -> np.ndarray:
+    """三阶 Savitzky-Golay 平滑（求导），同 ``scipy.signal.savgol_filter`` 的 ``mode='interp'``。
+
+    窗口大时直接卷积是 O(n·w)，10⁵ 个点、10⁴ 宽的窗口要一秒；这时中段改用分段 FFT 卷积，两端各半个窗口
+    仍用 SciPy 的多项式拟合，结果和 ``savgol_filter`` 相同。
+    """
+    from scipy.signal import oaconvolve, savgol_coeffs, savgol_filter
+    count = signal.shape[0]
+    if width <= 101 or count < 4 * width:
+        return np.asarray(savgol_filter(signal, width, _SG_ORDER, deriv=deriv, delta=delta))
+    half = width // 2
+    result = np.empty(count)
+    result[half:count - half] = oaconvolve(signal, savgol_coeffs(width, _SG_ORDER, deriv=deriv, delta=delta,
+                                                                use='conv'), mode='valid')
+    result[:half] = np.asarray(savgol_filter(signal[:width], width, _SG_ORDER, deriv=deriv, delta=delta))[:half]
+    result[count - half:] = np.asarray(savgol_filter(signal[-width:], width, _SG_ORDER, deriv=deriv,
+                                                     delta=delta))[-half:]
+    return result
+
+
+def _auto_width(signal: np.ndarray, h: float, cap: int) -> int:
+    """最小的 Savitzky-Golay 窗口，使导数的噪声带（h 倍）不超过导数峰值的 10%，即能分辨 10% 的变化。"""
+    from scipy.signal import savgol_coeffs                      # 用到时才导入，不拖慢 import plotlib
+    noise = _white_noise(signal)
+    width = 5
+    while width < cap:
+        band = h * noise * float(np.linalg.norm(savgol_coeffs(width, _SG_ORDER, deriv=1, use='dot')))
+        peak = float(np.max(np.abs(_savgol(signal, width, deriv=1))))
+        if band <= 0.1 * peak:
+            return width
+        width = _odd(width * 1.3)
+    return cap
+
+
+def _deviation(feature: np.ndarray, level: float, direction: str) -> np.ndarray:
+    """特征偏离基线的量，按方向取符号：向上看变大的部分，向下看变小的部分，两者看绝对值。"""
+    if direction == 'up':
+        return feature - level
+    if direction == 'down':
+        return level - feature
+    return np.abs(feature - level)
+
+
+def _band(level: float, width: float, direction: str) -> tuple[float, float]:
+    """阈值带 (下, 上)：只找一个方向时另一侧为无穷。"""
+    return (level - width if direction != 'up' else -np.inf, level + width if direction != 'down' else np.inf)
+
+
+def _first_run(mask: np.ndarray, hold: int, start: int) -> int | None:
+    """从 *start* 起第一段连续 *hold* 个 True 的起点；没有为 None。"""
+    hold = max(int(hold), 1)
+    if start >= mask.shape[0]:
+        return None
+    counts = np.concatenate([[0], np.cumsum(mask[start:], dtype=np.int64)])
+    full = np.flatnonzero(counts[hold:] - counts[:-hold] == hold)
+    return None if full.size == 0 else start + int(full[0])
+
+
+def _walk_back(deviation: np.ndarray, index: int, floor: float, stop: int) -> int:
+    """从检测点往回走，停在最后一个偏离不超过 *floor* （一倍噪声）的点之后。"""
+    while index > stop and deviation[index - 1] > floor:
+        index -= 1
+    return index
+
+
+def _two_segments(feature: np.ndarray) -> int:
+    """两段常数模型：让两段残差平方和最小的分界点（没有参数），用来粗定安静段。"""
+    count = feature.shape[0]
+    centered = feature - feature.mean()
+    first, second = np.cumsum(centered), np.cumsum(centered ** 2)
+    k = np.arange(2, count - 1)
+    left = second[k - 1] - first[k - 1] ** 2 / k
+    right = (second[-1] - second[k - 1]) - (first[-1] - first[k - 1]) ** 2 / (count - k)
+    return int(k[np.argmin(left + right)])
+
+
+def _aic_curve(segment: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Maeda AIC：AIC(k) = k·ln var(前 k 个) + (n − k − 1)·ln var(其余)，用累积和一遍算完；返回 (k, AIC)。"""
+    count = segment.shape[0]
+    centered = segment - segment.mean()
+    first, second = np.cumsum(centered), np.cumsum(centered ** 2)
+    k = np.arange(2, count - 1)
+    left = second[k - 1] / k - (first[k - 1] / k) ** 2
+    right = (second[-1] - second[k - 1]) / (count - k) - ((first[-1] - first[k - 1]) / (count - k)) ** 2
+    floor = (1e-12 * max(float(np.max(np.abs(centered))), np.finfo(float).tiny)) ** 2   # 没有噪声的一段方差为 0
+    return k, k * np.log(np.maximum(left, 0) + floor) + (count - k - 1) * np.log(np.maximum(right, 0) + floor)
+
+
+def _two_lines(segment: np.ndarray) -> int:
+    """两段直线模型：左右各拟合一条直线（可以不相连），残差平方和最小的分界点。阶跃、折点、带漂移的都能拟合。"""
+    count = segment.shape[0]
+    j = np.arange(count, dtype=float)
+    values = segment - segment.mean()
+    sums = [np.concatenate([[0.0], np.cumsum(v)]) for v in (np.ones(count), j, j * j, values, j * values,
+                                                               values * values)]
+
+    def residual(start: np.ndarray, stop: np.ndarray) -> np.ndarray:
+        n, sx, sxx, sy, sxy, syy = (s[stop] - s[start] for s in sums)
+        spread = n * sxx - sx * sx
+        slope = np.divide(n * sxy - sx * sy, spread, out=np.zeros_like(spread), where=spread > 0)
+        intercept = (sy - slope * sx) / n
+        return (syy - 2 * intercept * sy - 2 * slope * sxy + n * intercept ** 2 + 2 * intercept * slope * sx
+                + slope ** 2 * sxx)
+
+    k = np.arange(3, count - 2)
+    return int(k[np.argmin(residual(np.zeros_like(k), k) + residual(k, np.full_like(k, count)))])
+
+
+def _refine(signal: np.ndarray, first: int, last: int, reach: int, model: str) -> int:
+    """在 [first − reach, last + reach) 里用原始数据拟合局部模型定起点：'line' 两段直线，'variance' 两段方差。
+
+    *first* 是往回走到的点（可能走过头），*last* 是检测点（偏晚），起点在两者之间，两边再各留 *reach* 的余量。
+    """
+    start, stop = max(0, first - reach), min(signal.shape[0], last + reach)
+    if stop - start < 8:
+        return first
+    segment = signal[start:stop]
+    if model == 'variance':
+        k, curve = _aic_curve(segment)
+        return start + int(k[np.argmin(curve)])
+    return start + _two_lines(segment)
+
+
+def _onset_feature(signal: np.ndarray, scale: _OnsetScale, feature: str) -> tuple[np.ndarray, int]:
+    """特征曲线和它用的平滑宽度（点数）。"""
+    if feature == 'value':
+        return _savgol(signal, scale.width), scale.width
+    if feature == 'derivative':
+        return _savgol(signal, scale.width, deriv=1, delta=scale.step), scale.width
+    from scipy.ndimage import uniform_filter1d
+    energy = np.empty_like(signal)                              # TKEO：ψ[n] = y[n]² − y[n−1]·y[n+1]
+    energy[1:-1] = signal[1:-1] ** 2 - signal[:-2] * signal[2:]
+    energy[0], energy[-1] = energy[1], energy[-2]
+    width = min(max(scale.width, _odd(2 * scale.h ** 2)), scale.count)
+    return uniform_filter1d(energy, width, mode='nearest'), width
+
+
+def _hold_points(scale: _OnsetScale, settings: dict, width: int) -> int:
+    """持续越过阈值要求的点数：给了 hold 就换算，否则取平滑宽度（导数特征取一半）。"""
+    if settings['hold'] is not None:
+        return max(2, round(scale.points(settings['hold'])))
+    return width if settings['feature'] != 'derivative' else max(width // 2, 2)
+
+
+def _settled(found: _Found) -> _Found:
+    """安静段止于起点（精修可能把起点挪到原来安静段的末端之前）。"""
+    if found.onset is None or found.quiet is None or found.quiet[1] <= found.onset:
+        return found
+    quiet = (min(found.quiet[0], found.onset - 1), found.onset) if found.onset > 0 else None   # 起点在第一个点：没有安静段
+    return _Found(feature=found.feature, quiet=quiet, level=found.level, band=found.band, detected=found.detected,
+                  onset=found.onset)
+
+
+def _onset_threshold(signal: np.ndarray, scale: _OnsetScale, settings: dict) -> _Found:
+    """基线阈值法：安静段（给定，或两段均值粗定后迭代）上估基线和噪声，持续越过阈值处检测，再精修。"""
+    feature = settings['feature']
+    curve, width = _onset_feature(signal, scale, feature)
+    edge = width // 2
+    hold = _hold_points(scale, settings, width)
+    if scale.quiet is not None:
+        quiet_end, rounds = scale.quiet, 1
+    elif scale.count - 2 * edge < 4:                            # 平滑窗口差不多和记录一样长，两段模型没有余地
+        return _Found(feature=curve)
+    else:
+        quiet_end, rounds = edge + _two_segments(curve[edge:scale.count - edge]), 3
+    found = _Found(feature=curve)
+    smoothed = _smoothed_noise(signal, scale, feature)
+    for _ in range(rounds):
+        quiet = (edge, max(quiet_end, edge + 5))
+        level, noise = _quiet_level(curve, quiet, width, smoothed)
+        band = _band(level, scale.h * noise, settings['direction'])
+        deviation = _deviation(curve, level, settings['direction'])
+        detected = _first_run(deviation > scale.h * noise, hold, edge)
+        if detected is None:
+            found = _Found(feature=curve, quiet=quiet, level=level, band=band)
+            break
+        start = _walk_back(deviation, detected, noise, edge)
+        found = _Found(feature=curve, quiet=quiet, level=level, band=band, detected=detected,
+                       onset=_refine(signal, start, detected, width, 'variance' if feature == 'energy' else 'line'))
+        quiet_end = start - edge
+    return _settled(found)
+
+
+def _onset_integral(signal: np.ndarray, scale: _OnsetScale, settings: dict) -> _Found:
+    """累积积分法（用户的流程）：不估计噪声，每个判断都相对于信号自身的变化量。
+
+    导数分窗求均值，相邻窗均值之差取绝对值后累积（向上、向下的偏离都算，找的是第一次偏离），到总量的 quiet%
+    之前算安静段；阈值是 threshold% × 导数的全幅（1～99 分位数之差）。导数连续 window 个点越过阈值处检测，
+    顺着检测点的方向往回走到导数最后一次回到基线水平的地方，再在附近用两段直线精修。
+    """
+    width, edge = scale.width, scale.edge
+    derivative = _savgol(signal, width, deriv=1, delta=scale.step)
+    window = (max(2, round(scale.points(settings['window']))) if settings['window'] is not None
+              else _INTEGRAL_WINDOW)
+    stop = scale.count - edge                                   # 两端各半个平滑窗口受边界影响，不用
+    if scale.quiet is not None:
+        quiet = (edge, max(scale.quiet, edge + 5))
+    else:
+        count = (stop - edge) // window
+        if count < 3:
+            return _Found(feature=derivative)
+        means = derivative[edge:edge + count * window].reshape(count, window).mean(axis=1)
+        jumps = np.abs(np.diff(means))
+        if jumps.sum() == 0:
+            return _Found(feature=derivative)
+        reached = int(np.argmax(np.cumsum(jumps) / jumps.sum() >= settings['quiet'] / 100))
+        quiet = (edge, edge + max(reached, 1) * window)         # 第 reached 窗到下一窗变了：它之前的窗算安静
+        if quiet[1] - quiet[0] < 5:
+            quiet = (edge, edge + 5)
+    level = float(np.median(derivative[quiet[0]:quiet[1]]))
+    low, high = np.percentile(derivative[edge:stop], [1, 99])
+    reach = settings['threshold'] / 100 * float(high - low)
+    band = _band(level, reach, 'both')                          # 找第一次偏离，不分方向
+    deviation = _deviation(derivative, level, 'both')
+    detected = _first_run(deviation > reach, window, quiet[0])
+    if detected is None:
+        return _Found(feature=derivative, quiet=quiet, level=level, band=band)
+    sign = 1.0 if derivative[detected] >= level else -1.0
+    start = detected
+    while start > edge and sign * (derivative[start - 1] - level) > 0:     # 往回走到导数回到基线水平
+        start -= 1
+    knee = _refine(signal, start, detected, width, 'line')
+    if settings['locate'] == 'knee':
+        found = knee
+    else:   # 往回走的点偏早（平滑把变化往前摊），拐角偏晚（慢慢弯起来时），取中点；往回走的点更晚时取它
+        found = start if start > knee else (start + knee) // 2
+    return _settled(_Found(feature=derivative, quiet=quiet, level=level, band=band, detected=detected, onset=found))
+
+
+def _onset_aic(signal: np.ndarray, scale: _OnsetScale, settings: dict) -> _Found:
+    """AIC 拾取：先用累积积分法（同样的参数）粗定，在 [0, 粗定点 + 余量) 里找 AIC 最小的分界点。"""
+    coarse = _onset_integral(signal, scale, settings)
+    curve = np.full(scale.count, np.nan)
+    if coarse.onset is None:
+        return _Found(feature=curve)
+    stop = min(scale.count, coarse.onset + max(coarse.onset // 2, scale.width))
+    k, values = _aic_curve(signal[:stop])
+    curve[k] = values
+    best = int(k[np.argmin(values)])
+    return _Found(feature=curve, quiet=(0, best), detected=coarse.onset, onset=best)
+
+
+def _onset_wavelet(signal: np.ndarray, scale: _OnsetScale, settings: dict) -> _Found:
+    """平稳小波多尺度检测：相邻两层在随尺度放大的容差内都超过 h 倍噪声的最早位置，按方向检查后精修。"""
+    import pywt
+    count = scale.count
+    levels = max(1, min(settings['levels'], int(math.log2(count)) - 3))    # 最粗一层的尺度不超过长度的 1/8
+    name = settings['wavelet']
+    block = 2 ** levels
+    # 两端镜像延拓：平稳小波按周期处理，首尾接缝会像突变（PyWavelets 用星号导出，pyright 看不到它的属性）
+    side = len(pywt.Wavelet(name).dec_lo) * block  # pyright: ignore[reportAttributeAccessIssue]
+    total = int(math.ceil((count + 2 * side) / block) * block)
+    padded = np.pad(signal, (side, total - count - side), mode='symmetric')
+    details = pywt.swt(padded, name, level=levels, trim_approx=True, norm=True)[:0:-1]   # 由细到粗
+    probe = (np.arange(total) >= total // 2).astype(float)       # 单位阶跃的响应峰值定各层的位置偏移
+    shifts = [int(np.argmax(np.abs(c))) - total // 2
+              for c in pywt.swt(probe, name, level=levels, trim_approx=True, norm=True)[:0:-1]]
+    marked, grown = [], []
+    for level, (coefficients, shift) in enumerate(zip(details, shifts)):
+        coefficients = np.roll(coefficients, -shift)[side:side + count]
+        reference = coefficients if scale.quiet is None else coefficients[:scale.quiet]
+        noise = max(_robust(reference)[1], _WAVELET_FLOOR * float(np.max(np.abs(coefficients))))
+        mark = np.abs(coefficients) > scale.h * noise
+        reach = 2 ** level
+        marked.append(mark)
+        grown.append(np.convolve(mark, np.ones(2 * reach + 1), mode='same') > 0)
+    curve = np.sum(marked, axis=0).astype(float)
+    pairs = [grown[level] & grown[level + 1] for level in range(levels - 1)] if levels > 1 else grown
+    hits = np.any(pairs, axis=0)
+    position = 0
+    while True:
+        candidates = np.flatnonzero(hits[position:])
+        if candidates.size == 0:
+            return _Found(feature=curve)
+        detected = position + int(candidates[0])
+        finest = next(level for level, pair in enumerate(pairs) if pair[detected])
+        reach = max(2 ** (finest + 2), 8)
+        start = _refine(signal, detected, detected + reach, reach, 'line')
+        before, after = signal[max(0, start - reach):start], signal[start:start + reach]
+        rise = float(np.median(after) - np.median(before)) if before.size and after.size else 0.0
+        direction = settings['direction']                       # 前后一样高（孤立的尖峰）时只找一个方向都不算
+        if direction == 'both' or (rise > 0 if direction == 'up' else rise < 0):
+            end = start if scale.quiet is None else min(scale.quiet, start)
+            return _settled(_Found(feature=curve, quiet=(0, end) if end > 0 else None, detected=detected,
+                                   onset=start))
+        position = detected + reach

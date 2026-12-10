@@ -24,7 +24,7 @@ import numpy as np
 from plotlib.backends.matplotlib_backend import MatplotlibFigures
 from plotlib.backends.plotly_backend import PlotlyFigures, PlotlyPages
 from plotlib.dataloader import Dataloader
-from plotlib.compute import operations, run_operation
+from plotlib.compute import onset_details, operations, run_operation, sample_views
 from plotlib.dataset import DataSet
 from plotlib.errors import PlotlibRuntimeError, PlotlibValueError
 from plotlib.figure_editor import FigureEditor, FigurePatch
@@ -35,7 +35,7 @@ from plotlib.selection import Selection
 
 from .errors import DesktopKeyError, DesktopTypeError, DesktopValueError
 from .records import (Batch, BatchProposal, BatchRecipe, ComputePreview, DatasetEntry, DerivedSource, EditIssue,
-                      FigureEditOutcome, FileSource, PageMismatch)
+                      FigureEditOutcome, FileSource, OnsetPreview, PageMismatch)
 from .requests import (BarRequest, ComputeRequest, CurveRequest, FormulaRowsStep, FormulaStep, OperationStep,
                        PlotRequest, uses_groups)
 from .translate import compose_pages, draw_request
@@ -278,6 +278,63 @@ class Session:
         self._notify('datasets', dataset_id)
         return dataset_id
 
+    def preview_onset(self, request: ComputeRequest) -> OnsetPreview:
+        """
+        对一条曲线生成起始点诊断。
+
+        使用和 `preview_compute` 相同的样品行范围、X 来源和算子参数，调用 `plotlib.operators.onset_details`。
+        在输入与设置相同的情况下，诊断起点和同一样品、同一通道的批量值一致。此次试算为只读操作。
+
+        Parameters
+        ----------
+        request : ComputeRequest
+            显式指定一个样品，步骤为登记的 ``onset``，计算通道只有一个。X 选择另一个原通道或 ``'index'``。
+            算子参数沿用批量设置。
+
+        Returns
+        -------
+        OnsetPreview
+            判定过程，以及判定前是否插值到了等距网格。X 等距、Y 中间缺测时，有效坐标也可能触发插值。
+
+        Raises
+        ------
+        KeyError
+            数据集不存在。
+        ValueError
+            请求未指定一条有效曲线、样品或通道不存在，或坐标和算子参数未通过库的验证。
+        TypeError
+            样品号、通道号不是整数（含布尔值）；参数类型不对（库报错）。
+        """
+        dataset, samples = self._compute_input(request)
+        step = request.step
+        if not (isinstance(step, OperationStep) and step.name == 'onset' and request.samples is not None
+                and len(samples) == 1 and len(step.channels) == 1 and step.x is not None):
+            raise DesktopValueError('error.session.onset_single')
+        (column,) = _channel_columns(request.dataset_id, dataset, samples, step.channels)
+        if step.x == 'index':                                   # 按行序号：没有 x 通道，任何通道都能算
+            # 和 run_operation 取同样的行：按样品全部原通道裁掉末尾补齐的空行
+            y = next(sample_views(Selection(dataset, (column,)))).values[:, 0]
+            x = np.arange(y.shape[0], dtype=np.float64)
+        else:
+            (x_column,) = _channel_columns(request.dataset_id, dataset, samples, (step.x,))
+            if column == x_column:
+                raise DesktopValueError('error.session.onset_single')
+            values = next(sample_views(Selection(dataset, (column, x_column)))).values
+            y, x = values[:, 0], values[:, 1]
+        details = onset_details(y, x=x, **dict(step.params))
+        valid = np.isfinite(x) & np.isfinite(y)                 # 库只用 x、y 都有限的行，等距时直接用它们的 x
+        return OnsetPreview(details=details, resampled=not np.array_equal(details.x, x[valid]))
+
+    def _compute_input(self, request: ComputeRequest) -> tuple[DataSet, list[int]]:
+        """计算的输入：父数据集（检查过）和样品号清单；样品不写是全部，按样品号排序。"""
+        dataset = self.entry(request.dataset_id).dataset.ensure_updated()
+        if request.samples is None:
+            return dataset, sorted(set(dataset.sample_idx))
+        samples = list(request.samples)
+        if not samples:
+            raise DesktopValueError('error.session.compute_samples_empty')
+        return dataset, _checked_samples(request.dataset_id, dataset, samples)
+
     def _computed(self, request: ComputeRequest, *, measure: bool = False
                   ) -> tuple[DataSet, tuple[int, ...], tuple[tuple[int, int], ...]]:
         """
@@ -285,14 +342,7 @@ class Session:
 
         *measure* 为假时不量各样品的结果行数（提交用不着），返回空元组。
         """
-        dataset = self.entry(request.dataset_id).dataset.ensure_updated()
-        if request.samples is None:
-            samples = sorted(set(dataset.sample_idx))
-        else:
-            samples = list(request.samples)
-            if not samples:
-                raise DesktopValueError('error.session.compute_samples_empty')
-            samples = _checked_samples(request.dataset_id, dataset, samples)
+        dataset, samples = self._compute_input(request)
         positions = dataset.column_positions
         step = request.step
         if isinstance(step, (FormulaStep, FormulaRowsStep)):
@@ -307,18 +357,7 @@ class Session:
                                      each=each)
             extract = False
         else:
-            channels = list(step.channels)
-            if not channels:
-                raise DesktopValueError('error.session.compute_channels_empty')
-            wrong_type = [channel for channel in channels if not _is_sample_id(channel)]    # 和样品号同一条规则
-            if wrong_type:
-                raise DesktopTypeError('error.session.channel_id_type', channels=wrong_type)
-            missing = sorted({int(channel) for sample in samples for channel in channels
-                              if (sample, channel) not in positions})
-            if missing:
-                raise DesktopValueError('error.session.channels_missing', dataset_id=request.dataset_id,
-                                        channels=missing)
-            columns = tuple(positions[(sample, channel)] for sample in samples for channel in channels)
+            columns = _channel_columns(request.dataset_id, dataset, samples, step.channels)
             result = run_operation(Selection(dataset, columns), step.name, x=step.x, **dict(step.params))
             extract = operations()[step.name].mode == 'extract'
         # 新增的列：追加方式按各样品自己的原通道认（各样品通道数可能不同，不能和别的样品一起做差集）
@@ -1055,6 +1094,22 @@ def _checked_samples(dataset_id: int, dataset: DataSet, samples: list) -> list[i
     if repeated:
         raise DesktopValueError('error.session.samples_repeated', samples=repeated)
     return samples
+
+
+def _channel_columns(dataset_id: int, dataset: DataSet, samples: Sequence[int],
+                     channels: Sequence[int]) -> tuple[int, ...]:
+    """所选样品的这些通道在数据集里的位置，按样品、再按通道排；通道不能为空、要是整数、每个样品都要有。"""
+    if not channels:
+        raise DesktopValueError('error.session.compute_channels_empty')
+    wrong_type = [channel for channel in channels if not _is_sample_id(channel)]    # 和样品号同一条规则
+    if wrong_type:
+        raise DesktopTypeError('error.session.channel_id_type', channels=wrong_type)
+    positions = dataset.column_positions
+    missing = sorted({int(channel) for sample in samples for channel in channels
+                      if (sample, channel) not in positions})
+    if missing:
+        raise DesktopValueError('error.session.channels_missing', dataset_id=dataset_id, channels=missing)
+    return tuple(positions[(sample, channel)] for sample in samples for channel in channels)
 
 
 def _is_sample_id(value: object) -> TypeIs[Integral]:

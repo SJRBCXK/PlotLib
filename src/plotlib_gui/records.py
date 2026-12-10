@@ -13,6 +13,7 @@ from plotlib.plot_spec import FigureRef
 
 if TYPE_CHECKING:
     from plotlib.figure_editor import FigurePatch, SkippedChange
+    from plotlib.operators import OnsetDetails
     from plotlib.backends.matplotlib_backend import MatplotlibFigures
     from plotlib.backends.plotly_backend import PlotlyFigures, PlotlyPages
 
@@ -86,6 +87,24 @@ class ComputePreview:
     new_columns: tuple[int, ...]
     sample_rows: tuple[tuple[int, int], ...]
     nonfinite: tuple[tuple[int, int], ...]
+
+
+@dataclass(frozen=True)
+class OnsetPreview:
+    """
+    一条曲线的起始点诊断（`~plotlib_gui.session.Session.preview_onset`），不登记进 Session。
+
+    Attributes
+    ----------
+    details : plotlib.operators.OnsetDetails
+        库给出的判定过程：等距网格上的 x、信号和特征曲线，安静段、基线、阈值带、检测点和起点。
+    resampled : bool
+        判定前是否插值到了等距网格：只看 x、y 都有限的行，它们的 x 不等距时为真
+        （x 等距但 y 中间缺测也可能为真）。
+    """
+
+    details: OnsetDetails
+    resampled: bool
 
 
 # ============================================================================

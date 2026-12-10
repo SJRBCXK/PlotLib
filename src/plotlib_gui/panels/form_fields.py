@@ -22,6 +22,7 @@ from PySide6.QtWidgets import QColorDialog, QComboBox, QLineEdit, QMenu, QPushBu
 
 from plotlib.style import NO_MARKER
 from plotlib_gui.i18n import ui_text
+from plotlib_gui.theme.item_badge import BADGE_LABEL_ROLE, BadgeLabel, BadgeRowDelegate
 from plotlib_gui.theme.qt_theme import plain_tooltip, render_hidpi_icon
 from plotlib_gui.view_types import BatchEditDataValues, ColorValue, GroupItem, GroupSchemeItem
 
@@ -70,6 +71,33 @@ class ChoiceField(QComboBox):
                 if isinstance(model, QStandardItemModel):
                     model.item(index).setEnabled(False)
             self.setCurrentIndex(index)
+
+
+class ComputeXField(ChoiceField):
+    """计算的 X 来源，行序号在原通道之前，独立于任何通道编号。"""
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("computeXChannel")
+        self._badges = BadgeRowDelegate(self)
+        self.setItemDelegate(self._badges)
+        self.currentIndexChanged.connect(self._sync_tooltip)
+
+    def set_channels(self, channels: dict[int, BadgeLabel]):
+        """保留仍可用的已选原通道，默认或选项消失时使用序号。"""
+        current = self.currentData()
+        self.set_choices([(ui_text("compute.x_index"), "index"),
+                          *[(label.text, channel) for channel, label in channels.items()]],
+                         current if isinstance(current, int) and current in channels else "index")
+        self._badges.fit_badges(channels.values())
+        self.setItemData(0, plain_tooltip(ui_text("compute.x_index_hint")), Qt.ItemDataRole.ToolTipRole)
+        for row, label in enumerate(channels.values(), start=1):
+            self.setItemData(row, label, BADGE_LABEL_ROLE)
+            self.setItemData(row, plain_tooltip(label.text), Qt.ItemDataRole.ToolTipRole)
+        self._sync_tooltip()
+
+    def _sync_tooltip(self):
+        self.setToolTip(self.itemData(self.currentIndex(), Qt.ItemDataRole.ToolTipRole) or "")
 
 
 class GroupSchemeChoices:

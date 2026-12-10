@@ -342,7 +342,8 @@ def test_zero_and_baseline_send_only_active_fields_and_keep_result_titles(tmp_pa
         dialog.set_operation("baseline")
         _, algorithm = dialog._parameters["algorithm"]
         assert isinstance(algorithm, ChoiceField) and algorithm.currentData() == "modpoly"
-        assert not dialog._x.isHidden() and not dialog._preview_button.isEnabled()
+        assert not dialog._x.isHidden() and dialog._preview_button.isEnabled()
+        assert dialog._x.currentData() == "index"
         assert dialog._title_mode.isHidden()
         dialog._x.set_value(0)
         cases = (("modpoly", "degree", 2), ("snip", "half_window", 20), ("arpls", "lam", 1e5),
@@ -388,7 +389,7 @@ def test_zero_and_baseline_send_only_active_fields_and_keep_result_titles(tmp_pa
 
 
 def test_x_channel_popup_selection_has_dark_background_in_native_style():
-    """带徽标行及空白首项在 Windows 原生样式下仍使用主色选中底。"""
+    """带徽标行及序号首项在 Windows 原生样式下仍使用主色选中底。"""
     from plotlib_gui.panels.compute import ComputeDialog
 
     app = QApplication.instance() or QApplication([])
@@ -444,7 +445,9 @@ def test_compute_dialog_confirms_only_current_preview():
         saves: list[ComputeFormValues] = []
         dialog.preview_requested.connect(requests.append)
         dialog.create_requested.connect(saves.append)
-        assert not dialog._preview_button.isEnabled()
+        assert dialog._preview_button.isEnabled()
+        assert dialog._operation_values() == {"kind": "operation", "name": "derivative", "channels": [0, 2],
+                                              "x": "index", "params": {}}
         dialog._x.set_value(0)
         dialog._preview_button.click()
         assert requests[-1] == {"dataset": 42, "samples": [9, 3], "title": None,

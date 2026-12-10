@@ -11,7 +11,7 @@ import pytest
 
 from conftest import raises_key
 
-from plotlib.compute import merge, norm, sample_views
+from plotlib.compute import butterworth, derivative, merge, norm, onset, sample_views
 from plotlib.dataset import DataSet
 from plotlib.errors import PlotlibKeyError, PlotlibTypeError, PlotlibValueError
 from plotlib.formula import FormulaError, formula_functions, parse_formula, run_formula
@@ -140,6 +140,85 @@ def test_run_formula_matches_hand_written_loop(eis_dataset):
     with raises_key(PlotlibKeyError, 'compute.channel_not_selected', sample=0, channel=0):
         run_formula(select(eis_dataset, ZS_RE), 'c1 / c0')
     assert eis_dataset.data.shape == (3, 9)
+
+
+def test_formula_filters_match_butterworth():
+    """公式里的滤波函数 lowpass、highpass、bandpass 同 butterworth（阶数可省、默认 4）；截止频率和阶数要是一个数，
+    阶数要是整数；超出奈奎斯特频率等参数错误照样报库的错误。"""
+    t = np.linspace(0, 2, 2001)
+    y = np.sin(2 * np.pi * t) + 0.5 * np.sin(2 * np.pi * 20 * t) + 0.25 * np.sin(2 * np.pi * 200 * t)
+    ds = DataSet().form_array(np.column_stack([t, y]), ['A'] * 2, ['t(s)', 'y(V)'], 0, repeat_times=2)
+    cases = [   # (公式, 对应的 butterworth 参数)
+        ('lowpass(c1, c0, 5)', {'cutoff': 5}),
+        ('highpass(c1, c0, 60, 2)', {'kind': 'highpass', 'cutoff': 60, 'order': 2}),
+        ('bandpass(c1, c0, 5, 60)', {'kind': 'bandpass', 'cutoff': (5, 60)}),
+        ('bandpass(c1, c0, 5, 60, 3) - lowpass(c1, c0, 5, 1)', None),
+    ]
+    for text, kwargs in cases:
+        if kwargs is None:
+            expected = (butterworth(y, x=t, kind='bandpass', cutoff=(5, 60), order=3)
+                        - butterworth(y, x=t, cutoff=5, order=1))
+        else:
+            expected = butterworth(y, x=t, **kwargs)
+        np.testing.assert_allclose(run_formula(ds, text).data[:, 2], expected, atol=1e-12, err_msg=text)
+    calls = [   # (公式, 错误类型, 键)
+        ('lowpass(c1, c0, c1)', PlotlibValueError, 'formula.argument_scalar'),
+        ('bandpass(c1, c0, 5, c0)', PlotlibValueError, 'formula.argument_scalar'),
+        ('lowpass(c1, c0, 5, 2.5)', PlotlibValueError, 'formula.argument_integer'),
+        ('lowpass(c1, c0, 600)', PlotlibValueError, 'compute.filter_nyquist'),
+        ('bandpass(c1, c0, 60, 5)', PlotlibValueError, 'compute.filter_cutoff'),
+        ('highpass(c1, c0, 5, 0)', PlotlibValueError, 'compute.filter_order'),
+        ('lowpass(c1, c0 * 0, 5)', PlotlibValueError, 'compute.filter_x_monotonic'),
+    ]
+    for text, error, key in calls:
+        with raises_key(error, key):
+            run_formula(ds, text)
+
+
+def test_formula_onset_aligns_samples():
+    """公式里的 onset(y, x[, 平滑, 窗口, 阈值]) 得起始点的 x（一个数，同 onset 的默认算法 integral，后三个参数
+    依次是 smooth、window、threshold），配合分行公式把各样品按起点对齐；尺度参数要是一个数；常数信号得 NaN。"""
+    ds = DataSet()
+    for k, start in enumerate((0.6, 0.9)):
+        t = np.linspace(0, 2, 2001)
+        y = (t >= start) * 1.0 + 0.02 * np.random.default_rng(k).standard_normal(t.size)
+        ds.expandata(DataSet().form_array(np.column_stack([t, y]), [f'S{k}'] * 2, ['t(s)', 'y(V)'], k,
+                                          repeat_times=2))
+    scaled = 'onset(c1, c0, 0.161, 0.025, 25)'
+    t = np.linspace(0, 2, 2001)
+    expected = [onset(ds.data[:, column], x=t, smooth=0.161, window=0.025, threshold=25)[0] for column in (1, 3)]
+    found = run_formula(ds, scaled).data[0, [2, 5]]
+    np.testing.assert_allclose(found, expected)
+    np.testing.assert_allclose(found, [0.6, 0.9], atol=0.04)    # 默认定位在阶跃上早约 1/4 个平滑窗口
+    aligned = run_formula(ds, [('t0', scaled), ('t', 'c0 - t0')], outputs=['t'])
+    np.testing.assert_allclose(aligned.data[0, [2, 5]], [-v for v in expected])
+    flat = DataSet().form_array(np.column_stack([np.arange(100.0), np.zeros(100)]), ['A'] * 2, ['t', 'y'], 0,
+                                repeat_times=2)
+    assert np.isnan(run_formula(flat, 'onset(c1, c0)').data[:, 2]).all()
+    with raises_key(PlotlibValueError, 'formula.argument_scalar', name='onset', index=3):
+        run_formula(ds, 'onset(c1, c0, c0)')
+
+
+def test_formula_index_gives_row_numbers():
+    """index(y) 给出当前样品的行序号 0, 1, …（每个样品按自己的行数），代替 x 交给要 x 的函数：
+    derivative(c1, index(c1)) 和按序号求导相同，onset(c1, index(c1), …) 得行号；写成一个数时得 [0]。"""
+    ds = DataSet()
+    for k, rows in enumerate((5, 3)):
+        y = np.arange(rows, dtype=float) ** 2
+        ds.expandata(DataSet().form_array(np.column_stack([np.zeros(rows), y]), [f'S{k}'] * 2, ['t(s)', 'y(V)'], k,
+                                          repeat_times=2))
+    out = run_formula(ds, 'index(c1)')
+    np.testing.assert_array_equal(out.data[:, 2], [0, 1, 2, 3, 4])
+    np.testing.assert_array_equal(out.data[:3, 5], [0, 1, 2])
+    assert np.isnan(out.data[3:, 5]).all()                                          # 样品 1 只有 3 行
+    slope = run_formula(ds, 'derivative(c1, index(c1))')
+    np.testing.assert_array_equal(slope.data[:, 2], derivative(np.arange(5.0) ** 2, x=np.arange(5.0)))
+    assert run_formula(ds, 'index(max(c1))').data[0, 2] == 0
+    t = np.linspace(0, 2, 2001)
+    step = (t >= 0.6) * 1.0 + 0.02 * np.random.default_rng(0).standard_normal(t.size)
+    one = DataSet().form_array(np.column_stack([t, step]), ['A'] * 2, ['t(s)', 'y(V)'], 0, repeat_times=2)
+    found = run_formula(one, 'onset(c1, index(c1), 161, 25, 25)').data[0, 2]
+    assert found == onset(step, x='index', smooth=161, window=25, threshold=25)[0] and found == round(found)
 
 
 def test_parse_formula_accepts_only_whitelist():

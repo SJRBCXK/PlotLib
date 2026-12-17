@@ -30,6 +30,7 @@ extensions = [
 
 # ── autodoc / autosummary ─────────────────────────────────────
 autosummary_generate = True                 # 自动生成每个对象的页面（generated/ 目录）
+autosummary_filename_map = {'plotlib.points': 'plotlib.points_function'}  # 避免与 Points 的文件名在 Windows 上冲突
 autoclass_content = 'both'                  # 类页面同时显示类说明和 __init__ 的参数说明
 autodoc_member_order = 'bysource'           # 成员按源码顺序排列
 autodoc_typehints = 'none'                  # 类型已写在 Parameters 里，签名不再重复显示

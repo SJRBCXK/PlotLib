@@ -729,6 +729,7 @@ def _preview_onset(window: MainWindow):
     window.dataset_list.set_current(0)
     dialog = _onset_preview_window(window, session, 0)
     dialog._x.set_value(0)
+    dialog._channels.set_selected([1])
     dialog._timer.stop()
     dialog._request_diagnosis()
     dialog.open()
@@ -742,8 +743,13 @@ def _preview_compute(window: MainWindow, state: str):
         titles.extend(["Current (mA)", "Frequency (Hz)", "Power (W)", "", "Impedance (Ω)", "Phase (°)",
                        "Amplitude (V)", "Reference (V)", "Temperature (°C)", "Long measurement name (kPa)"])
     for id_, name, gain in ((3, "Run 3 · Reference", 0.8), (9, "Run 9 · Treated", 1.2)):
-        y = gain * (np.cos(x / 6) + 0.4)
-        values = np.column_stack([x, *(factor * y for factor in range(1, len(titles)))])
+        sample_x = x + 0.2 * (x % 2) if state == "compute-filter" and id_ == 9 else x
+        if state == "compute-resample" and id_ == 9:
+            sample_x = x + 4 + 0.2 * (x % 2)
+        y = gain * (np.cos(sample_x / 6) + 0.4)
+        if state == "compute-gaps" and id_ == 9:
+            y[8:10] = np.nan
+        values = np.column_stack([sample_x, *(factor * y for factor in range(1, len(titles)))])
         dataset.expandata(DataSet().form_array(values, [name] * len(titles), titles, id_, repeat_times=len(titles)))
     session = Session()
     session.datasets[0] = DatasetEntry(0, "piezo.csv", dataset, {}, FileSource("piezo.csv", len(titles) + 1))
@@ -795,7 +801,7 @@ def _preview_compute(window: MainWindow, state: str):
         update_actions(window.dataset_list.current_id())
         return
 
-    samples = None if state in ("compute-operation", "compute-filter") else [9]
+    samples = None if state in ("compute-operation", "compute-filter", "compute-gaps", "compute-slice", "compute-resample") else [9]
     dialog = _compute_preview_window(window, session, 0, samples)
     dialog.open()
     if state == "compute-checklist":
@@ -803,12 +809,27 @@ def _preview_compute(window: MainWindow, state: str):
         dialog._x.set_value(0)
         dialog._channels.set_selected([0, 2, 7, 9, 10])
         return
-    elif state == "compute-operation":
+    elif state in ("compute-operation", "compute-gaps"):
         dialog.set_operation("normalize")
         dialog._channels.set_selected([1])
+    elif state == "compute-slice":
+        dialog.set_operation("slice_x")
+        dialog._x.set_value(0)
+        dialog._channels.set_selected([1])
+        dialog._slice.start.setText("0")
+        dialog._slice.stop.setText("8")
+        dialog._slice.mode.set_value("number")
+        dialog._slice.number.setText("5")
+    elif state == "compute-resample":
+        dialog.set_operation("resample")
+        dialog._x.set_value(0)
+        dialog._channels.set_selected([1])
+        dialog._resample_fields.mode.set_value("step")
+        dialog._resample_fields.step.setText("0.5")
     elif state == "compute-filter":
         dialog.set_operation("filter")
         dialog._x.set_value(0)
+        dialog._channels.set_selected([1])
         dialog._filter_kind.set_value("bandpass")
         dialog._filter_cutoff.setText("0.03")
         dialog._filter_cutoff_high.setText("0.2")
@@ -920,8 +941,8 @@ def build_preview(state: str) -> MainWindow:
 
     if state == "onset":
         QTimer.singleShot(0, lambda: _preview_onset(window))
-    if state in ("analysis-shortcuts", "compute-operation", "compute-filter", "compute-formula", "compute-formula-rows",
-                 "compute-error", "compute-checklist"):
+    if state in ("analysis-shortcuts", "compute-operation", "compute-filter", "compute-gaps", "compute-slice", "compute-resample",
+                 "compute-formula", "compute-formula-rows", "compute-error", "compute-checklist"):
         QTimer.singleShot(0, lambda: _preview_compute(window, state))
         return window
 
@@ -1009,7 +1030,7 @@ def main():
             "edit-batch", "edit-bar-batch", "edit-figure", "edit-bar-figure", "edit-conflict", "edit-pages",
             "export", "export-plotly", "error-details", "reorder", "derive", "collect",
             "analysis-shortcuts", "compute-operation", "compute-formula", "compute-formula-rows", "compute-error",
-            "compute-checklist", "compute-filter", "onset",
+            "compute-checklist", "compute-filter", "compute-gaps", "compute-slice", "compute-resample", "onset",
         ),
         default="empty",
     )

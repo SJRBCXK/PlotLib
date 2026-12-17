@@ -74,7 +74,9 @@
 只有选作输出的变量会追加为子数据集的结果列。来源记录保存用户填写的参数和公式。
 ``Session.preview_compute`` 在完整样品上计算，返回结果矩阵、新增列位置、每个样品实际行数和非有限值统计；
 它不登记条目、不分配编号、不通知目录。 ``views.compute_preview_values`` 默认只投影前 20 行，
-用 ``None`` 表示拼接后补出的格子，保留计算产生的 NaN。右栏筛选只改变可见列。
+用 ``None`` 表示根据各样品结果行数判定的补位，保留计算产生的 NaN。右栏筛选只改变可见列。
+对返回新 X 的算子，会话从每个样品的结果 X 列确定最后一行。重采样的共用网格在样品范围外仍有 X，信号 NaN 仍计入预览。
+裁行结果长度可以因样品而异，拼接时补出的行不计入结果统计。
 
 ``Session.compute_dataset`` 重新执行计算，成功后才登记带 ``DerivedSource.compute`` 的子数据集并通知目录。
 相同计算请求和不变的输入下，内置算子或公式的结果与试算一致。附带的请求可以用于后续重算，
@@ -82,6 +84,19 @@
 
 需要 X 的算子在 ``OperationStep.x`` 中保存原通道号或 ``'index'``。后者按每个样品的有效行范围生成零基序号。
 带通滤波的上下限在表单中是两元素列表，``forms.compute_request`` 将它冻结为元组，``forms.compute_values`` 回填成列表。
+
+``ComputePreview.resampled`` 记录计算时临时插值的 ``(样品号, 源通道号)``。计算窗口接收按样品汇总的通道列表。
+``Session.preview_uniform_grid`` 可读取一条曲线的诊断网格，使用所请求的单个样品、单个信号通道及对应 X。
+``ComputePreview.gaps`` 记录库成功计算后报告的 ``(样品号, 源通道号, 缺测行数)``，与输出非有限值统计分开。
+视图把每个样品的缺测按源通道归并。新增列有直接来源时，通过 ``father_idx`` 查得源通道号，投影为 ``source_channel``。
+
+数据裁剪表单可传固定偏移、点结果数据集与源通道（``PointOffsets``），或已保存的按样品偏移（``PerSampleValues``）。
+会话校验点结果和来源数据集的关系，并在试算或提交时解析为按样品的偏移值。创建的子数据集把数值快照存入 ``DerivedSource.compute``，
+供回填原设置。``PerSampleValues.source`` 可记录点结果编号与源通道，供目录说明使用。即使点结果移除，快照仍可用于计算。
+快照中的 ``None`` 表示未检出，调用库时转为 NaN。
+重采样表单用 ``step`` 或 ``n`` 表示指定间隔或点数，将不适用的参数设为 ``None``。共用网格由库在逐样品计算前生成。
+``views.dataset_items`` 为派生条目生成多行悬停说明，首行是来源摘要。裁剪的空范围端点显示为「不限」，重采样显示为「自动」。
+重采样只列生效的网格设置。自动确定网格时显示一次「步长：自动」。
 
 ``Session.preview_onset`` 对一个样品的一个 Y 通道生成只读诊断，X 来源和算法参数沿用批量请求。是否重采样由 X、Y 都有限的有效点决定。
 ``views.onset_diagnosis_values`` 将诊断转为界面载荷，保留特征曲线里的 NaN 断点，将缺失的标记或单边阈值转为 ``None``。
@@ -170,8 +185,10 @@
    diagnosis = onset_diagnosis_values(session.preview_onset(request))
    preview = session.preview_compute(request)
    assert list(session.datasets) == [parent]
-   assert diagnosis['onset'] is not None and diagnosis['onset'] == preview.dataset.data[0, 0]
-   assert preview.dataset.units == ['index']
+   row, x0, y0 = preview.dataset.data[0]
+   assert diagnosis['onset'] is not None and diagnosis['onset'] == x0 == row
+   assert np.isclose(y0, signal[int(row)])
+   assert preview.dataset.units == ['index', 'index', 'Voltage (V)']
    entry = session.entry(session.compute_dataset(request))
    assert entry.source.compute == request
    assert np.array_equal(entry.dataset.data, preview.dataset.data)

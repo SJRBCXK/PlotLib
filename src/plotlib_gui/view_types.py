@@ -24,7 +24,7 @@ class DatasetOption(TypedDict):
 class DatasetItem(DatasetOption):
     """目录使用的数据集条目，含派生来源及可选样品列表。"""
     parent: int | None  # 导入条目为 None，派生条目保留来源数据集编号。
-    source: NotRequired[str]  # 悬停显示文件路径或父数据集名称，父项已删除时显示其编号。
+    source: NotRequired[str]  # 悬停显示文件路径或派生说明；多行说明的首行为来源摘要。
     samples: NotRequired[list[SampleItem]]  # 省略表示旧调用未提供样品，空列表表示零个样品。
 
 
@@ -107,9 +107,33 @@ class PreviewColumnItem(TypedDict):
     title: str
     sample_name: NotRequired[str]
     unit: NotRequired[str]
+    channel_label: NotRequired[str]  # 面板可指定显示标签，单位和通道号仍按原值读取。
+    channel_source: NotRequired[str]  # 筛选项和提示中的源通道说明。
 
 
-type ComputeParameterValue = str | int | float | bool | list[float] | None
+class OffsetFromPoints(TypedDict):
+    """从当前数据集的点结果中读取各样品的 X 偏移。"""
+
+    kind: Literal["points"]
+    dataset: int
+    channel: int
+
+
+class OffsetBySample(TypedDict):
+    """数据裁剪的偏移快照，可附带用于显示的点结果来源。"""
+
+    kind: Literal["by_sample"]
+    values: list[list[int | float | None]]  # 每项为 [样品号, 偏移或 None]。
+    source: NotRequired[OffsetFromPoints]  # 用 values 参与计算，来源失效时仍可使用快照。
+
+
+class PointSourceItem(DatasetOption):
+    """可为当前数据集提供偏移的点结果及其源通道。"""
+
+    channels: list[int]
+
+
+type ComputeParameterValue = str | int | float | bool | list[float] | list[float | None] | OffsetFromPoints | OffsetBySample | None
 type ComputeMode = Literal["append", "extract"]
 type ComputeX = int | Literal["index"] | None
 
@@ -203,12 +227,38 @@ class ComputePreviewColumnItem(PreviewColumnItem):
     """复用样品与通道表头，并注明此列是否由计算产生。"""
 
     is_result: bool
+    source_channel: NotRequired[int]  # 经确认的源通道号（cN）。
 
 
 class ComputeNonfiniteItem(SampleItem):
     """完整试算中该样品的结果列出现非有限值的行数。"""
 
     rows: int
+
+
+class ComputeResampledItem(SampleItem):
+    """同一样品中，计算时临时插值到等距网格的源通道。"""
+
+    channels: list[int]
+
+
+class ComputeGapChannelItem(TypedDict):
+    """一条源通道及其内部缺测行数。"""
+
+    channel: int
+    count: int
+
+
+class ComputeGapItem(SampleItem):
+    """同一样品中参与计算且有内部缺测的源通道。"""
+
+    channels: list[ComputeGapChannelItem]
+
+
+class ComputeOffsetItem(SampleItem):
+    """裁行时某个样品实际采用的偏移。"""
+
+    value: float | None
 
 
 class ComputePreviewValues(TypedDict):
@@ -218,6 +268,9 @@ class ComputePreviewValues(TypedDict):
     rows: list[list[int | float | complex | None]]  # 按行排列，列顺序与表头相同。
     row_count: int  # 完整表格的行数，用来区分已显示和总行数。
     nonfinite: list[ComputeNonfiniteItem]
+    resampled: NotRequired[list[ComputeResampledItem]]  # 兼容尚未提供重采样统计的预览。
+    gaps: NotRequired[list[ComputeGapItem]]  # 兼容尚未提供输入缺测统计的预览。
+    offsets: NotRequired[list[ComputeOffsetItem]]  # 裁行时回填；None 偏移表示该样品保留零行。
 
 
 class OnsetDiagnosisValues(TypedDict):

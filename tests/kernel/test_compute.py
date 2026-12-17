@@ -19,13 +19,19 @@ import pytest
 from conftest import raises_key
 
 from plotlib import compute
-from plotlib.compute import (Reduction, ResultColumns, baseline, butterworth, derivative, group_views, merge,
-                             merge_groups, norm, integrate, normalize, operations, reduce_columns, reduce_groups,
-                             reduce_values, register_operation, run_operation, sample_views, scale, smooth, zero)
+from plotlib.compute import (Reduction, ResultColumns, baseline, butterworth, derivative, group_views,
+                             interior_gaps, merge, merge_groups, norm, integrate, normalize, operations,
+                             point_offsets, points, reduce_columns,
+                             reduce_groups,
+                             reduce_values, register_operation, resampled_channels, run_operation, sample_views,
+                             scale, smooth, zero)
 from plotlib.dataset import DataSet
-from plotlib.errors import PlotlibKeyError, PlotlibRuntimeError, PlotlibTypeError, PlotlibValueError
+from plotlib.errors import (PlotlibError, PlotlibKeyError, PlotlibRuntimeError, PlotlibTypeError, PlotlibValueError,
+                            PlotlibWarning)
 from plotlib.group import Group
+from plotlib.formula import run_formula
 from plotlib.i18n import tr
+from plotlib.operators import resample, slice_x, uniform_grid
 from plotlib.selection import select
 
 ZS_RE, ZS_IM = "Zs'(ohm)", "Zs''(ohm)"
@@ -781,6 +787,601 @@ def test_butterworth_handles_uneven_x():
     for bad in ([0.0, 1.0, 1.0, 2.0], [0.0, 1.0, 0.5, 2.0], [0.0, 1.0, nan, 0.5, 2.0]):   # 重复、来回、隔着 NaN 来回
         with raises_key(PlotlibValueError, 'compute.filter_x_monotonic'):
             butterworth(np.ones(len(bad)), x=np.array(bad), cutoff=0.1)
+
+
+def test_uniform_grid_resamples_only_uneven_x():
+    """uniform_grid：只用 x、y 都有限的行，rows 是它们在输入里的行号；等距时原样给出、不插值；
+    不等距（包括 y 中间缺测留下的空洞）时线性插值到同样点数的等距网格，首末点对齐、行序不变，x 递减照样；
+    'index' 按行序号；有效点不到 3 个（只有一个间隔）时不插值，两个点跨度接近浮点上限也不溢出；
+    y 不是一维、是复数，x 形状不对、不单调都报错。"""
+    x = np.linspace(0, 2, 11)
+    y = x ** 2
+    kept = uniform_grid(y, x)
+    assert kept.resampled is False
+    for got, expected in ((kept.x, x), (kept.y, y), (kept.rows, np.arange(11))):
+        np.testing.assert_array_equal(got, expected)
+    holed = y.copy()
+    holed[4] = nan                                              # y 缺一行：剩下的 x 隔着空洞不再等距
+    hole = uniform_grid(holed, x)
+    assert hole.resampled is True
+    np.testing.assert_array_equal(hole.rows, [0, 1, 2, 3, 5, 6, 7, 8, 9, 10])
+    np.testing.assert_allclose(np.diff(hole.x), 2 / 9)
+    assert (hole.x[0], hole.x[-1]) == (0.0, 2.0)
+    np.testing.assert_allclose(hole.y, np.interp(hole.x, np.delete(x, 4), np.delete(y, 4)))
+    uneven = np.array([0.0, 0.1, 0.2, 0.3, 1.0, 2.0, 4.0])
+    forward, backward = uniform_grid(uneven ** 2, uneven), uniform_grid(uneven[::-1] ** 2, uneven[::-1])
+    np.testing.assert_allclose(forward.x, np.linspace(0, 4, 7))
+    np.testing.assert_allclose(backward.x, forward.x[::-1])
+    np.testing.assert_allclose(backward.y, forward.y[::-1])
+    np.testing.assert_array_equal(backward.rows, np.arange(7))
+    by_row = uniform_grid(holed, 'index')
+    assert by_row.resampled is True and by_row.x[0] == 0 and by_row.x[-1] == 10      # 序号隔着空洞也不等距
+    assert uniform_grid(y, 'index').resampled is False
+    few = uniform_grid([1.0, nan, 2.0], [0.0, 1.0, inf])
+    assert few.resampled is False and few.rows.tolist() == [0] and few.y.tolist() == [1.0]
+    with warnings.catch_warnings():                                  # 两个点只有一个间隔：总是等距，跨度再大也不溢出
+        warnings.simplefilter('error')
+        pair = uniform_grid([1.0, 2.0], [-1e308, 1e308])
+    assert pair.resampled is False and pair.x.tolist() == [-1e308, 1e308] and pair.y.tolist() == [1.0, 2.0]
+    with raises_key(PlotlibValueError, 'compute.uniform_grid_x_monotonic'):
+        uniform_grid([1.0, 2.0, 3.0, 4.0], [0.0, 1.0, nan, 0.5])                     # 隔着无效值来回
+    with raises_key(PlotlibValueError, 'compute.uniform_grid_values'):
+        uniform_grid([[1.0, 2.0]], [0.0])
+    with raises_key(PlotlibTypeError, 'compute.uniform_grid_complex'):
+        uniform_grid([1j, 2.0], [0.0, 1.0])
+    with raises_key(PlotlibValueError, 'compute.x_shape'):
+        uniform_grid([1.0, 2.0], [0.0])
+
+
+def test_baseline_handles_uneven_x():
+    """snip、arpls 遇到不等距 x（或 y 中间缺测）时，在 uniform_grid 的等距网格上算基线、再插回原来的 x：
+    结果和手动先网格、后插回的相同；前密后疏的采样上，密集区的宽峰也按同样的 x 宽度削掉、找回真实基线
+    （当成等距时 snip 的误差约 0.16、arpls 约 2.3）；x 递减时按行对应；缺测行仍为 NaN；
+    snip、arpls 要 x 严格单调，linear、modpoly 照旧不要求。"""
+    x = np.concatenate([np.linspace(0, 4, 241, endpoint=False), np.linspace(4, 10, 61)])   # 前密后疏
+    truth = 0.05 * x ** 2 - 0.3 * x + 2
+    peaks = 3 * np.exp(-((x - 2) / 0.3) ** 2) + 2 * np.exp(-((x - 7) / 0.4) ** 2)     # 宽峰在密集区
+    y = truth + peaks + np.random.default_rng(1).normal(0, 0.02, x.size)
+    cases: list[tuple[str, dict[str, Any], float]] = [('snip', {'half_window': 20}, 0.08),
+                                                      ('arpls', {'lam': 1e4}, 0.03)]
+    for algorithm, params, tolerance in cases:
+        found = baseline(y, x=x, algorithm=algorithm, **params)
+        grid = uniform_grid(y, x)
+        by_hand = np.interp(x, grid.x, baseline(grid.y, x=grid.x, algorithm=algorithm, **params))
+        np.testing.assert_allclose(found, by_hand, rtol=1e-9, err_msg=algorithm)    # 只差量级缩放的舍入
+        assert np.abs(found - truth).max() < tolerance, algorithm
+        np.testing.assert_allclose(baseline(y[::-1], x=x[::-1], algorithm=algorithm, **params), found[::-1],
+                                   atol=1e-9, err_msg=algorithm)
+        holed = y.copy()
+        holed[100] = nan
+        found = baseline(holed, x=x, algorithm=algorithm, **params)
+        assert np.isnan(found[100]) and np.isfinite(np.delete(found, 100)).all(), algorithm
+    back_and_forth = np.array([0.0, 1.0, 2.0, 1.5, 3.0, 4.0])
+    for algorithm in ('snip', 'arpls'):
+        with raises_key(PlotlibValueError, 'compute.baseline_x_monotonic', algorithm=algorithm):
+            baseline(np.ones(6), x=back_and_forth, algorithm=algorithm)
+    for algorithm in ('linear', 'modpoly'):
+        assert baseline(np.arange(6.0), x=back_and_forth, algorithm=algorithm, points=2).shape == (6,)
+
+
+def test_resampled_channels_lists_inputs_on_uneven_x(registry):
+    """resampled_channels：需要等距的计算（filter、onset，baseline 的 snip、arpls，登记时声明的）列出
+    会插值到等距网格的（样品, 通道）；x 不等距或 y 中间缺测都算；x='index' 时只看缺测；
+    不需要等距的计算、等距的输入得空；选区里的 x 通道不算；写错和 run_operation 一样报错。"""
+    t = np.linspace(0, 1, 50)
+    uneven = np.concatenate([np.linspace(0, 0.5, 40, endpoint=False), np.linspace(0.5, 1, 10)])
+    ds = DataSet()
+    for k, x in enumerate((t, uneven)):
+        y, z = np.sin(6 * x), np.cos(6 * x)
+        if k == 0:
+            z[20] = nan                                          # 等距样品里只有 z 有空洞
+        ds.expandata(DataSet().form_array(np.column_stack([x, y, z]), [f'S{k}'] * 3, ['t(s)', 'y(V)', 'z(V)'], k,
+                                          repeat_times=3))
+    sel = select(ds, 'y(V)', 'z(V)')
+    uneven_inputs = ((0, 2), (1, 1), (1, 2))
+    assert resampled_channels(sel, 'filter', x=0, cutoff=5) == uneven_inputs
+    assert resampled_channels(sel, 'onset', x=0) == uneven_inputs
+    for algorithm in ('snip', 'arpls'):
+        assert resampled_channels(sel, 'baseline', x=0, algorithm=algorithm) == uneven_inputs, algorithm
+    for algorithm in ('linear', 'modpoly'):
+        assert resampled_channels(sel, 'baseline', x=0, algorithm=algorithm) == (), algorithm
+    assert resampled_channels(sel, 'baseline', x=0) == ()                                # 默认 modpoly
+    assert resampled_channels(sel, 'filter', x='index', cutoff=0.1) == ((0, 2),)
+    assert resampled_channels(sel, 'normalize') == ()
+    assert resampled_channels(select(ds, 't(s)', 'y(V)'), 'filter', x=0, cutoff=5) == ((1, 1),)
+    assert operations()['filter'].needs_uniform is True and operations()['derivative'].needs_uniform is False
+    register_operation('gridded', lambda values, *, x, strict=True: values, needs_x=True, mode='append',
+                       units='{y}', needs_uniform=lambda params: params.get('strict', True))
+    assert resampled_channels(sel, 'gridded', x=0) == uneven_inputs
+    assert resampled_channels(sel, 'gridded', x=0, strict=False) == ()
+    with raises_key(PlotlibTypeError, 'compute.operation_uniform', name='odd'):
+        register_operation('odd', lambda values: values, needs_x=False, mode='append', units='{y}',
+                           needs_uniform='yes')  # type: ignore[arg-type]
+    with raises_key(PlotlibValueError, 'compute.operation_x_missing', name='filter'):
+        resampled_channels(sel, 'filter', cutoff=5)
+    for bad_x in ([0.0, 2.0, 1.0, 3.0], [1.0, 1.0, 1.0, 1.0]):              # 来回、常数：和 uniform_grid 一样报错
+        wobbly = DataSet().form_array(np.column_stack([bad_x, np.arange(4.0)]), ['W'] * 2, ['t(s)', 'y(V)'], 0, 2)
+        with raises_key(PlotlibValueError, 'compute.uniform_grid_x_monotonic'):
+            resampled_channels(select(wobbly, 'y(V)'), 'filter', x=0, cutoff=0.1)
+    assert resampled_channels(select(wobbly, 'y(V)'), 'derivative', x=0) == ()     # 不需要等距的不查
+    with raises_key(PlotlibValueError, 'compute.operation_unknown'):
+        resampled_channels(sel, 'nope')
+
+
+def lineage_dataset() -> DataSet:
+    """两个样品，通道 0 是 x、1 和 2 是信号，先选成子数据集：father_idx 是子数据集里的位置，initial_idx 指回最初的列。"""
+    t = np.linspace(0, 1, 41)
+    whole = DataSet()
+    for sample in range(2):
+        step = (t >= 0.3 + 0.2 * sample) + 0.0
+        whole.expandata(DataSet().form_array(np.column_stack([t, t, step, 2 * step]), [f'S{sample}'] * 4,
+                                             ['extra', 't(s)', 'y(V)', 'z(V)'], sample, repeat_times=4))
+    return select(whole, 't(s)', 'y(V)', 'z(V)').to_dataset()
+
+
+def test_computed_columns_trace_their_source_column(registry):
+    """计算生成的列，father_idx 指向它所用的源列在父数据集里的位置，initial_idx 顺着指回最初的列：
+    追加、分部分、提取都按「输入通道 × 部分」逐列对应，公式逐通道套用时对应套用的通道；
+    对应不上（结果列数不同、普通公式、直接调用 merge）时 father_idx、initial_idx 都是 -1，表示没有单一来源；
+    复制的原通道照旧。"""
+    source = lineage_dataset()
+    pos = source.column_positions
+
+    def traced(out, sample):
+        own = [i for i, owner in enumerate(out.sample_idx) if owner == sample]
+        return [out.father_idx[i] for i in own], [out.initial_idx[i] for i in own]
+
+    sel = select(source, 'y(V)', 'z(V)')
+    y0, z0, y1, z1 = pos[(0, 1)], pos[(0, 2)], pos[(1, 1)], pos[(1, 2)]
+    appended = run_operation(sel, 'derivative', x=0)                 # 追加：原通道 3 个，再接两列结果
+    assert traced(appended, 1) == ([pos[(1, 0)], y1, z1, y1, z1],
+                                   [source.initial_idx[i] for i in (pos[(1, 0)], y1, z1, y1, z1)])
+    parts = run_operation(sel, 'baseline', x=0)                      # 每个通道两部分
+    assert traced(parts, 0)[0] == [pos[(0, 0)], y0, z0, y0, y0, z0, z0]
+    onset_out = run_operation(sel, 'onset', x=0)                     # 提取：每个通道 index、x、y 三列
+    assert traced(onset_out, 1)[0] == [y1] * 3 + [z1] * 3
+    assert traced(run_operation(sel, 'reduce', how='max'), 0)[0] == [y0, z0]
+    each = run_formula(source, 'y * 2', each=[2, 1])                 # 逐通道套用：按 each 的顺序
+    assert traced(each, 0)[0][-2:] == [z0, y0]
+    rows = run_formula(source, [('a', 'y + 1'), ('b', 'y - 1')], outputs=['a', 'b'], each=[1])
+    assert traced(rows, 0)[0][-2:] == [y0, y0]
+    plain = run_formula(source, 'c1 + c2')                           # 用了两个通道：对应不上，标 -1
+    assert traced(plain, 1) == ([pos[(1, 0)], y1, z1, -1],
+                                [source.initial_idx[i] for i in (pos[(1, 0)], y1, z1)] + [-1])
+    by_hand = merge(sel, {view.id: view.values[:, :1] for view in sample_views(sel)}, units='u', mode='extract')
+    assert (by_hand.father_idx, by_hand.initial_idx) == ([-1, -1], [-1, -1])
+    register_operation('pair', lambda values: values.sum(axis=1, keepdims=True), needs_x=False, mode='extract',
+                       units='sum')
+    summed = run_operation(sel, 'pair')                              # 两列合成一列：对应不上
+    assert (summed.father_idx, summed.initial_idx) == ([-1, -1], [-1, -1])
+
+
+def test_points_reads_point_results_back_to_source(registry):
+    """points：按（样品, 源通道）取出点结果的行号、x、y，并核对确实是源数据那一行的值（x 可以是某一列或行序号）；
+    多点结果是多行，NaN 行表示没有点，未检出得空数组；源数据集不对、数据被改过、列不是三个一组都报错。"""
+    source = lineage_dataset()
+    sel = select(source, 'y(V)', 'z(V)')
+    found = points(run_operation(sel, 'onset', x=0, algorithm='threshold'), source)
+    assert list(found) == [(0, 1), (0, 2), (1, 1), (1, 2)]
+    t = source.data[:, source.column_positions[(0, 0)]]
+    for (sample, channel), point in found.items():
+        column = source.data[:, source.column_positions[(sample, channel)]]
+        assert (point.sample, point.channel) == (sample, channel)
+        assert point.rows.dtype.kind == 'i' and point.rows.size == 1
+        row = int(point.rows[0])
+        assert point.x[0] == t[row] and point.y[0] == column[row], (sample, channel)
+        assert abs(point.x[0] - (0.3 + 0.2 * sample)) <= 0.03, (sample, channel)
+    by_row = points(run_operation(sel, 'onset', x='index', algorithm='threshold'), source)
+    assert all(point.x[0] == point.rows[0] for point in by_row.values())
+
+    def extremes(values, *, x):                                      # 每列两个点：最大、最小（模拟寻峰）
+        out = np.full((2, values.shape[1] * 3), np.nan)
+        for column in range(values.shape[1]):
+            for k, row in enumerate((np.nanargmax(values[:, column]), np.nanargmin(values[:, column]))):
+                out[k, 3 * column:3 * column + 3] = (row, x[row], values[row, column])
+        return out
+    register_operation('extremes', extremes, needs_x=True, mode='extract', units=('index', '{x}', '{y}'),
+                       parts=('index', 'x', 'y'))
+    two = points(run_operation(sel, 'extremes', x=0), source)
+    assert two[(1, 2)].rows.tolist() == [int(np.argmax(source.data[:, source.column_positions[(1, 2)]])), 0]
+    flat = lineage_dataset()
+    flat.data[:, flat.column_positions[(0, 1)]] = 1.0                 # 常数：起始点未检出
+    empty = points(run_operation(select(flat, 'y(V)'), 'onset', x=0), flat)[(0, 1)]
+    assert empty.rows.size == empty.x.size == empty.y.size == 0
+    other = lineage_dataset()
+    other.data[:, other.column_positions[(1, 1)]] += 0.5              # 数据改过：y 对不上
+    with raises_key(PlotlibValueError, 'compute.points_mismatch', sample=1, channel=1):
+        points(run_operation(sel, 'onset', x=0, algorithm='threshold'), other)
+    with raises_key(PlotlibValueError, 'compute.points_layout'):
+        points(run_operation(sel, 'reduce', how='max'), source)       # 每个源通道只有一列，不是点结果
+    with raises_key(PlotlibValueError, 'compute.points_source'):
+        points(run_formula(source, 'c1 + c2'), source)                # 来源对不上
+
+
+def gap_dataset() -> DataSet:
+    """样品 0 有 8 行、样品 1 有 5 行（拼接后补 3 行 NaN）；通道 0 是 t，1～3 是 y、z、w。
+
+    样品 0：y 开头、末尾各一个 NaN，中间第 3、4 行缺测；w 中间第 5 行缺测；t、z 完整。
+    样品 1：t 中间第 2 行缺测；y 第 3 行是无穷大（不算缺测）；z 整列 NaN（不报）。
+    """
+    whole = DataSet()
+    t0, y0, z0, w0 = np.arange(8.0), np.arange(8.0) ** 2, np.ones(8), np.arange(8.0)
+    y0[[0, 3, 4, 7]] = nan
+    w0[5] = nan
+    t1, y1, z1, w1 = np.arange(5.0), np.arange(5.0), np.full(5, nan), np.arange(5.0)
+    t1[2], y1[3] = nan, inf
+    for sample, columns in enumerate(((t0, y0, z0, w0), (t1, y1, z1, w1))):
+        whole.expandata(DataSet().form_array(np.column_stack(columns), [f'S{sample}'] * 4,
+                                             ['t(s)', 'y(V)', 'z(V)', 'w(V)'], sample, repeat_times=4))
+    return whole
+
+
+def test_interior_gaps_are_reported_after_computing(registry):
+    """中间缺测：interior_gaps 按（样品, 通道, 行数）列出选区里各列中间的 NaN（开头、末尾连续的不算，整列 NaN、
+    无穷大、拼接补的行都不算），给了 x 通道时 x 列排在样品最前；run_operation、run_formula 照常算完，
+    再发一条 PlotlibWarning，gaps 是参与计算的列（公式只看用到的通道和 each）；没有缺测、计算报错时不发。"""
+    ds = gap_dataset()
+    sel = select(ds, 'y(V)', 'z(V)')
+    assert interior_gaps(sel) == ((0, 1, 2),)
+    assert interior_gaps(sel, x=0) == ((0, 1, 2), (1, 0, 1))
+    assert interior_gaps(sel, x='index') == ((0, 1, 2),)
+    assert interior_gaps(select(ds, 'z(V)')) == ()
+    with raises_key(PlotlibTypeError, 'compute.operation_x_type'):
+        interior_gaps(sel, x='rows')  # type: ignore[arg-type]
+
+    def gap_warnings(call):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            result = call()
+        found = [w.message for w in caught if issubclass(w.category, PlotlibWarning)]
+        return result, found
+
+    calls = [   # (计算, 期望的 gaps；None 表示不发)
+        (lambda: run_operation(sel, 'derivative', x=0), ((0, 1, 2), (1, 0, 1))),
+        (lambda: run_operation(sel, 'derivative', x='index'), ((0, 1, 2),)),
+        (lambda: run_operation(select(ds, 'z(V)'), 'normalize'), None),
+        (lambda: run_formula(ds, 'c1 + c2'), ((0, 1, 2),)),                  # w 有缺测但没用到
+        (lambda: run_formula(ds, 'y * 2', each=[3, 2]), ((0, 3, 1),)),
+        (lambda: run_formula(ds, 'derivative(c2, c0)'), ((1, 0, 1),)),
+        (lambda: run_formula(ds, 'c2 * 2'), None),
+    ]
+    for number, (call, expected) in enumerate(calls):
+        result, found = gap_warnings(call)
+        assert isinstance(result, DataSet), number
+        if expected is None:
+            assert found == [], number
+            continue
+        assert len(found) == 1, number
+        message = found[0]
+        assert isinstance(message, PlotlibWarning) and isinstance(message, UserWarning)
+        assert message.key == 'compute.interior_gaps' and message.values['gaps'] == expected, number
+        assert str(message) == tr('compute.interior_gaps', **message.values)
+
+    def broken(values):
+        raise ValueError('boom')
+    register_operation('broken', broken, needs_x=False, mode='append', units='{y}')
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        with pytest.raises(ValueError, match='boom'):
+            run_operation(sel, 'broken')
+    assert not [w for w in caught if issubclass(w.category, PlotlibWarning)]
+
+
+def test_slice_x_keeps_real_rows_in_window():
+    """slice_x 直接调用：保留 x − offset 落在 span 里的真实行（两端都含、行序不变、不插值），返回第 0 列是新 x
+    （align 时是 x − offset，否则原 x）、后面是各通道的二维数组；x 来回时几段都留；x 不是有限值的行去掉，
+    窗口内通道的 NaN 照留；span 单边、默认全量；offset 是 NaN 或无穷、窗口里没有点时得 0 行；x 可以写 'index'；
+    span、offset 写错报错。"""
+    x = np.array([0.0, 1.0, 2.0, 3.0, 4.0, 5.0])
+    values = np.column_stack([10 * x, -x])
+    values[2, 1] = nan
+    cases = [   # (x, 参数, 期望的结果)
+        (x, {'span': (1, 3)}, [[1, 10, -1], [2, 20, nan], [3, 30, -3]]),
+        (x, {'span': (1, 3), 'offset': 1}, [[1, 20, nan], [2, 30, -3], [3, 40, -4]]),
+        (x, {'span': (1, 3), 'offset': 1, 'align': False}, [[2, 20, nan], [3, 30, -3], [4, 40, -4]]),
+        (x, {'span': (4, None)}, [[4, 40, -4], [5, 50, -5]]),
+        (x, {'span': (None, 0.5), 'offset': np.float32(-0.5)}, [[0.5, 0, 0]]),
+        (np.array([0.0, 1.0, 2.0, 1.0, 0.0, 1.0]), {'span': (0.5, 1.5)}, [[1, 10, -1], [1, 30, -3], [1, 50, -5]]),
+        (np.array([0.0, nan, 2.0, inf, -inf, 5.0]), {}, [[0, 0, 0], [2, 20, nan], [5, 50, -5]]),
+        ('index', {'span': (4, 5), 'offset': 0}, [[4, 40, -4], [5, 50, -5]]),
+    ]
+    for number, (x_given, kwargs, expected) in enumerate(cases):
+        np.testing.assert_array_equal(slice_x(values, x=x_given, **kwargs), np.array(expected, dtype=float),
+                                      err_msg=str(number))
+    empty: list[dict[str, Any]] = [{'offset': nan}, {'offset': inf}, {'span': (10, 20)}]
+    for kwargs in empty:
+        assert slice_x(values, x=x, **kwargs).shape == (0, 3), kwargs
+    # 超出浮点范围的整数按同号的无穷大处理（偏移、范围本来就收无穷大），不漏出原生的 OverflowError
+    huge: list[tuple[dict[str, Any], int]] = [({'offset': 10 ** 400}, 0), ({'offset': -10 ** 400}, 0),
+                                              ({'span': (10 ** 400, None)}, 0), ({'span': (None, 10 ** 400)}, 6),
+                                              ({'span': (-10 ** 400, 10 ** 400)}, 6)]
+    for kwargs, rows in huge:
+        assert slice_x(values, x=x, **kwargs).shape == (rows, 3), kwargs
+    np.testing.assert_array_equal(slice_x(x, x=x, span=(5, 5)), [[5, 5]])                   # 一维当一列
+    # 端点容差按数据本身算：吃掉浮点误差，但不多收真正在范围外的点（不是绝对值容差）
+    t = np.linspace(0, 2, 201)                                       # t[62] − t[60] 比 0.02 多约 2e-17
+    tolerances = [   # (x, 参数, 期望保留的行)
+        (t, {'span': (0, 0.02), 'offset': t[60]}, [60, 61, 62]),
+        (t * 1e-12, {'span': (0, 0.02e-12), 'offset': t[60] * 1e-12}, [60, 61, 62]),
+        (np.arange(4.0) * 1e-12, {'span': (0, 1.5e-12)}, [0, 1]),               # 绝对容差会全收
+        (np.arange(4.0), {'span': (0, 2 - 1e-3)}, [0, 1]),                       # 差千分之一个间隔也不收
+        (1.7e9 + np.arange(4.0) * 1e-3, {'span': (0, 2e-3), 'offset': 1.7e9}, [0, 1, 2]),   # 时间戳：数值大
+        (np.array([0.0, 1.0, 2.0, 3.0, 1e15]), {'span': (0, 1.5)}, [0, 1]),     # 一个离群值不能把容差撑大
+    ]
+    for x_given, kwargs, rows in tolerances:
+        kept = slice_x(np.arange(x_given.size, dtype=float), x=x_given, **kwargs)[:, 1]
+        assert kept.tolist() == rows, (kwargs, kept)
+    bad = [   # (参数, 错误类型, 键)
+        ({'span': 3}, PlotlibTypeError, 'compute.span_type'),
+        ({'span': (1, 2, 3)}, PlotlibTypeError, 'compute.span_type'),
+        ({'span': (1, '2')}, PlotlibTypeError, 'compute.span_type'),
+        ({'span': (True, 2)}, PlotlibTypeError, 'compute.span_type'),
+        ({'span': (nan, 2)}, PlotlibValueError, 'compute.span_nan'),
+        ({'span': (3, 1)}, PlotlibValueError, 'compute.span_order'),
+        ({'offset': '1'}, PlotlibTypeError, 'compute.slice_offset'),
+        ({'offset': True}, PlotlibTypeError, 'compute.slice_offset'),
+    ]
+    for kwargs, error, key in bad:
+        with raises_key(error, key):
+            slice_x(values, x=x, **kwargs)
+
+
+def test_slice_x_operation_gives_new_x_and_channels(registry):
+    """登记的 slice_x（提取方式，输出带新 x 列）：每个样品第 0 列是新 x（标题同 x 通道，father_idx 指向 x 源列；
+    按序号时标题是 index、没有来源），后面按选的顺序是各通道（指回源通道），列名都是样品名；offset 可以按样品给，
+    少了样品报错、多了忽略；偏移是 NaN 的样品得 0 行但仍在结果里；调用时的 units 只管通道列。
+    登记时 outputs_x 要配需要 x 的提取方式、不能分部分，per_sample 要是算子的关键字参数；算子列数不对报错。"""
+    source = lineage_dataset()                                       # 两个样品：t、阶跃 y、两倍阶跃 z
+    pos = source.column_positions
+    sel = select(source, 'y(V)', 'z(V)')
+    spec = operations()['slice_x']
+    assert (spec.mode, spec.outputs_x, spec.per_sample) == ('extract', True, ('offset',))
+    out = run_operation(sel, 'slice_x', x=0, span=(0, 0.1), offset={0: 0.3, 1: 0.5, 9: 1.0})
+    t = source.data[:, pos[(0, 0)]]
+    for sample, start in ((0, 0.3), (1, 0.5)):
+        own = [i for i, owner in enumerate(out.sample_idx) if owner == sample]
+        assert [out.channel_idx[i] for i in own] == [0, 1, 2]
+        assert [out.names[i] for i in own] == [f'S{sample}'] * 3
+        assert [out.units[i] for i in own] == ['t(s)', 'y(V)', 'z(V)']
+        assert [out.father_idx[i] for i in own] == [pos[(sample, 0)], pos[(sample, 1)], pos[(sample, 2)]]
+        assert [out.initial_idx[i] for i in own] == [source.initial_idx[pos[(sample, c)]] for c in range(3)]
+        rows = np.flatnonzero((t - start >= 0) & (t - start <= 0.1))
+        block = out.data[:rows.size, own]
+        np.testing.assert_array_equal(block[:, 0], t[rows] - start)
+        np.testing.assert_array_equal(block[:, 1:], source.data[rows][:, [pos[(sample, 1)], pos[(sample, 2)]]])
+    same = run_operation(sel, 'slice_x', x=0, span=(0.3, 0.4), offset=0, align=False, units=['a', 'b'])
+    assert same.units[:3] == ['t(s)', 'a', 'b'] and same.data[0, 0] == t[np.flatnonzero(t >= 0.3)[0]]
+    by_row = run_operation(select(source, 't(s)', 'z(V)'), 'slice_x', x='index', span=(2, 4))
+    assert by_row.channel_idx[:3] == [0, 1, 2] and by_row.units[:3] == ['index', 't(s)', 'z(V)']
+    assert (by_row.father_idx[0], by_row.initial_idx[0]) == (-1, -1)
+    np.testing.assert_array_equal(by_row.data[:, 0], [2, 3, 4])
+    missing = run_operation(sel, 'slice_x', x=0, offset={0: 0.0, 1: nan})
+    assert sorted(set(missing.sample_idx)) == [0, 1]
+    assert np.isnan(missing.data[:, [i for i, owner in enumerate(missing.sample_idx) if owner == 1]]).all()
+    with raises_key(PlotlibValueError, 'compute.per_sample_missing', name='offset', missing=[1]):
+        run_operation(sel, 'slice_x', x=0, offset={0: 0.3})
+    registrations = [   # (登记参数, 错误类型, 键)
+        ({'needs_x': False, 'mode': 'extract', 'outputs_x': True}, PlotlibValueError, 'compute.operation_outputs_x'),
+        ({'needs_x': True, 'mode': 'append', 'outputs_x': True}, PlotlibValueError, 'compute.operation_outputs_x'),
+        ({'needs_x': True, 'mode': 'extract', 'outputs_x': True, 'units': ('{y}', '{y}'), 'parts': ('a', 'b')},
+         PlotlibValueError, 'compute.operation_outputs_x'),
+        ({'needs_x': True, 'mode': 'extract', 'per_sample': ('shift',)}, PlotlibValueError,
+         'compute.operation_per_sample'),
+        ({'needs_x': True, 'mode': 'extract', 'per_sample': 'level'}, PlotlibValueError,
+         'compute.operation_per_sample'),
+    ]
+    for number, (kwargs, error, key) in enumerate(registrations):
+        with raises_key(error, key):
+            register_operation(f'bad_{number}', lambda values, *, x, level=0: values,
+                               **{'units': '{y}', **kwargs})
+    register_operation('x_only', lambda values, *, x: x[:, None], needs_x=True, mode='extract', units='{y}',
+                       outputs_x=True)
+    with raises_key(PlotlibValueError, 'compute.operation_outputs_x_count', name='x_only', count=1, expected=3):
+        run_operation(sel, 'x_only', x=0)
+
+
+def test_point_offsets_takes_each_sample_first_point(registry):
+    """point_offsets：从 points 的结果取某个源通道每个样品第一个点的 x，未检出的样品是 NaN；
+    结果里没有这个通道时报错。拿去给 slice_x 当按样品的偏移，各样品从自己的起点开始。"""
+    source = lineage_dataset()
+    sel = select(source, 'y(V)', 'z(V)')
+    found = points(run_operation(sel, 'onset', x=0, algorithm='threshold'), source)
+    offsets = point_offsets(found, 2)
+    assert offsets == {0: float(found[(0, 2)].x[0]), 1: float(found[(1, 2)].x[0])}
+    cut = run_operation(sel, 'slice_x', x=0, span=(0, 0.2), offset=offsets)
+    for sample in (0, 1):
+        first = cut.column_positions[(sample, 0)]
+        assert cut.data[0, first] == 0.0                              # 起点那一行是真实行，对齐后正好是 0
+
+    def extremes(values, *, x):                                      # 每列两个点：最大在前、最小在后
+        out = np.full((2, values.shape[1] * 3), np.nan)
+        for column in range(values.shape[1]):
+            for k, row in enumerate((np.nanargmax(values[:, column]), np.nanargmin(values[:, column]))):
+                out[k, 3 * column:3 * column + 3] = (row, x[row], values[row, column])
+        return out
+    register_operation('extremes', extremes, needs_x=True, mode='extract', units=('index', '{x}', '{y}'),
+                       parts=('index', 'x', 'y'))
+    two = points(run_operation(sel, 'extremes', x=0), source)
+    assert point_offsets(two, 1)[1] == float(two[(1, 1)].x[0])
+    flat = lineage_dataset()
+    flat.data[:, flat.column_positions[(0, 1)]] = 1.0                 # 样品 0 的 y 是常数：起始点未检出
+    none = point_offsets(points(run_operation(select(flat, 'y(V)'), 'onset', x=0, algorithm='threshold'), flat), 1)
+    assert np.isnan(none[0]) and none[1] == float(found[(1, 1)].x[0])
+    with raises_key(PlotlibValueError, 'compute.point_offsets_channel', channel=3, channels=[1, 2]):
+        point_offsets(found, 3)
+
+
+def test_resample_linear_interpolates_onto_grid():
+    """resample 线性模式：第 0 列是从小到大的网格，后面各通道线性插值；x 递减也行；n、step、span、直接给 grid；
+    默认步长是有效 x 间隔的中位数，末点只差浮点误差也在内；网格超出 x 范围为 NaN、不外推；相邻相同 x 合并取平均；
+    通道缺测、x 是 NaN 的行按原表行号断开，断口里的网格点为 NaN；x 可写 'index'；
+    x 折返报错并给出回撤比例，参数写错报错。"""
+    x = np.array([0.0, 1.0, 2.0, 3.0])
+    y = np.column_stack([2 * x, x ** 2])
+    out = resample(y, x=x, step=0.5)
+    grid = np.arange(7) * 0.5
+    np.testing.assert_allclose(out[:, 0], grid)
+    np.testing.assert_allclose(out[:, 1:], np.column_stack([2 * grid, np.interp(grid, x, x ** 2)]))
+    np.testing.assert_allclose(resample(y[::-1], x=x[::-1], step=0.5), out)            # 递减的 x：网格仍从小到大
+    np.testing.assert_allclose(resample(y, x=x, n=4)[:, 0], [0, 1, 2, 3])
+    np.testing.assert_allclose(resample(y, x=x, step=1, span=(1, None))[:, 0], [1, 2, 3])
+    np.testing.assert_allclose(resample(y, x=x, grid=[0.5, 2.5]), [[0.5, 1, 0.5], [2.5, 5, 6.5]])
+    uneven = np.array([0.0, 0.1, 0.2, 1.0])                         # 默认步长 0.1；1 / 0.1 算出 9.999… 也取到 1.0
+    auto = resample(uneven, x=uneven)
+    assert auto.shape == (11, 2)
+    np.testing.assert_allclose(auto[:, 1], auto[:, 0])
+    wide = resample(y, x=x, step=1, span=(-1, 4))
+    np.testing.assert_array_equal(np.isnan(wide[:, 1]), [True, False, False, False, False, True])
+    tenths = np.linspace(0, 0.3, 4)                                 # 网格 3 × 0.1 比 x 的末点多一点浮点误差：照样在范围内
+    np.testing.assert_allclose(resample(tenths, x=tenths, step=0.1)[:, 1], [0, 0.1, 0.2, 0.3])
+    merged = resample(np.array([0.0, 1.0, 3.0, 4.0]), x=np.array([0.0, 1.0, 1.0, 2.0]), step=0.5)
+    np.testing.assert_allclose(merged[:, 1], [0, 1, 2, 3, 4])                         # x = 1 两行取平均 2
+    t = np.arange(5.0)
+    holed = np.column_stack([t * 10, t * 10])
+    holed[2, 0] = nan                                                # 通道 0 第 2 行缺测
+    gap = resample(holed, x=t, step=0.5)
+    broken = [False, False, False, True, True, True, False, False, False]          # 1～3 之间断开，1 和 3 照算
+    np.testing.assert_array_equal(np.isnan(gap[:, 1]), broken)
+    np.testing.assert_allclose(gap[:, 2], gap[:, 0] * 10)                           # 另一个通道照常插值
+    t_hole = np.array([0.0, 1.0, nan, 3.0, 4.0])                    # x 是 NaN 的行同样断开
+    np.testing.assert_array_equal(np.isnan(resample(t * 10, x=t_hole, step=0.5)[:, 1]), broken)
+    np.testing.assert_allclose(resample(np.array([0.0, 2.0, 4.0]), x='index', step=0.5)[:, 1], [0, 1, 2, 3, 4])
+    back = np.array([0.0, 1.0, 2.0, 1.5, 3.0])                      # 从 2 退回 1.5：回撤 0.5，x 范围 3
+    with raises_key(PlotlibValueError, 'compute.resample_x_monotonic') as caught:
+        resample(back, x=back, step=1)
+    assert caught.value.values['ratio'] == pytest.approx(0.5 / 3)
+    bad: list[tuple[dict[str, Any], type[PlotlibError], str]] = [   # (参数, 错误类型, 键)
+        ({'step': 1, 'n': 3}, PlotlibValueError, 'compute.resample_step_n'),
+        ({'n': 1}, PlotlibValueError, 'compute.resample_n'),
+        ({'n': 2.5}, PlotlibTypeError, 'compute.resample_n'),
+        ({'n': True}, PlotlibTypeError, 'compute.resample_n'),
+        ({'step': 0}, PlotlibValueError, 'compute.resample_step'),
+        ({'step': -1}, PlotlibValueError, 'compute.resample_step'),
+        ({'step': inf}, PlotlibValueError, 'compute.resample_step'),
+        ({'step': '1'}, PlotlibTypeError, 'compute.resample_step'),
+        ({'method': 'cubic'}, PlotlibValueError, 'compute.resample_method'),
+        ({'grid': [2.0, 1.0]}, PlotlibValueError, 'compute.resample_grid'),
+        ({'grid': [[0.0, 1.0]]}, PlotlibValueError, 'compute.resample_grid'),
+        ({'span': (3, 1)}, PlotlibValueError, 'compute.span_order'),
+    ]
+    for kwargs, error, key in bad:
+        with raises_key(error, key):
+            resample(y, x=x, **kwargs)
+    with raises_key(PlotlibValueError, 'compute.resample_no_x'):
+        resample([1.0, 2.0], x=[nan, nan])
+    with raises_key(PlotlibValueError, 'compute.resample_step_auto'):
+        resample([1.0], x=[0.0])
+
+
+def test_resample_bin_averages_real_points_per_bin():
+    """resample 分箱模式：每个网格点管 [g − h/2, g + h/2)，落进来的真实点取平均（各通道只用自己的有限值），
+    不看行序、不要求单调；空箱为 NaN；正好在两箱中间的点归右边。默认箱宽用留一交叉验证选：
+    噪声大的选得宽，干净的选得窄，几个通道取最窄；选不出时报错。"""
+    x = np.array([0.0, 0.4, 0.2, 0.6, 1.0, 0.8, 1.2])               # 来回抖动
+    y = np.column_stack([x * 10, np.ones(7)])
+    y[3, 1] = nan
+    out = resample(y, x=x, step=0.5, method='bin')
+    np.testing.assert_allclose(out, [[0.0, 1.0, 1.0], [0.5, 5.0, 1.0], [1.0, 10.0, 1.0]])
+    empty = resample(np.array([0.0, 1.0, 10.0, 11.0]), x=np.array([0.0, 0.1, 1.0, 1.1]), step=0.5, method='bin')
+    np.testing.assert_allclose(empty[:, 1], [0.5, nan, 10.5])
+    edge = resample(np.array([1.0, 3.0, 5.0]), x=np.array([0.0, 0.25, 0.5]), step=0.5, method='bin')
+    np.testing.assert_allclose(edge[:, 1], [1.0, 4.0])                              # 0.25 归右边的箱
+    rng = np.random.default_rng(0)
+    t = np.linspace(0, 10, 1001)                                     # 间隔 0.01
+    clean = np.sin(t)
+    noisy = t + rng.normal(0, 0.5, t.size)
+
+    def width(table):
+        return table[1, 0] - table[0, 0]
+    narrow, broad = width(resample(clean, x=t, method='bin')), width(resample(noisy, x=t, method='bin'))
+    assert narrow <= 0.02 + 1e-12 and broad >= 0.08, (narrow, broad)
+    assert width(resample(np.column_stack([noisy, clean]), x=t, method='bin')) == pytest.approx(narrow)
+    with raises_key(PlotlibValueError, 'compute.resample_bin_width'):
+        resample([1.0, 2.0], x=[0.0, 10.0], method='bin')
+
+
+def test_resample_handles_grid_edge_cases(registry):
+    """验证分箱按网格间隔对齐，且自动补端后为空的范围返回零行。
+
+    单点范围允许按间隔或自动生成，但拒绝指定点数。极端坐标只影响其所在箱，可表示的网格仍能生成，
+    过密网格返回库错误。以警告作为错误运行，捕捉溢出和强制类型转换问题。
+    """
+    x = np.array([0.0, 0.5, 1.0, 2.0])
+    y = np.array([10.0, 20.0, 30.0, 40.0])
+    ds = DataSet().form_array(np.column_stack([x, y]), ['A', 'A'], ['t', 'V'], 0, 2)
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        # 网格间隔 1：0.5、1.0 都落进 [0.5, 1.5)，2.0 落进最后一箱；不能按 step=0.5 把它们挪到别的网格点
+        np.testing.assert_allclose(resample(y, x=x, grid=[0.0, 1.0, 2.0], step=0.5, method='bin'),
+                                   [[0, 10], [1, 25], [2, 40]])
+        for method in ('linear', 'bin'):
+            for span, n in (((None, -1.0), None), ((10.0, None), 5)):
+                assert resample(y, x=x, span=span, n=n, method=method).shape == (0, 2), (method, span)
+                assert run_operation(select(ds, 'V'), 'resample', x=0, span=span, n=n, method=method).data.shape[0] == 0
+            assert resample(y, x=x, grid=[], method=method).shape == (0, 2)
+        np.testing.assert_allclose(resample(y, x=x, span=(1, 1), step=0.5), [[1, 30]])
+        one = ([1.0, 2.0, 4.0, 5.0, 6.0], [0.0, 0.5, 0.5, 1.0, 2.0])  # 自动箱宽 0.5：x = 0.5 的两点取平均
+        np.testing.assert_allclose(resample(one[0], x=one[1], span=(0.5, 0.5), method='bin'), [[0.5, 3.0]])
+        single = DataSet().form_array(np.column_stack(one[::-1]), ['A', 'A'], ['t', 'V'], 0, 2)
+        np.testing.assert_allclose(run_operation(select(single, 'V'), 'resample', x=0, span=(0.5, 0.5),
+                                                 method='bin').data, [[0.5, 3.0]])
+        np.testing.assert_allclose(resample([1.0, 2.0, 999.0], x=[0.0, 1.0, 1e30], span=(0.0, 1.0), step=0.5,
+                                            method='bin'), [[0, 1], [0.5, nan], [1, 2]])
+        huge = np.array([-1e308, 1e308])
+        for method in ('linear', 'bin'):
+            out = resample([1.0, 2.0], x=huge, step=1e307, method=method)
+            assert out.shape == (21, 2) and out[0, 0] == -1e308 and out[-1, 0] == pytest.approx(1e308)
+            assert (out[0, 1], out[-1, 1]) == (1.0, 2.0), method
+            np.testing.assert_allclose(resample([1.0, 2.0], x=huge, n=3, method=method)[:, 0], [-1e308, 0, 1e308])
+        with raises_key(PlotlibValueError, 'compute.resample_bin_width'):    # 候选箱宽的上限不溢出成无穷
+            resample([1.0, 2.0, 3.0], x=[-1e308, 0.0, 1e308], method='bin')
+    for method in ('linear', 'bin'):
+        with raises_key(PlotlibValueError, 'compute.resample_n_point'):
+            resample(y, x=x, span=(1, 1), n=5, method=method)
+    with raises_key(PlotlibValueError, 'compute.resample_n_point'):     # x 全一样：范围也只有一个点
+        resample([1.0, 2.0], x=[3.0, 3.0], n=3)
+    with raises_key(PlotlibValueError, 'compute.resample_count'):
+        resample([1.0, 2.0], x=[0.0, 1e300], step=1e-10)
+
+
+def test_resample_operation_shares_union_grid(registry):
+    """登记的 resample（提取方式，输出带新 x 列，跨样品准备算共用网格）：各样品第 0 列是同一个网格，默认取 x 的并集、
+    步长取各样品间隔中位数的最小值，样品 x 范围外为 NaN；列名是样品名，x 列标题同 x 通道、指回 x 源列；
+    span、n 照用。登记时 prepare 要能调用；prepare 拿到全部样品的数据，返回的参数交给每个样品。"""
+    ds = DataSet()
+    xs = (np.linspace(0, 1, 11), np.linspace(0.5, 2, 31))           # 间隔 0.1、0.05
+    for sample, x in enumerate(xs):
+        ds.expandata(DataSet().form_array(np.column_stack([x, 3 * x]), [f'S{sample}'] * 2, ['t(s)', 'y(V)'],
+                                          sample, repeat_times=2))
+    spec = operations()['resample']
+    assert spec.prepare is not None and spec.outputs_x and spec.mode == 'extract'
+    sel = select(ds, 'y(V)')
+    out = run_operation(sel, 'resample', x=0)
+    grid = np.arange(41) * 0.05
+    assert out.data[1, 0] - out.data[0, 0] == 0.05                  # 自动步长取 12 位有效数字：网格是干净的 0.05 的倍数
+    for sample, x in enumerate(xs):
+        own = [i for i, owner in enumerate(out.sample_idx) if owner == sample]
+        assert [out.names[i] for i in own] == [f'S{sample}'] * 2 and [out.units[i] for i in own] == ['t(s)', 'y(V)']
+        assert out.father_idx[own[0]] == ds.column_positions[(sample, 0)]
+        np.testing.assert_allclose(out.data[:, own[0]], grid)
+        inside = (grid >= x[0]) & (grid <= x[-1])
+        np.testing.assert_allclose(out.data[inside, own[1]], 3 * grid[inside])
+        assert np.isnan(out.data[~inside, own[1]]).all()
+    part = run_operation(sel, 'resample', x=0, n=6, span=(0.5, 1.0))
+    np.testing.assert_allclose(part.data[:, 0], np.linspace(0.5, 1.0, 6))
+    np.testing.assert_allclose(part.data[:, 1], 3 * np.linspace(0.5, 1.0, 6))
+    with raises_key(PlotlibTypeError, 'compute.operation_prepare', name='bad'):
+        register_operation('bad', lambda values, *, x: values, needs_x=True, mode='append', units='{y}',
+                           prepare='grid')  # type: ignore[arg-type]
+
+    def everyone(xs_given, values, params):                          # 全部样品的均值，交给每个样品
+        assert len(xs_given) == len(values) == 2
+        return {'level': float(np.mean(np.concatenate([v.ravel() for v in values])))}
+    register_operation('centered', lambda values, *, x, level=0.0: values - level, needs_x=True, mode='append',
+                       units='{y}', prepare=everyone)
+    centered = run_operation(sel, 'centered', x=0)
+    level = np.mean(np.concatenate([3 * x for x in xs]))
+    np.testing.assert_allclose(centered.data[:11, 2], 3 * xs[0] - level)
 
 
 def test_butterworth_checks_parameters():

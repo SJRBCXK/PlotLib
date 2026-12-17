@@ -20,6 +20,7 @@
 分组汇总和柱状图共用）和逐行范数 `norm`。
 """
 import inspect
+import warnings
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from types import MappingProxyType
@@ -28,18 +29,19 @@ from typing import Any, Literal, overload
 import numpy as np
 
 from .dataset import DataSet, _is_index
-from .errors import PlotlibKeyError, PlotlibTypeError, PlotlibValueError
+from .errors import PlotlibKeyError, PlotlibTypeError, PlotlibValueError, PlotlibWarning
 from .group import Group
 from .i18n import tr
 # 算子写在 operators.py，这里导入后登记；`from plotlib.compute import normalize` 等写法照旧可用
-from .operators import (OnsetDetails, _as_table, _corrected_and_baseline, baseline, butterworth, derivative,
-                        integrate, norm, normalize, onset, onset_details, scale, smooth, zero)
+from .operators import (_BASELINE_GRIDDED, OnsetDetails, _as_table, _corrected_and_baseline, _onset_points,
+                        _resample_prepare, _strictly_monotonic, _uniform_grid, baseline, butterworth, derivative,
+                        integrate, norm, normalize, onset, onset_details, resample, scale, slice_x, smooth, zero)
 from .selection import Selection, select
 
 
 # 本文件分七节，框架在前、算子在后：
 #   一、样品视图        sample_views、group_views
-#   二、回调结果与归并  ResultColumns、merge、merge_groups，以及它们用的内部工具
+#   二、回调结果与归并  ResultColumns、merge、merge_groups、points，以及它们用的内部工具
 #   三、计算登记表      register_operation、operations、run_operation
 #   四、汇总            一列数值 → 一个数（reduce_values 等，分组汇总、柱状图共用）
 #   五、按组汇总        reduce_groups
@@ -285,7 +287,7 @@ def merge(sel: Selection | DataSet, results: Mapping[int, Any], *, mode: str = '
     -------
     DataSet
         新数据集，样品号和原来相同，按选区里的样品顺序排列。复制的原通道保留通道号，
-        ``father_idx`` 指向原数据集里的位置；新通道接在后面。
+        ``father_idx`` 指向原数据集里的位置；新通道接在后面，``father_idx``、``initial_idx`` 为 -1（没有单一来源）。
 
     Raises
     ------
@@ -305,6 +307,15 @@ def merge(sel: Selection | DataSet, results: Mapping[int, Any], *, mode: str = '
     >>> merge(sel, results, units='|Z| (ohm)', label='norm').data.tolist()
     [[0.0, 3.0, 4.0, 5.0]]
     """
+    return _merge(sel, results, mode=mode, units=units, label=label)
+
+
+def _merge(sel: Selection | DataSet, results: Mapping[int, Any], *, mode: str = 'append',
+           units: str | Iterable[str] | None = None, label: str | Callable | None = None,
+           sources: Mapping[int, Sequence[int] | None] | None = None) -> DataSet:
+    """`merge` 的实现。*sources* 是 ``{样品号: 每个结果列所用源列在原数据集里的位置}``：给了的样品，
+    新列的 ``father_idx`` 指向这些位置，``initial_idx`` 沿用源列的；没给（或为 None）时两者都是 -1，表示没有单一来源。
+    单个位置写 -1 时只有那一列没有来源。"""
     if mode not in _MERGE_MODES:
         raise PlotlibValueError('compute.merge_mode', mode=mode, choices=list(_MERGE_MODES))
     suffix = _label_text(label)
@@ -328,8 +339,16 @@ def merge(sel: Selection | DataSet, results: Mapping[int, Any], *, mode: str = '
             copied = Selection(source, tuple(own)).to_dataset()
             copied.data = copied.data[:rows]            # 去掉别的样品更长时补的行；和其他样品拼接时再统一补齐
             merged.expandata(copied.update_attributes())
-        merged.expandata(DataSet().form_array(result.data, result_names, result_units, sample,
-                                              repeat_times=result.data.shape[1]))
+        block = DataSet().form_array(result.data, result_names, result_units, sample,
+                                     repeat_times=result.data.shape[1])
+        traced = None if sources is None else sources.get(sample)
+        if traced is not None:                          # 新列指回所用的源列；initial_idx 顺着源列追到最初的列
+            block.father_idx = list(traced)             # 单列没有来源（如按序号的 x 列）时位置是 -1，两者都记 -1
+            block.initial_idx = [source.initial_idx[position] if position >= 0 else -1 for position in traced]
+        else:                                           # 对应不上：标 -1，不让 form_array 补成看似有意义的位置
+            block.father_idx = [-1] * result.data.shape[1]
+            block.initial_idx = [-1] * result.data.shape[1]
+        merged.expandata(block)
     return merged
 
 
@@ -413,6 +432,151 @@ def _checked_selection(sel: Selection | DataSet) -> Selection:
     if isinstance(sel, Selection):
         return Selection(sel.dataset, sel.columns)
     return select(sel, 'all')
+
+
+@dataclass(frozen=True)
+class Points:
+    """
+    点结果里一个样品、一个源通道的点，由 `points` 给出。
+
+    Attributes
+    ----------
+    sample : int
+        样品号。
+    channel : int
+        源通道号：点所在的那一列在源数据集里的通道号。
+    rows : numpy.ndarray
+        各点在源数据里的行号，从 0 数，整数；没有点时为空。
+    x, y : numpy.ndarray
+        各点的 x 和 y，和 *rows* 一一对应，都是源数据里那一行的值（按行序号计算时 x 就是行号）。
+    """
+
+    sample: int
+    channel: int
+    rows: np.ndarray
+    x: np.ndarray
+    y: np.ndarray
+
+
+def points(result: DataSet, source: DataSet) -> dict[tuple[int, int], Points]:
+    """
+    把点结果读回源数据：按（样品, 源通道）给出各点的行号、x、y，并核对它们确实是源数据里那一行的值。
+
+    点结果是每个源通道三列（行号、x、y）的提取结果，例如登记的 ``onset``；每行一个点，多个点就是多行，
+    三列都是 NaN 的行表示没有点。三列的 ``father_idx`` 都指向所用的源列，由 `run_operation` 记录，
+    因此改过列名、列标题也认得出。
+
+    Parameters
+    ----------
+    result : DataSet
+        点结果，只含点的列（提取方式）。
+    source : DataSet
+        算出这份结果的数据集（`run_operation` 的选区所在的数据集）。
+
+    Returns
+    -------
+    dict
+        ``{(样品号, 源通道号): Points}``，按结果里的列顺序。
+
+    Raises
+    ------
+    ValueError
+        某列的来源不在 *source* 的同一样品里（``compute.points_source``）；同一源通道不是三列一组
+        （``compute.points_layout``）；行号不是源数据里的行、y 不等于那一行的值、x 既不等于行号也不等于那一行
+        任何一列的值，或一行里只有部分是 NaN（``compute.points_mismatch``）。
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from plotlib import DataSet, points, run_operation, select
+    >>> t = np.linspace(0, 2, 201)
+    >>> data = DataSet().form_array(np.column_stack([t, (t >= 0.6) * 1.0]), ['A', 'A'], ['t (s)', 'V'], 0, 2)
+    >>> found = points(run_operation(select(data, 'V'), 'onset', x=0, algorithm='threshold'), data)
+    >>> point = found[(0, 1)]
+    >>> point.rows.tolist(), point.x.round(2).tolist(), point.y.tolist()
+    ([60], [0.6], [1.0])
+    """
+    source = source.ensure_updated()
+    result = result.ensure_updated()
+    groups: dict[tuple[int, int], list[int]] = {}
+    for column, (sample, father) in enumerate(zip(result.sample_idx, result.father_idx)):
+        if not (0 <= father < len(source.sample_idx) and source.sample_idx[father] == sample):
+            raise PlotlibValueError('compute.points_source', sample=sample, column=column, position=father)
+        groups.setdefault((sample, father), []).append(column)
+    found = {}
+    for (sample, father), columns in groups.items():
+        channel = source.channel_idx[father]
+        if len(columns) != 3:
+            raise PlotlibValueError('compute.points_layout', sample=sample, channel=channel, count=len(columns))
+        found[(sample, channel)] = _read_points(result, source, sample, channel, father, columns)
+    return found
+
+
+def _read_points(result: DataSet, source: DataSet, sample: int, channel: int, father: int,
+                 columns: list[int]) -> Points:
+    """一个源通道的三列（行号、x、y）读成 `Points`，逐行核对源数据。"""
+    own = [position for position, owner in enumerate(source.sample_idx) if owner == sample]
+    rows_in_source = _valid_rows(source, sample)
+    triples = result.data[:, columns]
+    empty = np.asarray(np.isnan(triples).all(axis=1), dtype=bool)          # 三列都是 NaN：这一行没有点
+    rows, xs, ys = [], [], []
+    for line, (index, x_value, y_value) in enumerate(triples):
+        if empty[line]:
+            continue
+        row = int(index) if np.isfinite(index) and index == int(index) else -1
+        line_values = source.data[row, own] if 0 <= row < rows_in_source else None
+        if (line_values is None or not (y_value == source.data[row, father])
+                or not (x_value == row or (line_values == x_value).any())):
+            raise PlotlibValueError('compute.points_mismatch', sample=sample, channel=channel, row=line)
+        rows.append(row)
+        xs.append(x_value)
+        ys.append(y_value)
+    return Points(sample=sample, channel=channel, rows=np.array(rows, dtype=np.int64),
+                  x=np.array(xs, dtype=np.float64), y=np.array(ys, dtype=np.float64))
+
+
+def point_offsets(found: Mapping[tuple[int, int], Points], channel: int) -> dict[int, float]:
+    """
+    取指定源通道在各样品的第一个点的 X，供 ``run_operation(..., 'slice_x', offset=...)`` 按样品对齐。
+
+    Parameters
+    ----------
+    found : mapping
+        `points` 的结果，``{(样品号, 源通道号): Points}``。
+    channel : int
+        取哪个源通道的点。
+
+    Returns
+    -------
+    dict of int to float
+        按 *found* 中的顺序返回 ``{样品号: 偏移量}``，仅包含该源通道对应的样品。第一个点按点结果的行序确定。
+        未检出的样品对应 NaN，交给 ``slice_x`` 时该样品保留 0 行。裁行时选到的样品都须在映射中给出偏移量。
+
+    Raises
+    ------
+    ValueError
+        *found* 里没有这个源通道。
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from plotlib import DataSet, point_offsets, points, run_operation, select
+    >>> t = np.linspace(0, 2, 201)
+    >>> data = DataSet().form_array(np.column_stack([t, (t >= 0.6) * 1.0]), ['A', 'A'], ['t (s)', 'V'], 0, 2)
+    >>> found = points(run_operation(select(data, 'V'), 'onset', x=0, algorithm='threshold'), data)
+    >>> offsets = point_offsets(found, 1)
+    >>> {sample: round(x, 2) for sample, x in offsets.items()}
+    {0: 0.6}
+    >>> cut = run_operation(select(data, 'V'), 'slice_x', x=0, span=(0, 0.02), offset=offsets)
+    >>> cut.data.round(2).tolist()                 # 从起点开始，x 对齐到 0
+    [[0.0, 1.0], [0.01, 1.0], [0.02, 1.0]]
+    """
+    offsets = {sample: float(point.x[0]) if point.x.size else float('nan')
+               for (sample, own), point in found.items() if own == channel}
+    if not offsets:
+        raise PlotlibValueError('compute.point_offsets_channel', channel=channel,
+                                channels=sorted({own for _, own in found}))
+    return offsets
 
 
 def _valid_rows(source: DataSet, sample: int) -> int:
@@ -531,13 +695,29 @@ class OperationSpec:
         一列输入出几部分时各部分的名字（如基线扣除的 ``('corrected', 'baseline')``）。算子对每个输入列依次给出
         各部分，结果顺序为 ``列1部分1, 列1部分2, 列2部分1, ...``，默认列名为 ``样品名_部分名``。
         为 None 时，结果列数由算子决定。
+    needs_uniform : bool or callable
+        算子是否假设 x 等距，遇到不等距时先插值到等距网格（见 `~plotlib.operators.uniform_grid`）。
+        写成函数时收参数字典、返回真假，例如基线扣除只有 ``'snip'``、``'arpls'`` 需要。
+        `resampled_channels` 据此列出会被插值的输入列。
+    outputs_x : bool
+        算子返回的第 0 列是新的 x，后面依次是各输入列（如按 x 裁行的 ``'slice_x'``）。
+        结果的 x 列标题同 x 通道（按序号时是 ``index``），``father_idx`` 指向 x 的源列（按序号时为 -1）；
+        所有结果列的名字都是样品名。只用于需要 x 的提取方式。
+    per_sample : tuple of str
+        可以按样品给值的参数：调用时写 ``{样品号: 值}``，`run_operation` 按样品取值。
+    prepare : callable or None
+        跨样品准备：``prepare(xs, tables, params)``，`run_operation` 在逐样品计算前调用一次。*xs* 是各样品的 x
+        （不需要 x 时为 None），*tables* 是各样品参与计算的数值，*params* 是调用时写的参数；返回的字典并进每个样品的
+        参数，比如重采样按全部样品算出的共用网格。
 
     Examples
     --------
     >>> from plotlib import operations
     >>> spec = operations()['derivative']
-    >>> spec.needs_x, spec.mode
-    (True, 'append')
+    >>> spec.needs_x, spec.mode, spec.needs_uniform
+    (True, 'append', False)
+    >>> operations()['slice_x'].per_sample
+    ('offset',)
     """
 
     name: str
@@ -547,6 +727,10 @@ class OperationSpec:
     units: str | tuple[str, ...]
     label_param: str | None = None
     parts: tuple[str, ...] | None = None
+    needs_uniform: bool | Callable[[dict[str, Any]], bool] = False
+    outputs_x: bool = False
+    per_sample: tuple[str, ...] = ()
+    prepare: Callable[[list[np.ndarray | None], list[np.ndarray], dict[str, Any]], dict[str, Any]] | None = None
 
 
 _OPERATIONS: dict[str, OperationSpec] = {}
@@ -554,7 +738,10 @@ _OPERATIONS: dict[str, OperationSpec] = {}
 
 def register_operation(name: str, kernel: Callable[..., Any], *, needs_x: bool, mode: str,
                        units: str | Sequence[str], label_param: str | None = None,
-                       parts: Sequence[str] | None = None) -> OperationSpec:
+                       parts: Sequence[str] | None = None,
+                       needs_uniform: bool | Callable[[dict[str, Any]], bool] = False,
+                       outputs_x: bool = False, per_sample: Sequence[str] = (),
+                       prepare: Callable[..., dict[str, Any]] | None = None) -> OperationSpec:
     """
     登记一个计算，之后用 `run_operation` 按名字调用。
 
@@ -577,6 +764,15 @@ def register_operation(name: str, kernel: Callable[..., Any], *, needs_x: bool, 
     parts : list or tuple of str, optional
         一列输入出几部分时各部分的名字，至少两个、不重复、非空。算子对每个输入列依次给出各部分，
         见 `OperationSpec`。
+    needs_uniform : bool or callable, default: False
+        算子是否假设 x 等距，见 `OperationSpec`；函数收参数字典（只含调用时写了的参数）。
+    outputs_x : bool, default: False
+        算子返回的第 0 列是新的 x，见 `OperationSpec`。要配 ``needs_x=True``、``mode='extract'``，不能写 *parts*；
+        *units* 只管 x 后面的各列。
+    per_sample : list or tuple of str, default: ()
+        可以按样品给值的参数名，要是算子的关键字参数，见 `OperationSpec`。
+    prepare : callable, optional
+        跨样品准备，见 `OperationSpec`；返回的参数要是算子认识的关键字参数。
 
     Returns
     -------
@@ -587,9 +783,10 @@ def register_operation(name: str, kernel: Callable[..., Any], *, needs_x: bool, 
     ------
     ValueError
         *name* 不是非空字符串或已经登记过；*mode* 不认识；*units* 不是字符串或用了不适用的占位符；
-        *label_param* 不是算子的关键字参数；*parts* 写错或和 *units* 对不上。
+        *label_param* 不是算子的关键字参数；*parts* 写错或和 *units* 对不上；
+        *outputs_x* 没配需要 x 的提取方式或写了 *parts*；*per_sample* 不是参数名的列表或元组，或不是算子的关键字参数。
     TypeError
-        *kernel* 不能调用。
+        *kernel* 不能调用；*needs_uniform* 既不是真假值也不是函数；*prepare* 不能调用。
 
     Examples
     --------
@@ -617,6 +814,8 @@ def register_operation(name: str, kernel: Callable[..., Any], *, needs_x: bool, 
         raise PlotlibTypeError('compute.operation_kernel', name=name, value=kernel)
     if mode not in _MERGE_MODES:
         raise PlotlibValueError('compute.merge_mode', mode=mode, choices=list(_MERGE_MODES))
+    if not (isinstance(needs_uniform, bool) or callable(needs_uniform)):
+        raise PlotlibTypeError('compute.operation_uniform', name=name, value=needs_uniform)
     part_names: tuple[str, ...] | None = None
     if parts is not None:
         part_names = tuple(parts) if isinstance(parts, (list, tuple)) else ()
@@ -636,8 +835,16 @@ def register_operation(name: str, kernel: Callable[..., Any], *, needs_x: bool, 
     if label_param is not None and label_param not in _keyword_params(kernel):
         raise PlotlibValueError('compute.operation_label', name=name, value=label_param,
                                 accepted=_keyword_params(kernel))
+    if outputs_x and not (needs_x and mode == 'extract' and part_names is None):
+        raise PlotlibValueError('compute.operation_outputs_x', name=name)
+    if not isinstance(per_sample, (list, tuple)) or not all(
+            isinstance(param, str) and param in _keyword_params(kernel) for param in per_sample):
+        raise PlotlibValueError('compute.operation_per_sample', name=name, value=per_sample,
+                                accepted=_keyword_params(kernel))
+    if prepare is not None and not callable(prepare):
+        raise PlotlibTypeError('compute.operation_prepare', name=name, value=prepare)
     spec = OperationSpec(name, kernel, bool(needs_x), mode, templates if part_names is not None else templates[0],
-                         label_param, part_names)
+                         label_param, part_names, needs_uniform, bool(outputs_x), tuple(per_sample), prepare)
     _OPERATIONS[name] = spec
     return spec
 
@@ -682,20 +889,30 @@ def run_operation(sel: Selection | DataSet, name: str, /, *, x: int | Literal['i
     units : str or iterable of str, optional
         结果列标题，可含物理单位。显式传入时优先于算子返回的标题；未传入时先用算子给的标题，再用登记模板。
     **params
-        交给算子的参数，如 ``order=1``。
+        交给算子的参数，如 ``order=1``。列在 *per_sample* 中的参数也可以给 ``{样品号: 值}``，
+        此时需要覆盖选区中的全部样品。若算子登记了跨样品准备函数，会在逐样品调用前计算共用参数。
 
     Returns
     -------
     DataSet
         新数据集。登记为追加模式时保留所选样品的原通道并追加结果，提取模式只保留结果列。
+        ``slice_x`` 和 ``resample`` 的每个样品先输出新 X 列，其后按选区的通道顺序输出各信号。
+        结果列数等于「输入通道数 × 部分数」时，各结果列的 ``father_idx`` 指向所用的源列（``initial_idx`` 顺着指回
+        最初的列），`points` 据此把点结果读回源数据；对应不上时两者都是 -1。
 
     Raises
     ------
     ValueError
         *name* 没有登记；需要 x 却没给，或不需要却给了；某个样品没有 x 通道；选区里除了 x 没有别的通道；
-        *units* 个数不对；登记了 *parts* 的算子未返回约定的列数。
+        *units* 个数不对；算子未返回登记约定的列数；按样品给值的参数没有覆盖参与计算的样品。
     TypeError
         *x* 既不是整数通道号也不是 ``'index'``；*params* 里有算子不认识的参数或缺了必需的参数。
+
+    Warns
+    -----
+    PlotlibWarning
+        参与计算的通道或 x 列中间有缺测时，算完发一条，键是 ``'compute.interior_gaps'``，
+        ``values['gaps']`` 同 `interior_gaps`。计算报错时不发。
 
     Examples
     --------
@@ -709,39 +926,32 @@ def run_operation(sel: Selection | DataSet, name: str, /, *, x: int | Literal['i
     >>> by_row.units[-1], by_row.data[:, -1].tolist()
     ('d(V)/d(index)', [2.0, 3.0, 4.0])
     """
-    spec = _OPERATIONS.get(name) if isinstance(name, str) else None
-    if spec is None:
-        raise PlotlibValueError('compute.operation_unknown', name=name, choices=', '.join(map(repr, _OPERATIONS)))
-    if spec.needs_x and x is None:
-        raise PlotlibValueError('compute.operation_x_missing', name=name)
-    if not spec.needs_x and x is not None:
-        raise PlotlibValueError('compute.operation_x_unused', name=name)
-    by_row = isinstance(x, str) and x == 'index'
-    if x is not None and not by_row and not _is_index(x):
-        raise PlotlibTypeError('compute.operation_x_type', value=x)
-    _check_params(spec, params)
+    spec = _checked_operation(name, x, params)
     units = _frozen_units(units)
     sel = _checked_selection(sel)
     source = sel.dataset
     results = {}
-    for view in sample_views(sel):
-        keep = [i for i, channel in enumerate(view.channels) if channel != x]
-        if not keep:
-            raise PlotlibValueError('compute.operation_no_channels', name=name, sample=view.id, channel=x)
-        kwargs = dict(params)
+    sources: dict[int, list[int] | None] = {}
+    gaps: list[tuple[int, int, int]] = []
+    views = list(sample_views(sel))
+    by_sample = _per_sample_params(spec, params, [view.id for view in views])
+    shared: dict[str, Any] = {}
+    if spec.prepare is not None:                                # 跨样品准备：看过全部样品再定的参数（如共用网格）
+        shared = spec.prepare([None if x is None else _sample_x(source, view, x)[0] for view in views],
+                              [view.values[:, _kept_channels(view, name, x)] for view in views], dict(params))
+    for view in views:
+        keep = _kept_channels(view, name, x)
+        kwargs = {**params, **shared}
+        kwargs.update({param: values[view.id] for param, values in by_sample.items()})
         x_unit = ''
-        if by_row:                                              # 行序号：每个样品按自己的行数编号
-            kwargs['x'] = np.arange(view.values.shape[0], dtype=np.float64)
-            x_unit = 'index'
-        elif x is not None:
-            position = source.column_positions.get((view.id, int(x)))
-            if position is None:
-                raise PlotlibValueError('compute.x_missing', sample=view.id, channel=x)
-            column = source.data[:view.values.shape[0], position]
-            kwargs['x'] = column.astype(np.promote_types(column.dtype, np.float64))
-            x_unit = source.units[position]
+        if x is not None:
+            kwargs['x'], x_unit = _sample_x(source, view, x)
+        gaps += _view_gaps(view, keep, x, kwargs.get('x'))      # 算子可能原地改副本：先查再算
         raw = spec.kernel(view.values[:, keep], **kwargs)
         result = raw if isinstance(raw, ResultColumns) else ResultColumns(raw)
+        if spec.outputs_x:                                      # 第 0 列是新的 x，后面是各输入列
+            results[view.id], sources[view.id] = _with_x_column(spec, result, source, view, keep, x, x_unit, units)
+            continue
         if spec.parts is not None:                              # 分部分：每个输入列依次给出各部分
             expected = len(keep) * len(spec.parts)
             if result.data.shape[1] != expected:
@@ -756,7 +966,229 @@ def run_operation(sel: Selection | DataSet, name: str, /, *, x: int | Literal['i
             result = replace(result, units=_template_units(spec, [view.units[i] for i in keep], x_unit,
                                                            result.data.shape[1]))
         results[view.id] = result
-    return merge(sel, results, mode=spec.mode, units=units, label=_operation_label(spec, params))
+        sources[view.id] = _traced_columns(source, view, keep, len(spec.parts or ('',)), result.data.shape[1])
+    output = _merge(sel, results, mode=spec.mode, units=units, label=_operation_label(spec, params), sources=sources)
+    _warn_gaps(gaps)
+    return output
+
+
+def resampled_channels(sel: Selection | DataSet, name: str, /, *, x: int | Literal['index'] | None = None,
+                       **params) -> tuple[tuple[int, int], ...]:
+    """
+    列出用同样的设置调用 `run_operation` 时，会先插值到等距网格的输入列。
+
+    只有登记时声明需要等距（见 `OperationSpec` 的 *needs_uniform*）的计算会插值：滤波、起始点检测，
+    以及基线扣除的 ``'snip'``、``'arpls'``。一列是否插值看它 x 和 y 都有限的行是否等距
+    （见 `~plotlib.operators.uniform_grid`），所以 y 中间缺测也会让这一列插值。
+    这里只判断、不计算，结果都回到真实行，插值数据不进数据集。
+
+    Parameters
+    ----------
+    sel : Selection or DataSet
+        选区；直接给数据集等于选全部列。
+    name : str
+        登记名，见 `operations`。
+    x : int or 'index', optional
+        同 `run_operation`。
+    **params
+        同 `run_operation`；需要等距与否可能取决于参数，比如基线扣除的 *algorithm*。
+
+    Returns
+    -------
+    tuple of (int, int)
+        ``(样品号, 通道号)``，按选区里的样品和通道顺序；不需要等距的计算，或输入都等距时为空。
+        选区里的 x 通道不计入。
+
+    Raises
+    ------
+    ValueError, TypeError
+        和 `run_operation` 相同的设置错误：登记名不认识、x 给得不对、参数写错、样品缺 x 通道；
+        需要等距的计算遇到 x 的有限值不严格单调（有重复值或来回）时报 ``compute.uniform_grid_x_monotonic``。
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from plotlib import DataSet, resampled_channels, select
+    >>> t = np.array([0.0, 0.1, 0.2, 0.5, 1.0])                       # 前密后疏
+    >>> data = DataSet().form_array(np.column_stack([t, np.sin(t)]), ['A', 'A'], ['t (s)', 'V'], 0, 2)
+    >>> resampled_channels(select(data, 'V'), 'filter', x=0, cutoff=0.5)
+    ((0, 1),)
+    >>> resampled_channels(select(data, 'V'), 'derivative', x=0)
+    ()
+    """
+    spec = _checked_operation(name, x, params)
+    sel = _checked_selection(sel)
+    needs = spec.needs_uniform(dict(params)) if callable(spec.needs_uniform) else spec.needs_uniform
+    if not needs:
+        return ()
+    found = []
+    for view in sample_views(sel):
+        keep = _kept_channels(view, name, x)
+        x_values, _ = _sample_x(sel.dataset, view, x)
+        if not _strictly_monotonic(x_values):                   # 和 uniform_grid、真正计算时一样报错，不给误导的结果
+            raise PlotlibValueError('compute.uniform_grid_x_monotonic')
+        found.extend((view.id, view.channels[i]) for i in keep
+                     if _uniform_grid(view.values[:, i], x_values).resampled)
+    return tuple(found)
+
+
+def interior_gaps(sel: Selection | DataSet, /, *, x: int | Literal['index'] | None = None
+                  ) -> tuple[tuple[int, int, int], ...]:
+    """
+    列出选区里中间有缺测的列：``(样品号, 通道号, 缺测行数)``。
+
+    每列单独看：去掉开头和末尾连续的 NaN，剩下的 NaN 算中间缺测，按行计数。整列都是 NaN 的列不算；
+    无穷大不是缺测；样品之间拼接时补的行不在样品里，也不算。
+    `run_operation`、`run_formula` 算完后用同样的规则统计参与计算的列，有缺测时发一条 `PlotlibWarning`。
+
+    Parameters
+    ----------
+    sel : Selection or DataSet
+        选区；直接给数据集等于选全部列。
+    x : int or 'index', optional
+        x 是通道号时把每个样品的 x 列也算上，选区里的同号通道不重复计；``'index'`` 是行序号，不会缺测。
+
+    Returns
+    -------
+    tuple of (int, int, int)
+        按选区里的样品顺序，样品内 x 列在前，其余按选列顺序；没有中间缺测时为空。
+
+    Raises
+    ------
+    TypeError
+        *x* 既不是整数通道号也不是 ``'index'``。
+    ValueError
+        *x* 是通道号，某个样品没有这个通道。
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from plotlib import DataSet, interior_gaps
+    >>> data = DataSet().form_array(np.array([[np.nan, 0.], [1., np.nan], [np.nan, 2.], [3., 3.]]),
+    ...                             ['A', 'A'], ['V', 'I'], 0, 2)
+    >>> interior_gaps(data)                           # V 开头的 NaN 不算，中间一行算；I 中间一行
+    ((0, 0, 1), (0, 1, 1))
+    """
+    if x is not None and not (isinstance(x, str) and x == 'index') and not _is_index(x):
+        raise PlotlibTypeError('compute.operation_x_type', value=x)
+    sel = _checked_selection(sel)
+    found: list[tuple[int, int, int]] = []
+    for view in sample_views(sel):
+        keep = [i for i, channel in enumerate(view.channels) if channel != x]
+        x_values = None if x is None else _sample_x(sel.dataset, view, x)[0]
+        found += _view_gaps(view, keep, x, x_values)
+    return tuple(found)
+
+
+def _view_gaps(view: SampleView, keep: Sequence[int], x, x_values: np.ndarray | None) -> list[tuple[int, int, int]]:
+    """一个样品里参与计算的列（x 是通道号时 x 列在前）中间缺测的行数，同一通道只计一次。"""
+    columns: list[tuple[int, np.ndarray]] = []
+    if x_values is not None and not isinstance(x, str):
+        columns.append((int(x), x_values))
+    columns += [(view.channels[i], view.values[:, i]) for i in keep]
+    found, seen = [], set()
+    for channel, values in columns:
+        if channel in seen:
+            continue
+        seen.add(channel)
+        count = _interior_missing(values)
+        if count:
+            found.append((view.id, channel, count))
+    return found
+
+
+def _interior_missing(values: np.ndarray) -> int:
+    """一列中间的 NaN 行数：第一个和最后一个非 NaN 之间的 NaN；整列 NaN 为 0。"""
+    missing = np.isnan(values)
+    present = np.flatnonzero(~missing)
+    if present.size == 0:
+        return 0
+    return int(np.count_nonzero(missing[present[0]:present[-1] + 1]))
+
+
+def _warn_gaps(gaps: Sequence[tuple[int, int, int]]) -> None:
+    """计算的输入中间有缺测时发一条 `PlotlibWarning`，指向调用 `run_operation`、`run_formula` 的那一行。"""
+    if gaps:
+        warnings.warn(PlotlibWarning('compute.interior_gaps', gaps=tuple(gaps), columns=len(gaps),
+                                     rows=sum(count for _, _, count in gaps)), stacklevel=3)
+
+
+def _traced_columns(source: DataSet, view: SampleView, keep: Sequence[int], parts: int,
+                    count: int) -> list[int] | None:
+    """结果列各自所用的源列位置：列数等于「输入通道数 × 部分数」时逐通道、逐部分对应，否则对应不上，给 None。"""
+    if count != len(keep) * parts:
+        return None
+    return [source.column_positions[(view.id, view.channels[i])] for i in keep for _ in range(parts)]
+
+
+def _per_sample_params(spec: OperationSpec, params: dict, samples: Sequence[int]) -> dict[str, Mapping]:
+    """按样品给值的参数：``{参数名: {样品号: 值}}``。选区里有样品没给值时报错；多给的样品不用。"""
+    found = {}
+    for param in spec.per_sample:
+        values = params.get(param)
+        if isinstance(values, Mapping):
+            if missing := [sample for sample in samples if sample not in values]:
+                raise PlotlibValueError('compute.per_sample_missing', name=param, missing=missing)
+            found[param] = values
+    return found
+
+
+def _with_x_column(spec: OperationSpec, result: ResultColumns, source: DataSet, view: SampleView,
+                   keep: Sequence[int], x, x_unit: str, units) -> tuple[ResultColumns, list[int]]:
+    """
+    输出带新 x 列的结果：核对列数（x 一列加各输入列），补上标题、名字（都是样品名）和各列所用的源列。
+
+    标题：x 列同 x 通道；其余列调用时写的 *units* 优先，其次算子给的，最后用登记模板。
+    来源：x 列指向 x 的源列，按序号时为 -1；其余列指向各自的源通道。
+    """
+    expected = 1 + len(keep)
+    if result.data.shape[1] != expected:
+        raise PlotlibValueError('compute.operation_outputs_x_count', name=spec.name, count=result.data.shape[1],
+                                expected=expected)
+    if units is not None:
+        titles: Sequence[str] = (x_unit, *_checked_units(units, len(keep)))
+    elif result.units is not None:
+        titles = result.units
+    else:
+        titles = (x_unit, *_template_units(spec, [view.units[i] for i in keep], x_unit, len(keep)))
+    names = _sample_name(source, view.id) if result.names is None else result.names
+    x_source = -1 if isinstance(x, str) else source.column_positions[(view.id, int(x))]
+    traced = [x_source] + [source.column_positions[(view.id, view.channels[i])] for i in keep]
+    return replace(result, units=tuple(titles), names=names), traced
+
+
+def _checked_operation(name: str, x, params: dict) -> OperationSpec:
+    """检查登记名、x 和参数，返回登记项。"""
+    spec = _OPERATIONS.get(name) if isinstance(name, str) else None
+    if spec is None:
+        raise PlotlibValueError('compute.operation_unknown', name=name, choices=', '.join(map(repr, _OPERATIONS)))
+    if spec.needs_x and x is None:
+        raise PlotlibValueError('compute.operation_x_missing', name=name)
+    if not spec.needs_x and x is not None:
+        raise PlotlibValueError('compute.operation_x_unused', name=name)
+    if x is not None and not (isinstance(x, str) and x == 'index') and not _is_index(x):
+        raise PlotlibTypeError('compute.operation_x_type', value=x)
+    _check_params(spec, params)
+    return spec
+
+
+def _kept_channels(view: SampleView, name: str, x) -> list[int]:
+    """样品视图里参与计算的通道（在 *view.channels* 里的位置）：去掉 x 通道，一个不剩时报错。"""
+    keep = [i for i, channel in enumerate(view.channels) if channel != x]
+    if not keep:
+        raise PlotlibValueError('compute.operation_no_channels', name=name, sample=view.id, channel=x)
+    return keep
+
+
+def _sample_x(source: DataSet, view: SampleView, x) -> tuple[np.ndarray, str]:
+    """一个样品的 x 数组（行数同样品视图，至少双精度）和标题；``'index'`` 是这个样品自己的行序号。"""
+    if isinstance(x, str):                                      # 行序号：每个样品按自己的行数编号
+        return np.arange(view.values.shape[0], dtype=np.float64), 'index'
+    position = source.column_positions.get((view.id, int(x)))
+    if position is None:
+        raise PlotlibValueError('compute.x_missing', sample=view.id, channel=x)
+    column = source.data[:view.values.shape[0], position]
+    return column.astype(np.promote_types(column.dtype, np.float64)), source.units[position]
 
 
 def _check_params(spec: OperationSpec, params: dict) -> None:
@@ -1161,6 +1593,11 @@ def reduce_columns(values, *, how: Reduction | None = 'mean') -> np.ndarray:
 # ══════════════════════════════════════════════
 # 七、登记内置计算（新算子在这里加一行）
 # ══════════════════════════════════════════════
+def _baseline_gridded(params: dict[str, Any]) -> bool:
+    """基线扣除是否假设等距：只有 snip、arpls 按相邻点算（不写算法时是默认的 modpoly）。"""
+    return params.get('algorithm', 'modpoly') in _BASELINE_GRIDDED
+
+
 register_operation('norm', norm, needs_x=False, mode='append', units='|{y}|')
 register_operation('normalize', normalize, needs_x=False, mode='append', units='norm({y})')
 register_operation('smooth', smooth, needs_x=False, mode='append', units='{y}')
@@ -1170,6 +1607,12 @@ register_operation('zero', zero, needs_x=False, mode='append', units='{y}')
 register_operation('scale', scale, needs_x=False, mode='append', units='{y}')
 register_operation('integrate', integrate, needs_x=True, mode='append', units='∫({y})d({x})')
 register_operation('baseline', _corrected_and_baseline, needs_x=True, mode='append',
-                   units=('{y}', 'baseline({y})'), parts=('corrected', 'baseline'))
-register_operation('filter', butterworth, needs_x=True, mode='append', units='{y}', label_param='kind')
-register_operation('onset', onset, needs_x=True, mode='extract', units='{x}')
+                   units=('{y}', 'baseline({y})'), parts=('corrected', 'baseline'), needs_uniform=_baseline_gridded)
+register_operation('filter', butterworth, needs_x=True, mode='append', units='{y}', label_param='kind',
+                   needs_uniform=True)
+register_operation('onset', _onset_points, needs_x=True, mode='extract', units=('index', '{x}', '{y}'),
+                   parts=('index', 'x', 'y'), needs_uniform=True)
+register_operation('slice_x', slice_x, needs_x=True, mode='extract', units='{y}', outputs_x=True,
+                   per_sample=('offset',))
+register_operation('resample', resample, needs_x=True, mode='extract', units='{y}', outputs_x=True,
+                   prepare=_resample_prepare)

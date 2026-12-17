@@ -141,12 +141,47 @@ class OperationStep:
     params : tuple of (str, object)
         按表单顺序保存的算子参数，如 ``(('window', 5),)``。表单中的列表型参数保存为元组，
         例如带通滤波的一对截止频率，便于随派生记录保留同一份计算设置。
+        按 X 裁行的偏移还可以是 `PointOffsets`（从点结果取，提交前换成快照）或 `PerSampleValues`（按样品的快照）。
     """
 
     name: str
     channels: tuple[int, ...]
     x: int | Literal['index'] | None = None
     params: tuple[tuple[str, Any], ...] = ()
+
+
+@dataclass(frozen=True)
+class PointOffsets:
+    """
+    按 X 裁行的偏移从点结果取（如起始点）：参数值写它，Session 计算前换成 `PerSampleValues` 快照。
+
+    Attributes
+    ----------
+    dataset_id : int
+        点结果数据集的编号，要是从计算的这个数据集算出来的。
+    channel : int
+        取哪个源通道的点；每个样品取第一个点的 x。
+    """
+
+    dataset_id: int
+    channel: int
+
+
+@dataclass(frozen=True)
+class PerSampleValues:
+    """
+    按样品给的参数值的快照，如裁行时各样品的偏移；派生记录里存的就是它，不依赖点结果数据集还在不在。
+
+    Attributes
+    ----------
+    values : tuple of (int, float or None)
+        ``(样品号, 值)``，按样品顺序；None 表示没有值（如没检出起点），交给库时换成 NaN。
+    source : PointOffsets or None
+        快照取自哪个点结果，只用于显示来源（如目录悬停）；计算只用 *values*。手写的快照和旧记录为 None。
+    """
+
+    values: tuple[tuple[int, float | None], ...]
+    source: PointOffsets | None = None
 
 
 @dataclass(frozen=True)

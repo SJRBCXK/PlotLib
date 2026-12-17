@@ -7,6 +7,8 @@ draw_request 是「设置 → 库调用」的翻译；检验方法是拿同样�
 
 import subprocess
 import sys
+import warnings
+from typing import Literal
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -14,14 +16,17 @@ import pytest
 
 from conftest import add_groups, write_samples_file
 from plotlib import (AxesFormatter, AxisStyle, BarStyle, ColorbarStyle, DataPlotter, Group, Layer, LineStyle,
-                     Selection, run_formula, run_operation)
+                     Selection, point_offsets, points, run_formula, run_operation, select)
 from plotlib.formatters import make_axes_formatter
+from plotlib.operators import uniform_grid
 from plotlib.dataset import DataSet
+from plotlib.errors import PlotlibValueError, PlotlibWarning
 from plotlib.plan import sample_name
 from plotlib.plot_spec import ScatterMap
 from plotlib_gui.records import DatasetEntry, DerivedSource, FileSource
 from plotlib_gui.requests import (BarRequest, ComputeRequest, CurveRequest, FormulaRowsStep, FormulaStep,
-                                  OperationStep, PlotAppearanceSettings)
+                                  OperationStep, PerSampleValues, PlotAppearanceSettings, PointOffsets)
+from plotlib_gui.errors import DesktopKeyError
 from plotlib_gui.session import Session
 from plotlib_gui.translate import draw_request
 
@@ -642,15 +647,27 @@ def uneven_dataset(second_channel):
     return dataset
 
 
+def shifted_dataset():
+    """样品 0（A）的 x 是 0～3、样品 1（B）的 x 是 1～4，各 4 行；通道 1 是 100 倍的 x。"""
+    dataset = DataSet()
+    for sample, (name, start) in enumerate((('A', 0.0), ('B', 1.0))):
+        x = start + np.arange(4.0)
+        dataset.expandata(DataSet().form_array(np.column_stack([x, 100 * x]), [name] * 2, ['t', 'V'], sample,
+                                               repeat_times=2))
+    return dataset
+
+
 def test_preview_compute_matches_commit_without_touching_session(tmp_path):
     """预览用完整输入算，结果和提交后登记的相同；不登记、不通知、不占编号。
     还给出新增的列（按结果里的位置，追加方式按各样品自己的原通道认）、每个样品的结果行数，
-    和结果不是有限值的行数（只列有这种行的样品；提取结果整行是 NaN 也算，不当成拼接补的空行）。"""
+    和结果不是有限值的行数（只列有这种行的样品；提取结果整行是 NaN 也算，不当成拼接补的空行）。
+    重采样各样品共用一个网格，行数都是网格点数，范围外的 NaN 是结果的一部分。"""
     session = Session()
     heard = []
     session.load(write_file(tmp_path, 'a.csv', 3), columns_per_sample=4)
     uneven = adopt(session, uneven_dataset([3.0, 4.0]))
     empty = adopt(session, uneven_dataset([np.nan, np.nan]))
+    shifted = adopt(session, shifted_dataset())
     session.subscribe(lambda topic, item_id: heard.append((topic, item_id)))
     cases = [   # (设置, 新增列的通道号, 各样品行数, 非有限值的行数)
         (ComputeRequest(1, None, FormulaStep('1 / c0 + c1')), [3, 3, 3],
@@ -664,6 +681,12 @@ def test_preview_compute_matches_commit_without_touching_session(tmp_path):
         (ComputeRequest(uneven, (0,), FormulaStep('1 / (c1 - c1)'), title='X'), [2], ((0, 2),), ((0, 2),)),
         # A 的通道 1 整列为空：汇总得一行 NaN，这一行是结果
         (ComputeRequest(empty, (0,), OperationStep('reduce', channels=(1,))), [0], ((0, 1),), ((0, 1),)),
+        # 共用网格 0～4、间隔 0.5：A 在 3.5、4 处，B 在 0、0.5 处超出自己的 x 范围
+        (ComputeRequest(shifted, None, OperationStep('resample', channels=(1,), x=0, params=(('step', 0.5),))),
+         [0, 1] * 2, ((0, 9), (1, 9)), ((0, 2), (1, 2))),
+        # 裁到 2～4：A 剩 2、3 两行，B 剩 2、3、4 三行，A 末尾那行是拼接补的
+        (ComputeRequest(shifted, None, OperationStep('slice_x', channels=(1,), x=0, params=(('span', (2.0, 4.0)),))),
+         [0, 1] * 2, ((0, 2), (1, 3)), ()),
     ]
     for request, channels, rows, nonfinite in cases:
         preview = session.preview_compute(request)
@@ -672,7 +695,7 @@ def test_preview_compute_matches_commit_without_touching_session(tmp_path):
         assert (preview.sample_rows, preview.nonfinite) == (rows, nonfinite), request.step
         if request.title is not None:
             assert {result.units[i] for i in preview.new_columns} == {request.title}
-        assert (heard, sorted(session.datasets)) == ([], [1, uneven, empty])
+        assert (heard, sorted(session.datasets)) == ([], [1, uneven, empty, shifted])
         committed = session.compute_dataset(request)
         np.testing.assert_array_equal(result.data, session.entry(committed).dataset.data)
         session.delete_dataset(committed)
@@ -744,8 +767,8 @@ def test_preview_onset_matches_batch_without_touching_session():
         for channel in (1, 2):
             preview = session.preview_onset(
                 ComputeRequest(dataset_id, (sample,), OperationStep('onset', (channel,), x=0, params=params)))
-            # 提取结果的通道从 0 重新编号，按输入通道的顺序：源通道 1、2 → 结果通道 0、1
-            expected = batch.dataset.data[0, batch.dataset.column_positions[(sample, channel - 1)]]
+            # 提取结果的通道从 0 重新编号，每个输入通道依次给出行号、x、y：源通道 1、2 的 x → 结果通道 1、4
+            expected = batch.dataset.data[0, batch.dataset.column_positions[(sample, 3 * (channel - 1) + 1)]]
             assert preview.details.onset == expected and abs(expected - 0.6) <= 0.02, (sample, channel)
             assert preview.details.algorithm == 'threshold'
             assert preview.resampled is resampled, (sample, channel)
@@ -754,10 +777,147 @@ def test_preview_onset_matches_batch_without_touching_session():
                                                                                  params=by_row)))
     preview = session.preview_onset(ComputeRequest(dataset_id, (0,), OperationStep('onset', (1,), x='index',
                                                                                     params=by_row)))
-    assert preview.details.onset == rows.dataset.data[0, rows.dataset.column_positions[(0, 1)]]
+    assert preview.details.onset == rows.dataset.data[0, rows.dataset.column_positions[(0, 4)]]
     assert abs(preview.details.onset - 120) <= 4 and preview.resampled is False     # 0.6 s × 200 点/s
     assert session.preview_onset(ComputeRequest(dataset_id, (0,), OperationStep('onset', (0,), x='index'))) is not None
     assert (heard, sorted(session.datasets)) == ([], [dataset_id])
+
+
+def test_preview_compute_marks_resampled_inputs():
+    """计算预览列出提交时会插值到等距网格的（样品, 源通道）：只有需要等距的计算（滤波、起始点、snip、arpls 基线），
+    x 不等距或 y 中间缺测都算，按行序号时只看缺测；其他计算和公式为空；预览不改 Session。"""
+    session = Session()
+    dataset_id = adopt(session, onset_dataset())
+
+    def resampled(step, samples=None):
+        return session.preview_compute(ComputeRequest(dataset_id, samples, step)).resampled
+
+    every = ((1, 1), (1, 2), (2, 1), (2, 2))
+    assert resampled(OperationStep('filter', (1, 2), x=0, params=(('cutoff', 5),))) == every
+    assert resampled(OperationStep('onset', (1, 2), x=0)) == every
+    assert resampled(OperationStep('baseline', (1, 2), x=0, params=(('algorithm', 'snip'),))) == every
+    assert resampled(OperationStep('baseline', (1, 2), x=0)) == ()                        # 默认 modpoly
+    assert resampled(OperationStep('filter', (1,), x=0, params=(('cutoff', 5),)), (0, 2)) == ((2, 1),)
+    assert resampled(OperationStep('filter', (0, 1), x='index', params=(('cutoff', 0.1),))) == ((1, 1),)
+    assert resampled(OperationStep('normalize', (1, 2))) == ()
+    assert resampled(FormulaStep('lowpass(c1, c0, 5)')) == ()
+    assert list(session.datasets) == [dataset_id]
+
+
+def test_compute_takes_in_interior_gap_warnings():
+    """输入中间缺测：预览从库算完后发的 PlotlibWarning 取出（样品, 源通道, 行数）。登记的计算统计所选通道和 x 列，
+    公式只统计用到的通道，没有缺测为空；预览和提交都把这条警告接住，不再外漏；预览不改 Session。"""
+    session = Session()
+    dataset_id = adopt(session, onset_dataset())                 # 样品 1 的通道 1、2 中间各缺 10 行
+
+    def quiet(call):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            result = call()
+        assert not [w for w in caught if issubclass(w.category, PlotlibWarning)]
+        return result
+
+    def gaps(step, samples=None):
+        return quiet(lambda: session.preview_compute(ComputeRequest(dataset_id, samples, step))).gaps
+
+    assert gaps(OperationStep('derivative', (1, 2), x=0)) == ((1, 1, 10), (1, 2, 10))
+    assert gaps(OperationStep('reduce', (2,), params=(('how', 'max'),))) == ((1, 2, 10),)     # 提取方式另量行数
+    assert gaps(OperationStep('derivative', (1,), x=0), (0, 2)) == ()
+    assert gaps(FormulaStep('c2 * 2')) == ((1, 2, 10),)
+    assert gaps(FormulaStep('c0 + 1')) == ()
+    assert list(session.datasets) == [dataset_id]
+    quiet(lambda: session.compute_dataset(ComputeRequest(dataset_id, None, OperationStep('derivative', (1,), x=0))))
+
+
+def test_slice_x_offsets_from_point_results_become_a_snapshot():
+    """按 X 裁行的偏移从点结果取：预览和提交都在计算前用 points、point_offsets 换成按样品的偏移，结果和直接调库相同，
+    预览列出各样品实际用的偏移；派生记录只存数值快照（旁边记下来自哪个点结果，只用于显示），点结果删掉后照样能重算；
+    快照里 None 是没检出（这个样品 0 行）。
+    点结果不存在、对不上当前数据集、源通道不在、所选样品没有偏移时报错，Session 不变。"""
+    session = Session()
+    parent = onset_dataset()
+    dataset_id = adopt(session, parent)
+    onset = OperationStep('onset', (1, 2), x=0, params=(('algorithm', 'threshold'),))
+    onset_id = session.compute_dataset(ComputeRequest(dataset_id, None, onset))
+    expected = point_offsets(points(session.entry(onset_id).dataset, parent), 2)
+
+    def slicing(offset, samples=None):
+        return ComputeRequest(dataset_id, samples, OperationStep('slice_x', (1, 2), x=0,
+                                                                 params=(('span', (0.0, 0.1)), ('offset', offset))))
+
+    preview = session.preview_compute(slicing(PointOffsets(onset_id, 2)))
+    with pytest.warns(PlotlibWarning):                                  # 样品 1 中间缺测：直接调库会提醒
+        direct = run_operation(select(parent, 'V', 'W'), 'slice_x', x=0, span=(0.0, 0.1), offset=expected)
+    np.testing.assert_array_equal(preview.dataset.data, direct.data)
+    assert preview.offsets == tuple(expected.items())
+    assert session.preview_compute(ComputeRequest(dataset_id, None, onset)).offsets == ()   # 不是按样品偏移就没有
+    child_id = session.compute_dataset(slicing(PointOffsets(onset_id, 2)))
+    stored = session.entry(child_id).source
+    assert isinstance(stored, DerivedSource) and stored.compute == slicing(PerSampleValues(tuple(expected.items()),
+                                                                                         source=PointOffsets(onset_id, 2)))
+    session.delete_dataset(onset_id)                                    # 点结果删掉：快照照样重算出同样的数据
+    assert stored.compute is not None
+    np.testing.assert_array_equal(session.preview_compute(stored.compute).dataset.data, direct.data)
+    missing = session.preview_compute(slicing(PerSampleValues(((0, expected[0]), (1, None), (2, expected[2])))))
+    assert dict(missing.sample_rows)[1] == 0 and dict(missing.offsets)[1] is None
+
+    other = onset_dataset()
+    other.data[:, other.column_positions[(1, 1)]] += 1.0                # 数值不同：点结果对不上当前数据集
+    other_id = adopt(session, other)
+    foreign = session.compute_dataset(ComputeRequest(other_id, None, onset))
+    partial_id = session.compute_dataset(ComputeRequest(dataset_id, (0,), onset))
+    before = list(session.datasets)
+    failures = [   # (偏移, 样品, 错误类型, 键)
+        (PointOffsets(999, 1), None, DesktopKeyError, 'error.session.dataset_missing'),
+        (PointOffsets(foreign, 1), None, PlotlibValueError, 'compute.points_mismatch'),
+        (PointOffsets(partial_id, 3), None, PlotlibValueError, 'compute.point_offsets_channel'),
+        (PointOffsets(partial_id, 1), None, PlotlibValueError, 'compute.per_sample_missing'),
+    ]
+    for offset, samples, error, key in failures:
+        for action in (session.preview_compute, session.compute_dataset):
+            with pytest.raises(error) as caught:
+                action(slicing(offset, samples))
+            assert caught.value.key == key, (offset, action.__name__)
+    assert list(session.datasets) == before
+
+
+def test_preview_uniform_grid_gives_the_single_curve_grid():
+    """单条曲线的等距网格：和库的 uniform_grid 对同样的 x、y 结果相同（取行和批量计算一致），按行序号时 x 是序号；
+    样品不是一个、通道不是一个、不是登记的计算、没给 x、通道就是 x 都报 error.session.grid_single；
+    样品、通道不存在同批量计算；不改 Session。"""
+    session = Session()
+    dataset = onset_dataset()
+    dataset_id = adopt(session, dataset)
+    cases: list[tuple[int, int | Literal['index'], bool]] = [(0, 0, False), (1, 0, True), (2, 0, True),
+                                                            (2, 'index', False)]
+    for sample, x, resampled in cases:
+        grid = session.preview_uniform_grid(ComputeRequest(dataset_id, (sample,), OperationStep('filter', (1,), x=x)))
+        y = dataset.data[:, dataset.column_positions[(sample, 1)]]
+        x_values = (np.arange(y.size, dtype=float) if x == 'index'
+                    else dataset.data[:, dataset.column_positions[(sample, 0)]])
+        expected = uniform_grid(y, x_values)
+        assert grid.resampled is resampled, (sample, x)
+        for got, want in ((grid.x, expected.x), (grid.y, expected.y), (grid.rows, expected.rows)):
+            np.testing.assert_array_equal(got, want, err_msg=str((sample, x)))
+    single = OperationStep('filter', (1,), x=0)
+    failures = [   # (设置, 错误类型, 键)
+        (ComputeRequest(dataset_id, None, single), ValueError, 'error.session.grid_single'),
+        (ComputeRequest(dataset_id, (0, 1), single), ValueError, 'error.session.grid_single'),
+        (ComputeRequest(dataset_id, (0,), OperationStep('filter', (1, 2), x=0)), ValueError,
+         'error.session.grid_single'),
+        (ComputeRequest(dataset_id, (0,), FormulaStep('c1')), ValueError, 'error.session.grid_single'),
+        (ComputeRequest(dataset_id, (0,), OperationStep('normalize', (1,))), ValueError, 'error.session.grid_single'),
+        (ComputeRequest(dataset_id, (0,), OperationStep('filter', (0,), x=0)), ValueError,
+         'error.session.grid_single'),
+        (ComputeRequest(dataset_id, (7,), single), ValueError, 'error.session.samples_missing'),
+        (ComputeRequest(dataset_id, (0,), OperationStep('filter', (5,), x=0)), ValueError,
+         'error.session.channels_missing'),
+    ]
+    for request, error, key in failures:
+        with pytest.raises(error) as caught:
+            session.preview_uniform_grid(request)
+        assert getattr(caught.value, 'key', None) == key, (request, str(caught.value))
+    assert list(session.datasets) == [dataset_id]
 
 
 def test_preview_onset_checks_the_single_curve():

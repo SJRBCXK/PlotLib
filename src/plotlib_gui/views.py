@@ -9,13 +9,13 @@
 import copy
 import inspect
 from math import isfinite, isnan
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import fields as dataclass_fields
 from dataclasses import is_dataclass
 from pathlib import Path
 from typing import Any, Literal, cast
 
-from plotlib.compute import operations
+from plotlib.compute import operations, points
 from plotlib.dataset import DataSet
 from plotlib.errors import PlotlibError
 from plotlib.formula import FormulaError, parse_formula
@@ -27,15 +27,17 @@ from .errors import DesktopError
 from .forms import bar_values, curve_values, figure_ref_values
 from .i18n import ui_count, ui_text
 from .records import Batch, ComputePreview, DatasetEntry, DerivedSource, EditIssue, FileSource, OnsetPreview
-from .requests import BarRequest, PlotRequest
+from .requests import (BarRequest, ComputeRequest, FormulaRowsStep, FormulaStep, OperationStep, PerSampleValues,
+                       PlotRequest)
 from .session import Session
-from .view_types import (AxisRangeMode, BatchEditDataValues, BatchEditViewValues, ChannelItem, ComputeMode,
-                         ComputeNonfiniteItem, ComputeOperationItem, ComputeParameterItem, ComputePreviewColumnItem,
-                         ComputePreviewValues, DatasetItem, FormulaCheckValues, FormulaDiagnosticValues,
+from .view_types import (AxisRangeMode, BatchEditDataValues, BatchEditViewValues, ChannelItem, ComputeGapChannelItem,
+                         ComputeGapItem, ComputeMode, ComputeNonfiniteItem, ComputeOperationItem, ComputeParameterItem,
+                         ComputePreviewColumnItem, ComputePreviewValues, ComputeResampledItem, DatasetItem,
+                         FormulaCheckValues, FormulaDiagnosticValues,
                          FormulaMissingChannelsItem,
                          DatasetOption, EditAxisKey, EditIssueTarget, EditIssueValues, FigureEditViewValues, FigureKey,
                          GroupConfigValues, GroupItem, GroupOptions, GroupPlanner, GroupSchemeItem,
-                         OnsetDiagnosisErrorValues, OnsetDiagnosisValues, PreviewColumnItem,
+                         OnsetDiagnosisErrorValues, OnsetDiagnosisValues, PointSourceItem, PreviewColumnItem,
                          ResultFigureItem, ResultItem, SampleItem, WindowState)
 
 type WindowKey = tuple[int, FigureKey]      # (批次编号, 图的键)；Plotly 的「全部页」键为 None
@@ -102,7 +104,8 @@ def dataset_items(session: Session) -> list[DatasetItem]:
     -------
     list of DatasetItem
         ``parent`` 对导入的数据集为 ``None``，对派生数据集为原父编号，父条目删除后仍保留编号。
-        ``source`` 用于悬停提示，导入数据集显示完整文件路径，派生数据集显示父数据集名称，父项已删除时显示 ``#编号``。
+        ``source`` 用于悬停提示。导入数据集显示文件路径。派生数据集首行显示父数据集名称（已删除时用 ``#编号``），
+        后续行显示处理说明或计算设置。目录可用首行作为简短来源摘要。
         ``samples`` 为「样品」文件夹提供实际样品号和名称，按样品号排序，见 `sample_items`。
     """
     return [{'id': entry.id, 'name': entry.name, 'parent': _parent_id(entry), 'source': _source_detail(session, entry),
@@ -111,8 +114,133 @@ def dataset_items(session: Session) -> list[DatasetItem]:
 
 
 def _source_detail(session: Session, entry: DatasetEntry) -> str:
+    """悬停的来源：导入的是文件路径；派生的逐行写来源和怎么来的（计算得到的列出设置，见 `_compute_lines`）。"""
     source = entry.source
-    return source.path if isinstance(source, FileSource) else _source_folder(session, entry)
+    if isinstance(source, FileSource):
+        return source.path
+    lines = [ui_text('provenance.source', name=_source_folder(session, entry))]
+    lines += [source.description] if source.compute is None else _compute_lines(session, entry, source.compute)
+    return '\n'.join(lines)
+
+
+def _compute_lines(session: Session, entry: DatasetEntry, request: ComputeRequest) -> list[str]:
+    """计算设置的悬停文字：计算或公式、样品（只选了一部分时）、通道和 X、显式给出的参数、标题，一项一行。"""
+    step = request.step
+    lines: list[str] = []
+    if isinstance(step, FormulaStep):
+        lines.append(ui_text('compute.source_formula', formula=' '.join(step.text.split())))
+    elif isinstance(step, FormulaRowsStep):
+        lines.append(ui_text('provenance.formula_rows', outputs=_joined(step.outputs)))
+        lines += [f'  {name} = {" ".join(text.split())}' for name, text in step.rows]
+    else:
+        lines.append(ui_text('compute.source_operation', operation=ui_text(f'compute.op_{step.name}')))
+    if request.samples is not None:
+        lines.append(ui_text('provenance.samples', samples=_joined(_sample_label(entry, s) for s in request.samples)))
+    if isinstance(step, OperationStep):
+        channels = _joined(f'c{channel}' for channel in step.channels)
+        if step.x is None:
+            lines.append(ui_text('provenance.channels', channels=channels))
+        else:
+            x = ui_text('compute.x_index') if step.x == 'index' else f'c{step.x}'
+            lines.append(ui_text('provenance.channels_x', channels=channels, x=x))
+        given = dict(step.params)
+        for name, value in step.params:
+            if value is None and _overridden(step.name, name, given):
+                continue
+            lines += _param_lines(session, entry, step.name, name, value)
+    elif step.each is not None:
+        lines.append(ui_text('provenance.each', channels=_joined(f'c{channel}' for channel in step.each)))
+    if request.title is not None:
+        lines.append(ui_text('provenance.title', title=request.title or ui_text('common.none')))
+    return lines
+
+
+# 只能给一个的参数：表单两个都传，没选的为 None
+_EXCLUSIVE_PARAMS = {'resample': ('step', 'n')}
+
+
+def _overridden(operation: str, name: str, given: Mapping[str, Any]) -> bool:
+    """判断悬停说明是否略去值为 None 的互斥参数。
+
+    显式指定一项时略去另一项。都留空时用第一项显示一次「自动」。
+    """
+    group = _EXCLUSIVE_PARAMS.get(operation, ())
+    if name not in group:
+        return False
+    chosen = [other for other in group if given.get(other) is not None]
+    return bool(chosen) or group.index(name) > 0
+
+
+def _param_lines(session: Session, entry: DatasetEntry, operation: str, name: str, value: Any) -> list[str]:
+    """一个参数的悬停文字：参数名用界面文案；偏移快照写来源（另起一行写没检出的样品），没有来源时按样品列数值。"""
+    label = _first_text((f'compute.param_{name}', f'compute.{operation}_{name}', f'{operation}.param_{name}'), name)
+    if not isinstance(value, PerSampleValues):
+        return [ui_text('provenance.param', label=label, value=_param_value(operation, name, value))]
+    if value.source is None:
+        text = _joined(f'{_sample_label(entry, sample)} {_number(item)}' for sample, item in value.values)
+        return [ui_text('provenance.param', label=label, value=text)]
+    found = session.datasets.get(value.source.dataset_id)
+    if found is None:
+        text = ui_text('provenance.points_deleted', id=value.source.dataset_id, channel=value.source.channel)
+    else:
+        text = ui_text('provenance.points', dataset=found.name, channel=value.source.channel)
+    lines = [ui_text('provenance.param', label=label, value=text)]
+    missing = [sample for sample, item in value.values if item is None]
+    if missing:
+        lines.append(ui_text('provenance.undetected', samples=_joined(_sample_label(entry, s) for s in missing)))
+    return lines
+
+
+def _param_value(operation: str, name: str, value: Any) -> str:
+    """
+    参数值：选项有界面文案的用文案，真假写是否，数写成 ``:g``，一对数写成范围；留空写「自动」。
+
+    裁剪的范围留空（整个或一端）写「不限」：留空的一端就是不设限。重采样的留空按样品并集定，仍写「自动」。
+    """
+    empty = ui_text('compute.slice_unbounded' if (operation, name) == ('slice_x', 'span') else 'common.auto')
+    if value is None:
+        return empty
+    if isinstance(value, bool):
+        return ui_text('common.yes' if value else 'common.no')
+    if isinstance(value, str):
+        return _first_text((f'compute.{operation}_{name}_{value}', f'compute.{operation}_{value}',
+                            f'{operation}.{name}_{value}', f'{operation}.option_{value}'), value)
+    if isinstance(value, tuple) and len(value) == 2:
+        start, stop = (empty if end is None else _number(end) for end in value)
+        return ui_text('provenance.range', start=start, stop=stop)
+    if isinstance(value, tuple):
+        return _joined(_number(item) for item in value)
+    return _number(value)
+
+
+def _number(value: Any) -> str:
+    """数写成 ``:g``，None 写「未检出」（偏移快照里没有值的样品），其他原样。"""
+    if value is None:
+        return ui_text('provenance.no_value')
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return f'{value:g}'
+    return str(value)
+
+
+def _first_text(keys: Sequence[str], fallback: str) -> str:
+    """按顺序取第一个有文案的键；都没有时用 *fallback*（参数名或选项值原样）。"""
+    for key in keys:
+        try:
+            return ui_text(key)
+        except KeyError:
+            continue
+    return fallback
+
+
+def _joined(items: Iterable[str]) -> str:
+    return ui_text('provenance.separator').join(items)
+
+
+def _sample_label(entry: DatasetEntry, sample: int) -> str:
+    """样品名取自派生数据集本身（父数据集可能已删）；这里没有这个样品时写编号。"""
+    if sample in set(entry.dataset.sample_idx):
+        return sample_name(entry.dataset, sample)
+    return f'#{sample}'
 
 
 def _parent_id(entry: DatasetEntry) -> int | None:
@@ -252,11 +380,17 @@ def compute_preview_values(preview: ComputePreview, rows: int = 20) -> ComputePr
     用列位置标记结果列，避免不同样品恰好共用同一通道号时把原列也标成结果。
     对拼接填充的格子写入 None，计算得到的 NaN 和无穷大原样保留。
     非有限值统计来自完整试算，截取可见行不影响统计。
+    按样品偏移裁行时另给 ``offsets``：各样品实际用的偏移，None 表示没检出；别的计算不带这个字段。
+    重采样的（样品, 源通道）按样品归并，保持 Session 给出的样品和通道顺序；没有插值时为空列表。
+    输入中间缺测的（样品, 源通道, 行数）同样按样品归并，通道项带行数；没有缺测时为空列表。
+    有单一来源的结果列带 ``source_channel``；原通道和对应不上来源的结果列不带。
     """
     dataset = preview.dataset
     results = set(preview.new_columns)
     columns: list[ComputePreviewColumnItem] = [{**item, 'is_result': i in results}
                                                for i, item in enumerate(preview_column_items(dataset))]
+    for position, channel in preview.source_channels:          # 有单一来源的结果列带上源通道号
+        columns[position]['source_channel'] = channel
     total = int(dataset.data.shape[0])
     limits: dict[int, int] = dict(preview.sample_rows)
     column_rows = [limits.get(owner, total) for owner in dataset.sample_idx]     # 每列所属样品的结果行数
@@ -266,7 +400,49 @@ def compute_preview_values(preview: ComputePreview, rows: int = 20) -> ComputePr
     nonfinite: list[ComputeNonfiniteItem] = [
         {'id': sample, 'name': sample_name(dataset, sample, positions=positions), 'rows': count}
         for sample, count in preview.nonfinite]
-    return {'columns': columns, 'rows': table, 'row_count': total, 'nonfinite': nonfinite}
+    grouped: dict[int, list[int]] = {}
+    for sample, channel in preview.resampled:
+        grouped.setdefault(sample, []).append(channel)
+    resampled: list[ComputeResampledItem] = [
+        {'id': sample, 'name': sample_name(dataset, sample, positions=positions), 'channels': channels}
+        for sample, channels in grouped.items()]
+    gap_channels: dict[int, list[ComputeGapChannelItem]] = {}
+    for sample, channel, count in preview.gaps:
+        gap_channels.setdefault(sample, []).append({'channel': channel, 'count': count})
+    gaps: list[ComputeGapItem] = [
+        {'id': sample, 'name': sample_name(dataset, sample, positions=positions), 'channels': channels}
+        for sample, channels in gap_channels.items()]
+    values: ComputePreviewValues = {'columns': columns, 'rows': table, 'row_count': total, 'nonfinite': nonfinite,
+                                    'resampled': resampled, 'gaps': gaps}
+    if preview.offsets:                                         # 按样品偏移裁行时才有：各样品实际用的偏移
+        values['offsets'] = [{'id': sample, 'name': sample_name(dataset, sample, positions=positions), 'value': value}
+                             for sample, value in preview.offsets]
+    return values
+
+
+def point_source_items(session: Session, dataset_id: int) -> list[PointSourceItem]:
+    """
+    能给这个数据集当裁行偏移的点结果：父数据集是它、库的 `plotlib.points` 能读出来的派生数据集，按编号。
+
+    每项带显示名（同下拉框，同名时补来源）和点所在的源通道号（从小到大）。数据集不存在时为空。
+    起始点结果之外，以后寻峰这类每个源通道三列的点结果也自动在内。
+    """
+    parent = session.datasets.get(dataset_id)
+    if parent is None:
+        return []
+    names = {option['id']: option['name'] for option in dataset_options(session)}
+    items: list[PointSourceItem] = []
+    for entry in session.datasets.values():
+        if not (isinstance(entry.source, DerivedSource) and entry.source.parent_id == dataset_id):
+            continue
+        try:
+            found = points(entry.dataset, parent.dataset)
+        except PlotlibError:                                    # 不是点结果，或对不上这个数据集
+            continue
+        if found:
+            items.append({'id': entry.id, 'name': names[entry.id],
+                          'channels': sorted({channel for _, channel in found})})
+    return items
 
 
 type OnsetFeatureKind = Literal['derivative', 'value', 'energy', 'aic', 'levels']

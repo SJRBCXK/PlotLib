@@ -15,6 +15,9 @@ from plotlib_gui.i18n import ui_count, ui_text
 from plotlib_gui.panels.data_views import FilteredNumericPreview, _CheckFilterButton
 from plotlib_gui.panels.form_fields import ChoiceField, ComputeXField, IntegerField, NumberField
 from plotlib_gui.panels.formula_editor import FormulaEditor
+from plotlib_gui.panels.plot_style_dialog import scroll_plot_options
+from plotlib_gui.panels.resample_fields import ResampleFields
+from plotlib_gui.panels.slice_fields import SliceFields
 from plotlib_gui.theme.item_badge import BadgeLabel
 from plotlib_gui.theme.qt_theme import (
     ElidedLabel, FormGrid, make_action_button, make_dialog_footer, make_input_row, make_label, make_panel, plain_tooltip,
@@ -22,10 +25,11 @@ from plotlib_gui.theme.qt_theme import (
 from plotlib_gui.view_types import (
     ChannelItem, ComputeFormValues, ComputeOperationItem, ComputeParameterValue, ComputePreviewValues,
     DatasetOption, FormulaCheckValues, FormulaComputeValues, FormulaRows, FormulaRowsComputeValues,
-    OperationComputeValues, SampleItem,
+    OperationComputeValues, PointSourceItem, SampleItem,
 )
 
-_OPERATIONS = ("norm", "normalize", "smooth", "derivative", "reduce", "zero", "scale", "integrate", "baseline", "filter")
+_OPERATIONS = ("norm", "normalize", "smooth", "derivative", "reduce", "zero", "scale", "integrate", "baseline", "filter",
+               "slice_x", "resample")
 _BASELINE_PARAMETERS = {"linear": "points", "modpoly": "degree", "snip": "half_window", "arpls": "lam"}
 _EXAMPLES = (
     "c1 ** 2",
@@ -91,6 +95,7 @@ class ComputeDialog(QDialog):
         self._title.setAccessibleName(ui_text("compute.title"))
         self._title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self._title_by_part = make_label(ui_text("compute.title_by_part"), "status")
+        self._title_by_part.setWordWrap(True)
         title_form = FormGrid()
         title_form.add_row(
             ui_text("compute.title"), make_input_row((self._title_mode, 0), (self._title, 1), (self._title_by_part, 1)),
@@ -122,10 +127,19 @@ class ComputeDialog(QDialog):
         self._result_status = make_label("", "status")
         self._result_status.setWordWrap(True)
         self._result_preview.refreshed.connect(self._sync_result_preview)
+        self._gaps = make_label("", "status")
+        self._gaps.setWordWrap(True)
+        self._gaps.hide()
         self._nonfinite = make_label("", "status")
         self._nonfinite.setProperty("level", "error")
         self._nonfinite.setWordWrap(True)
         self._nonfinite.hide()
+        self._resampled = make_label("", "status")
+        self._resampled.setWordWrap(True)
+        self._resampled.hide()
+        self._offsets = make_label("", "status")
+        self._offsets.setWordWrap(True)
+        self._offsets.hide()
         results = make_panel("computePreview")
         results.setProperty("role", "section")
         result_layout = QVBoxLayout(results)
@@ -135,7 +149,10 @@ class ComputeDialog(QDialog):
         result_layout.addLayout(filters)
         result_layout.addWidget(self._content, 1)
         result_layout.addWidget(self._result_status)
+        result_layout.addWidget(self._offsets)
+        result_layout.addWidget(self._gaps)
         result_layout.addWidget(self._nonfinite)
+        result_layout.addWidget(self._resampled)
 
         body = QHBoxLayout()
         body.setSpacing(16)
@@ -163,6 +180,8 @@ class ComputeDialog(QDialog):
         self._operation.currentIndexChanged.connect(self._change_operation)
         self._channels.selection_changed.connect(self._change_channels)
         self._x.currentIndexChanged.connect(self._draft_changed)
+        for name, fields in self._x_output_fields.items():
+            fields.changed.connect(lambda operation=name: self._change_x_output_fields(operation))
         for name, (_, field) in self._parameters.items():
             if isinstance(field, ChoiceField):
                 change = self._change_operation if name in ("algorithm", "kind") else self._draft_changed
@@ -182,6 +201,7 @@ class ComputeDialog(QDialog):
         self._x = ComputeXField()
         self._channels = _CheckFilterButton[int](
             ui_text("data_preview.all_channels"), "data_preview.filter_none_channels", ui_text("compute.channels"),
+            select_all_by_default=False,
         )
         self._x_label = make_label(ui_text("compute.x"), "label")
         form = FormGrid(vertical_spacing=8)
@@ -223,7 +243,10 @@ class ComputeDialog(QDialog):
         self._filter_hint = make_label(ui_text("compute.filter_units"), "status")
         self._filter_hint.setWordWrap(True)
         form.add_span(self._filter_hint)
-        return self._tab(form)
+        self._slice = SliceFields(self, form)
+        self._resample_fields = ResampleFields(self, form)
+        self._x_output_fields = {"slice_x": self._slice, "resample": self._resample_fields}
+        return scroll_plot_options(self._tab(form))
 
     def _build_formula_tab(self) -> QWidget:
         self._formula_editor = FormulaEditor()
@@ -247,6 +270,7 @@ class ComputeDialog(QDialog):
         self._formula_each_label = make_label(ui_text("compute.formula_each"), "label")
         self._formula_each = _CheckFilterButton[int](
             ui_text("data_preview.all_channels"), "data_preview.filter_none_channels", ui_text("compute.formula_each"),
+            select_all_by_default=False,
         )
         self._formula_status = make_label("", "status")
         self._formula_status.setWordWrap(True)
@@ -335,6 +359,8 @@ class ComputeDialog(QDialog):
         current = self._operation.currentData()
         self._operation.set_choices(choices, current if current in self._operations else next(iter(self._operations), None))
         for item in self._operations.values():
+            if item["name"] in self._x_output_fields:
+                continue
             for parameter in item["parameters"]:
                 name = parameter["name"]
                 if item["name"] == "filter" and name == "order":
@@ -357,11 +383,29 @@ class ComputeDialog(QDialog):
         if name in self._operations:
             self._operation.set_value(name)
 
+    def set_point_sources(self, items: Sequence[PointSourceItem]):
+        """回填当前数据集可用于偏移的点结果。"""
+        self._slice.set_sources(items)
+
+    def set_slice_values(self, step: OperationComputeValues):
+        """重开裁行步骤，回填原选列、X 和已保存的偏移快照。"""
+        if step["name"] != "slice_x" or "slice_x" not in self._operations:
+            return
+        self.set_mode("operation")
+        self.set_operation("slice_x")
+        self._x.set_value(step["x"])
+        self._channels.set_selected(step["channels"])
+        selected = self._channels.selected()
+        self._channel_order = [channel for channel in step["channels"] if channel in selected]
+        self._slice.set_values(step["params"])
+
     def set_source(
         self, dataset: DatasetOption, samples: Sequence[SampleItem], channels: Sequence[ChannelItem], *,
         selected_samples: Sequence[int] | None = None,
     ):
-        """绑定数据集和样品范围。通道列表由接线层按当前范围投影。"""
+        """绑定数据集和样品范围，清空计算通道及公式套用通道的勾选。"""
+        if self._dataset_id is not None and self._dataset_id != dataset["id"]:
+            self._slice.set_sources((), reset=True)
         self._dataset_id = dataset["id"]
         self._samples = None if selected_samples is None else list(selected_samples)
         names = {sample["id"]: sample["name"] for sample in samples}
@@ -375,7 +419,7 @@ class ComputeDialog(QDialog):
         self._scope.setToolTip(plain_tooltip("\n".join(names[id_] for id_ in chosen if id_ in names)))
         choices = {channel["id"]: BadgeLabel(f'c{channel["id"]}', channel["unit"]) for channel in channels}
         self._channels.set_options(choices, reset=True)
-        self._channel_order = list(choices)
+        self._channel_order.clear()
         self._x.set_channels(choices)
         self._formula_channels = choices
         self._formula_each.set_options(choices, reset=True)
@@ -499,15 +543,23 @@ class ComputeDialog(QDialog):
         self._channel_order.extend(sorted(selected.difference(self._channel_order)))
         self._draft_changed()
 
+    def _change_x_output_fields(self, operation: str):
+        if self._mode.currentIndex() == 0 and self._operation.currentData() == operation:
+            self._draft_changed()
+
     def _change_operation(self):
-        item = self._operations.get(self._operation.currentData())
+        operation = self._operation.currentData()
+        item = self._operations.get(operation)
         needs_x = item is not None and item["needs_x"]
         for widget in (self._x, self._x_label):
             widget.setVisible(needs_x)
-        is_filter = item is not None and item["name"] == "filter"
-        self._x_hint.setVisible(needs_x and not is_filter)
-        active = self._active_parameters(item) if item is not None else ()
+        is_filter = operation == "filter"
+        has_x_output_fields = operation in self._x_output_fields
+        self._x_hint.setVisible(needs_x and not (is_filter or has_x_output_fields))
+        active = self._active_parameters(item) if item is not None and not has_x_output_fields else ()
         self._filter_hint.setVisible(is_filter)
+        for name, output_fields in self._x_output_fields.items():
+            output_fields.set_visible(name == operation)
         self._parameters["cutoff"][0].setText(ui_text(
             "compute.param_cutoff_low" if self._filter_kind.currentData() == "bandpass" else "compute.param_cutoff",
         ))
@@ -537,6 +589,11 @@ class ComputeDialog(QDialog):
         channels = [channel for channel in self._channel_order if channel != x]
         if not channels or (item["needs_x"] and x is None):
             return None
+        if fields := self._x_output_fields.get(item["name"]):
+            output_params = fields.values()
+            if output_params is None:
+                return None
+            return {"kind": "operation", "name": item["name"], "channels": channels, "x": x, "params": output_params}
         params: dict[str, ComputeParameterValue] = {}
         for name in self._active_parameters(item):
             if name not in self._parameters:
@@ -616,6 +673,8 @@ class ComputeDialog(QDialog):
         item = self._operations.get(self._operation.currentData())
         if item is None:
             return False
+        if item["name"] in self._x_output_fields:
+            return True
         parts = item.get("parts")
         # 旧的视图投影尚未提供 parts 时，基线扣除仍需保留两部分的自动标题。
         return item["name"] == "baseline" if parts is None else len(parts) > 1
@@ -628,6 +687,8 @@ class ComputeDialog(QDialog):
         self._title_mode.setVisible(not part_titles)
         self._title.setVisible(not part_titles)
         self._title_by_part.setVisible(part_titles)
+        outputs_x = self._mode.currentIndex() == 0 and self._operation.currentData() in self._x_output_fields
+        self._title_by_part.setText(ui_text("compute.slice_title" if outputs_x else "compute.title_by_part"))
         title_mode = self._title_mode.currentData()
         suggestion = self._check["default_title"] if self._check is not None else None
         title_text = self._title_draft if title_mode == "custom" else ""
@@ -648,7 +709,10 @@ class ComputeDialog(QDialog):
             self._confirmed = None
             self._result_rows = 0
             self._result_preview.clear()
+            self._gaps.hide()
             self._nonfinite.hide()
+            self._resampled.hide()
+            self._offsets.hide()
         self._sync_controls()
 
     def _edit_title(self, text: str):
@@ -698,12 +762,42 @@ class ComputeDialog(QDialog):
         )
         self._table.scrollToTop()
         QTimer.singleShot(0, self, lambda: self._reveal_result() if self._confirmed is values else None)
+        gaps = preview.get("gaps", [])
+        gap_channels = sum(len(item["channels"]) for item in gaps)
+        self._gaps.setText(ui_text("compute.input_gaps", samples=len(gaps), channels=gap_channels) if gaps else "")
+        gap_details = []
+        for sample in gaps:
+            channels = ", ".join(
+                ui_count("compute.gap_channel", item["count"], channel=f'c{item["channel"]}')
+                for item in sample["channels"]
+            )
+            gap_details.append(f'{sample["id"]} · {sample["name"]} · {channels}')
+        self._gaps.setToolTip(plain_tooltip("\n".join(gap_details)))
+        self._gaps.setVisible(bool(gaps))
         nonfinite = preview["nonfinite"]
         self._nonfinite.setText(ui_count("compute.nonfinite", sum(item["rows"] for item in nonfinite),
                                          samples=len(nonfinite)))
         self._nonfinite.setToolTip(plain_tooltip("\n".join(ui_count("compute.nonfinite_sample", item["rows"],
                                                                     sample=item["name"]) for item in nonfinite)))
         self._nonfinite.setVisible(bool(nonfinite))
+        resampled = preview.get("resampled", [])
+        channel_count = sum(len(item["channels"]) for item in resampled)
+        summary = ui_text("compute.resampled", samples=len(resampled), channels=channel_count)
+        self._resampled.setText(summary if resampled else "")
+        details = [f'{item["id"]} · {item["name"]} · ' + ", ".join(f"c{channel}" for channel in item["channels"])
+                   for item in resampled]
+        self._resampled.setToolTip(plain_tooltip("\n".join(details)))
+        self._resampled.setVisible(bool(resampled))
+        offsets = preview.get("offsets", [])
+        missing = sum(item["value"] is None for item in offsets)
+        self._offsets.setText(ui_text("compute.slice_offset_summary", samples=len(offsets), missing=missing))
+        offset_details = []
+        for item in offsets:
+            value = item["value"]
+            detail = ui_text("compute.slice_offset_missing") if value is None else format(value, ".12g")
+            offset_details.append(f'{item["id"]} · {item["name"]} · {detail}')
+        self._offsets.setToolTip(plain_tooltip("\n".join(offset_details)))
+        self._offsets.setVisible(bool(offsets))
         self._sync_controls()
 
     def _sync_result_preview(self):

@@ -5,6 +5,7 @@
 
 from collections.abc import Iterable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
+from math import isfinite
 
 from PySide6.QtCore import QLocale, QObject, QRect, QRegularExpression, QSignalBlocker, QSize, Qt, Signal
 from PySide6.QtGui import (
@@ -18,12 +19,14 @@ from PySide6.QtGui import (
     QRegularExpressionValidator,
     QStandardItemModel,
 )
-from PySide6.QtWidgets import QColorDialog, QComboBox, QLineEdit, QMenu, QPushButton, QSizePolicy, QStyle, QStyleOptionButton
+from PySide6.QtWidgets import (
+    QColorDialog, QComboBox, QLineEdit, QMenu, QPushButton, QSizePolicy, QStyle, QStyleOptionButton, QWidget,
+)
 
 from plotlib.style import NO_MARKER
 from plotlib_gui.i18n import ui_text
 from plotlib_gui.theme.item_badge import BADGE_LABEL_ROLE, BadgeLabel, BadgeRowDelegate
-from plotlib_gui.theme.qt_theme import plain_tooltip, render_hidpi_icon
+from plotlib_gui.theme.qt_theme import make_input_row, make_label, plain_tooltip, render_hidpi_icon
 from plotlib_gui.view_types import BatchEditDataValues, ColorValue, GroupItem, GroupSchemeItem
 
 
@@ -90,6 +93,7 @@ class ComputeXField(ChoiceField):
                           *[(label.text, channel) for channel, label in channels.items()]],
                          current if isinstance(current, int) and current in channels else "index")
         self._badges.fit_badges(channels.values())
+        self.setItemData(0, BadgeLabel("", self.itemText(0), reserve_badge_space=True), BADGE_LABEL_ROLE)
         self.setItemData(0, plain_tooltip(ui_text("compute.x_index_hint")), Qt.ItemDataRole.ToolTipRole)
         for row, label in enumerate(channels.values(), start=1):
             self.setItemData(row, label, BADGE_LABEL_ROLE)
@@ -184,6 +188,35 @@ class NumberField(QLineEdit):
     def input_complete(self) -> bool:
         """判断字段为空或已经形成可解析的浮点数。"""
         return not self.text() or self.hasAcceptableInput()
+
+
+class XRangeField(QWidget):
+    """编辑可以留空任一端的 X 范围。"""
+
+    changed = Signal()
+
+    def __init__(self, placeholder: str):
+        super().__init__()
+        self.start = NumberField(placeholder)
+        self.stop = NumberField(placeholder)
+        self.start.setAccessibleName(ui_text("compute.slice_start"))
+        self.stop.setAccessibleName(ui_text("compute.slice_stop"))
+        row = make_input_row((self.start, 1), (make_label("–", "label"), 0), (self.stop, 1))
+        row.setContentsMargins(0, 0, 0, 0)
+        self.setLayout(row)
+        self.start.textChanged.connect(self.changed)
+        self.stop.textChanged.connect(self.changed)
+
+    def bounds(self) -> list[float | None] | None:
+        """返回两个可空端点。输入未完成、非有限或次序反转时返回 None。"""
+        low, high = self.start.number(), self.stop.number()
+        if not self.start.input_complete() or not self.stop.input_complete():
+            return None
+        if any(value is not None and not isfinite(value) for value in (low, high)):
+            return None
+        if low is not None and high is not None and low > high:
+            return None
+        return [low, high]
 
 
 class IntegerField(QLineEdit):

@@ -30,8 +30,8 @@ from typing import Any
 
 import numpy as np
 
-from .compute import (_REDUCTIONS, ResultColumns, _checked_selection, butterworth, derivative, integrate, merge,
-                      onset, sample_views, smooth)
+from .compute import (_REDUCTIONS, ResultColumns, _checked_selection, _merge, _view_gaps, _warn_gaps, butterworth,
+                      derivative, integrate, onset, sample_views, smooth)
 from .dataset import DataSet, _is_index
 from .errors import PlotlibTypeError, PlotlibValueError
 from .i18n import tr
@@ -608,6 +608,7 @@ def run_formula(sel: Selection | DataSet, formula: str | Iterable[tuple[str, str
     DataSet
         每个所选样品保留全部原通道，末尾追加结果列。标量结果（如 ``mean(c1)``）铺满该样品的有效行，
         布尔结果写为 1.0 或 0.0。公式产生的 NaN 或无穷大保留。
+        逐通道套用 ``y`` 时，结果列的 ``father_idx`` 指向套用的那个通道。
 
     Raises
     ------
@@ -616,6 +617,12 @@ def run_formula(sel: Selection | DataSet, formula: str | Iterable[tuple[str, str
         *each* 不是通道号、为空或重复，或函数实参、标题数目和命名参数不符合相应接口的要求。
     KeyError
         公式用到的通道（含 *each* 里的）不在某个样品的选区里（报错指出样品和通道）。
+
+    Warns
+    -----
+    PlotlibWarning
+        公式用到的通道或 *each* 里的通道中间有缺测时，算完发一条，选区里没用到的通道不算；
+        键是 ``'compute.interior_gaps'``，``values['gaps']`` 同 `~plotlib.compute.interior_gaps`。
 
     Examples
     --------
@@ -643,8 +650,13 @@ def run_formula(sel: Selection | DataSet, formula: str | Iterable[tuple[str, str
     targets = _checked_each(each, parsed.uses_y)
     sel = _checked_selection(sel)
     results = {}
+    sources: dict[int, list[int] | None] = {}
+    width = len(parsed.outputs) if parsed.rows else 1
+    used = set(parsed.channels) | {target for target in targets if target is not None}
+    gaps: list[tuple[int, int, int]] = []
     for view in sample_views(sel):
         columns = {channel: view[channel] for channel in parsed.channels}      # 没选的通道在这里报错
+        gaps += _view_gaps(view, [i for i, channel in enumerate(view.channels) if channel in used], None, None)
         titles = dict(zip(view.channels, view.units))
         blocks, names, defaults = [], [], []
         for target in targets:                          # 套用 y 时每个通道各算一遍，按 each 的顺序排列
@@ -658,7 +670,14 @@ def run_formula(sel: Selection | DataSet, formula: str | Iterable[tuple[str, str
                 defaults.append(parsed.default_title(titles, y=target))
         results[view.id] = ResultColumns(np.hstack(blocks), units=defaults if units is None else None,
                                          names=names or None)
-    return merge(sel, results, units=units, label=None if parsed.rows else 'formula' if label is None else label)
+        # 逐通道套用时，每个结果列指回套用的那个通道；普通公式可能用了好几个通道，对应不上
+        sources[view.id] = (None if targets == (None,) else
+                            [sel.dataset.column_positions[(view.id, target)] for target in targets
+                             if target is not None for _ in range(width)])
+    output = _merge(sel, results, units=units, label=None if parsed.rows else 'formula' if label is None else label,
+                    sources=sources)
+    _warn_gaps(gaps)
+    return output
 
 
 def _checked_each(each: object, uses_y: bool) -> tuple[int | None, ...]:

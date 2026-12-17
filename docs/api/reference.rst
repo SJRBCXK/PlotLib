@@ -45,6 +45,7 @@ API 参考
 
    set_language
    PlotlibError
+   PlotlibWarning
 
 读取数据
 --------
@@ -86,7 +87,7 @@ API 参考
 ----------
 
 用样品视图编写自己的计算，或通过登记名调用算子。两种用法都能把结果归并为新数据集。
-以下逐列算子也可从 ``plotlib.compute`` 直接导入，参数为数组。若需要按样品取通道、生成列标题并归并结果，
+下表的逐列算子以数组为输入，导入路径见各对象页面。若需要按样品取通道、生成列标题并归并结果，
 使用 :func:`run_operation`。
 
 .. autosummary::
@@ -108,12 +109,21 @@ API 参考
    operators.scale
    operators.integrate
    operators.baseline
+   operators.uniform_grid
+   operators.UniformGrid
    operators.butterworth
    operators.onset
    operators.onset_details
    operators.OnsetDetails
+   points
+   Points
+   point_offsets
+   operators.slice_x
+   operators.resample
    reduce_groups
    run_operation
+   resampled_channels
+   interior_gaps
    operations
    register_operation
    OperationSpec

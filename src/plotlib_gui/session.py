@@ -12,24 +12,27 @@
 
 import copy
 import os
+import warnings
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from numbers import Integral
 from pathlib import Path
-from typing import Literal, TypeIs, cast
+from typing import Any, Literal, TypeIs, cast
 
 import numpy as np
 
 from plotlib.backends.matplotlib_backend import MatplotlibFigures
 from plotlib.backends.plotly_backend import PlotlyFigures, PlotlyPages
 from plotlib.dataloader import Dataloader
-from plotlib.compute import onset_details, operations, run_operation, sample_views
+from plotlib.compute import (onset_details, operations, point_offsets, points, resampled_channels, run_operation,
+                             sample_views)
 from plotlib.dataset import DataSet
-from plotlib.errors import PlotlibRuntimeError, PlotlibValueError
+from plotlib.errors import PlotlibRuntimeError, PlotlibValueError, PlotlibWarning
 from plotlib.figure_editor import FigureEditor, FigurePatch
 from plotlib.formula import run_formula
 from plotlib.group import Group
+from plotlib.operators import UniformGrid, uniform_grid
 from plotlib.plot_spec import FigureRef
 from plotlib.selection import Selection
 
@@ -37,7 +40,7 @@ from .errors import DesktopKeyError, DesktopTypeError, DesktopValueError
 from .records import (Batch, BatchProposal, BatchRecipe, ComputePreview, DatasetEntry, DerivedSource, EditIssue,
                       FigureEditOutcome, FileSource, OnsetPreview, PageMismatch)
 from .requests import (BarRequest, ComputeRequest, CurveRequest, FormulaRowsStep, FormulaStep, OperationStep,
-                       PlotRequest, uses_groups)
+                       PerSampleValues, PlotRequest, PointOffsets, uses_groups)
 from .translate import compose_pages, draw_request
 
 # ============================================================================
@@ -215,15 +218,55 @@ class Session:
         ComputePreview
             完整结果、计算生成列在结果中的位置、每个样品的实际结果行数，以及这些结果列的非有限值统计。
             同一样品同一行有多个非有限值时只计一行，拼接填充行不计入。
+            还列出提交时会先插值到等距网格的（样品, 源通道），见 `plotlib.resampled_channels`；公式步骤为空。
+            有单一来源的结果列另给出源通道号（来自 ``father_idx``）。
+            输入中间有缺测时列出（样品, 源通道, 行数），取自库在计算后发出的 `plotlib.PlotlibWarning`，
+            提醒在这里接住、不外漏；公式只统计用到的通道。
+            按 X 裁行的偏移按样品给时（包括从点结果换来的），列出各样品实际用的偏移。
 
         Raises
         ------
         KeyError, ValueError, TypeError
             同 `compute_dataset`。
         """
-        dataset, new_columns, sample_rows = self._computed(request, measure=True)
+        request = self._resolved(request)
+        dataset, new_columns, sample_rows, gaps = self._computed(request, measure=True)
+        parent = self.entry(request.dataset_id).dataset
         return ComputePreview(dataset=dataset, new_columns=new_columns, sample_rows=sample_rows,
-                              nonfinite=_nonfinite_rows(dataset, new_columns, sample_rows))
+                              nonfinite=_nonfinite_rows(dataset, new_columns, sample_rows),
+                              resampled=self._resampled(request),
+                              source_channels=_source_channels(dataset, new_columns, parent),
+                              gaps=gaps, offsets=_sample_offsets(request.step))
+
+    def _resampled(self, request: ComputeRequest) -> tuple[tuple[int, int], ...]:
+        """提交时会插值到等距网格的（样品, 源通道）；公式不在这里统计。"""
+        step = request.step
+        if not isinstance(step, OperationStep):
+            return ()
+        dataset, samples = self._compute_input(request)
+        columns = _channel_columns(request.dataset_id, dataset, samples, step.channels)
+        return resampled_channels(Selection(dataset, columns), step.name, x=step.x, **_library_params(step.params))
+
+    def _resolved(self, request: ComputeRequest) -> ComputeRequest:
+        """
+        计算前把参数里的 `PointOffsets` 换成按样品的偏移快照 `PerSampleValues`；没有引用时原样返回。
+
+        点结果用库的 `plotlib.points` 核对确实是这个数据集的点（对不上时库报错），`plotlib.point_offsets`
+        取各样品第一个点的 x。快照只留这次计算的样品，按样品顺序；点结果里没有的样品不写，交给库报错；
+        没检出记为 None。派生记录存的就是换好的设置，不依赖点结果数据集；快照旁边记下原来的引用，只用于显示来源。
+        """
+        step = request.step
+        if not isinstance(step, OperationStep) or not any(isinstance(value, PointOffsets) for _, value in step.params):
+            return request
+        dataset, samples = self._compute_input(request)
+        params = []
+        for name, value in step.params:
+            if isinstance(value, PointOffsets):
+                offsets = point_offsets(points(self.entry(value.dataset_id).dataset, dataset), value.channel)
+                value = PerSampleValues(tuple((sample, None if np.isnan(offsets[sample]) else offsets[sample])
+                                              for sample in samples if sample in offsets), source=value)
+            params.append((name, value))
+        return replace(request, step=replace(step, params=tuple(params)))
 
     def compute_dataset(self, request: ComputeRequest, *, name: str | None = None, description: str = '计算') -> int:
         """
@@ -260,10 +303,12 @@ class Session:
         Notes
         -----
         先算好再登记，失败时会话保持原状、不通知、不占编号。
+        库在计算后发的输入中间缺测提醒在这里接住，不打到控制台；要看明细用 `preview_compute`。
         """
         parent = self.entry(request.dataset_id)
         # ① 先算好：样品、通道由这里检查，计算本身由库检查；任何一步报错，Session 都还没动
-        dataset, _, _ = self._computed(request)
+        request = self._resolved(request)               # 点结果的引用换成数值快照，派生记录存换好的设置
+        dataset, _, _, _ = self._computed(request)
         dataset_id = self._next_dataset_id
         entry = DatasetEntry(id=dataset_id,
                              name=f'{parent.name}（{description}）' if name is None else name,
@@ -305,25 +350,59 @@ class Session:
         TypeError
             样品号、通道号不是整数（含布尔值）；参数类型不对（库报错）。
         """
+        y, x = self._single_curve(request, 'error.session.onset_single', name='onset')
+        details = onset_details(y, x=x, **dict(cast(OperationStep, request.step).params))
+        valid = np.isfinite(x) & np.isfinite(y)                 # 库只用 x、y 都有限的行，等距时直接用它们的 x
+        return OnsetPreview(details=details, resampled=not np.array_equal(details.x, x[valid]))
+
+    def preview_uniform_grid(self, request: ComputeRequest) -> UniformGrid:
+        """
+        给出一条曲线整理到等距网格的结果，供查看插值；只读，不登记、不通知。
+
+        取行和 x 同 `preview_compute`：样品的行范围相同，x 取另一个原通道或行序号。网格是临时数据，不进 Session。
+
+        Parameters
+        ----------
+        request : ComputeRequest
+            显式指定一个样品；步骤是登记的计算，计算通道只有一个，x 是另一个原通道或 ``'index'``。
+            算子参数不用。
+
+        Returns
+        -------
+        UniformGrid
+            `plotlib.operators.uniform_grid` 的结果：网格的 x、网格上的值、有效行号和是否插值过。
+
+        Raises
+        ------
+        KeyError
+            数据集不存在。
+        ValueError
+            请求未指定一条有效曲线（报 ``error.session.grid_single``）、样品或通道不存在，或 x 不严格单调（库报错）。
+        TypeError
+            样品号、通道号不是整数（含布尔值）。
+        """
+        y, x = self._single_curve(request, 'error.session.grid_single')
+        return uniform_grid(y, x)
+
+    def _single_curve(self, request: ComputeRequest, key: str, *, name: str | None = None
+                      ) -> tuple[np.ndarray, np.ndarray]:
+        """单条曲线的 ``(y, x)``，取行同批量计算；不是一个样品、一个计算通道、给了 x 的登记计算时报 *key*，
+        写了 *name* 时还要是这个计算。"""
         dataset, samples = self._compute_input(request)
         step = request.step
-        if not (isinstance(step, OperationStep) and step.name == 'onset' and request.samples is not None
+        if not (isinstance(step, OperationStep) and (name is None or step.name == name) and request.samples is not None
                 and len(samples) == 1 and len(step.channels) == 1 and step.x is not None):
-            raise DesktopValueError('error.session.onset_single')
+            raise DesktopValueError(key)
         (column,) = _channel_columns(request.dataset_id, dataset, samples, step.channels)
         if step.x == 'index':                                   # 按行序号：没有 x 通道，任何通道都能算
             # 和 run_operation 取同样的行：按样品全部原通道裁掉末尾补齐的空行
             y = next(sample_views(Selection(dataset, (column,)))).values[:, 0]
-            x = np.arange(y.shape[0], dtype=np.float64)
-        else:
-            (x_column,) = _channel_columns(request.dataset_id, dataset, samples, (step.x,))
-            if column == x_column:
-                raise DesktopValueError('error.session.onset_single')
-            values = next(sample_views(Selection(dataset, (column, x_column)))).values
-            y, x = values[:, 0], values[:, 1]
-        details = onset_details(y, x=x, **dict(step.params))
-        valid = np.isfinite(x) & np.isfinite(y)                 # 库只用 x、y 都有限的行，等距时直接用它们的 x
-        return OnsetPreview(details=details, resampled=not np.array_equal(details.x, x[valid]))
+            return y, np.arange(y.shape[0], dtype=np.float64)
+        (x_column,) = _channel_columns(request.dataset_id, dataset, samples, (step.x,))
+        if column == x_column:
+            raise DesktopValueError(key)
+        values = next(sample_views(Selection(dataset, (column, x_column)))).values
+        return values[:, 0], values[:, 1]
 
     def _compute_input(self, request: ComputeRequest) -> tuple[DataSet, list[int]]:
         """计算的输入：父数据集（检查过）和样品号清单；样品不写是全部，按样品号排序。"""
@@ -336,11 +415,13 @@ class Session:
         return dataset, _checked_samples(request.dataset_id, dataset, samples)
 
     def _computed(self, request: ComputeRequest, *, measure: bool = False
-                  ) -> tuple[DataSet, tuple[int, ...], tuple[tuple[int, int], ...]]:
+                  ) -> tuple[DataSet, tuple[int, ...], tuple[tuple[int, int], ...],
+                             tuple[tuple[int, int, int], ...]]:
         """
-        按设置算出结果数据集，不改 Session；返回 ``(结果, 新增列的位置, 各样品的结果行数)``。
+        按设置算出结果数据集，不改 Session；返回 ``(结果, 新增列的位置, 各样品的结果行数, 输入中间缺测)``。
 
         *measure* 为假时不量各样品的结果行数（提交用不着），返回空元组。
+        输入中间缺测取自库发出的提醒（见 `_taking_gaps`），提醒不再外漏。
         """
         dataset, samples = self._compute_input(request)
         positions = dataset.column_positions
@@ -351,15 +432,20 @@ class Session:
                             if (sample, channel) in positions)
             each = None if step.each is None else list(step.each)
             if isinstance(step, FormulaStep):
-                result = run_formula(Selection(dataset, columns), step.text, each=each)
+                text = step.text
+                result, gaps = _taking_gaps(lambda: run_formula(Selection(dataset, columns), text, each=each))
             else:
-                result = run_formula(Selection(dataset, columns), list(step.rows), outputs=list(step.outputs),
-                                     each=each)
-            extract = False
+                rows, outputs = list(step.rows), list(step.outputs)
+                result, gaps = _taking_gaps(lambda: run_formula(Selection(dataset, columns), rows, outputs=outputs,
+                                                                each=each))
+            extract = new_x = False
         else:
             columns = _channel_columns(request.dataset_id, dataset, samples, step.channels)
-            result = run_operation(Selection(dataset, columns), step.name, x=step.x, **dict(step.params))
-            extract = operations()[step.name].mode == 'extract'
+            operation = step
+            result, gaps = _taking_gaps(lambda: run_operation(Selection(dataset, columns), operation.name,
+                                                              x=operation.x, **_library_params(operation.params)))
+            spec = operations()[step.name]
+            extract, new_x = spec.mode == 'extract', spec.outputs_x
         # 新增的列：追加方式按各样品自己的原通道认（各样品通道数可能不同，不能和别的样品一起做差集）
         own = {sample: {channel for owner, channel in zip(dataset.sample_idx, dataset.channel_idx) if owner == sample}
                for sample in samples}
@@ -371,17 +457,23 @@ class Session:
             result.update_attributes()
         sample_rows: tuple[tuple[int, int], ...] = ()
         if measure:
-            if extract:
+            if new_x:
+                # 第 0 列是新 x，真实的行 x 都有限（重采样的网格、裁行丢掉 x 非有限的行），拼接补的行 x 是 NaN；
+                # 不能逐个样品重算：跨样品准备（如重采样的共用网格）只看得到一个样品就不一样了
+                sample_rows = tuple((sample, _rows_by_new_x(result, sample)) for sample in samples)
+            elif extract:
                 # 提取结果拼接时短的样品补 NaN，结果本身也可能整行是 NaN，单看数据分不出来：逐个样品再算一次量行数
                 assert isinstance(step, OperationStep)
-                sample_rows = tuple(
-                    (sample, run_operation(Selection(dataset, tuple(positions[(sample, channel)]
-                                                                    for channel in step.channels)),
-                                           step.name, x=step.x, **dict(step.params)).data.shape[0])
-                    for sample in samples)
+                operation = step
+
+                def rows_of(sample: int) -> int:
+                    single = Selection(dataset, tuple(positions[(sample, channel)] for channel in operation.channels))
+                    return _taking_gaps(lambda: run_operation(single, operation.name, x=operation.x,
+                                                              **_library_params(operation.params)))[0].data.shape[0]
+                sample_rows = tuple((sample, rows_of(sample)) for sample in samples)
             else:
                 sample_rows = tuple((sample, _valid_rows(dataset, sample)) for sample in samples)   # 和原样品相同
-        return result, new_columns, sample_rows
+        return result, new_columns, sample_rows, gaps
 
     def plot(self, request: PlotRequest) -> int:
         """
@@ -1080,6 +1172,13 @@ def _valid_rows(dataset: DataSet, sample: int) -> int:
     return int(filled[-1]) + 1 if filled.size else 0
 
 
+def _rows_by_new_x(result: DataSet, sample: int) -> int:
+    """输出带新 x 的提取结果里样品的行数：样品第一列（新 x）最后一个有限值所在的行；中间的 NaN 信号照算。"""
+    first = list(result.sample_idx).index(sample)
+    finite = np.flatnonzero(np.isfinite(result.data[:, first]))
+    return int(finite[-1]) + 1 if finite.size else 0
+
+
 def _checked_samples(dataset_id: int, dataset: DataSet, samples: list) -> list[int]:
     """检查非空的样品号清单：都是整数（不收 bool）、数据集里都有、没有重复；返回整理成 ``int`` 的清单。"""
     wrong_type = [sample for sample in samples if not _is_sample_id(sample)]
@@ -1094,6 +1193,51 @@ def _checked_samples(dataset_id: int, dataset: DataSet, samples: list) -> list[i
     if repeated:
         raise DesktopValueError('error.session.samples_repeated', samples=repeated)
     return samples
+
+
+def _source_channels(dataset: DataSet, new_columns: Sequence[int], parent: DataSet) -> tuple[tuple[int, int], ...]:
+    """结果列的源通道号：``father_idx`` 指向父数据集里同一样品的列时才算，-1（没有单一来源）不列出。"""
+    found = []
+    for column in new_columns:
+        father = dataset.father_idx[column]
+        if 0 <= father < len(parent.sample_idx) and parent.sample_idx[father] == dataset.sample_idx[column]:
+            found.append((column, parent.channel_idx[father]))
+    return tuple(found)
+
+
+def _library_params(params: Sequence[tuple[str, Any]]) -> dict[str, Any]:
+    """计算设置里的参数 → 交给库的关键字参数：按样品的快照换成 ``{样品号: 值}``，None（没有值）换成 NaN。"""
+    return {name: ({sample: np.nan if item is None else item for sample, item in value.values}
+                   if isinstance(value, PerSampleValues) else value)
+            for name, value in params}
+
+
+def _sample_offsets(step: object) -> tuple[tuple[int, float | None], ...]:
+    """按 X 裁行时各样品实际用的偏移：参数 ``offset`` 是按样品的快照时给出，否则为空。"""
+    if not isinstance(step, OperationStep):
+        return ()
+    return next((value.values for name, value in step.params
+                 if name == 'offset' and isinstance(value, PerSampleValues)), ())
+
+
+def _taking_gaps(call: Callable[[], DataSet]) -> tuple[DataSet, tuple[tuple[int, int, int], ...]]:
+    """
+    跑一次库的计算，接住它算完后发的中间缺测提醒，返回 ``(结果, (样品号, 源通道号, 行数), ...)``。
+
+    统计规则只在库里（`plotlib.interior_gaps`），这里不另写；提醒变成预览数据，不再打到控制台。
+    别的警告按原样重新发出。
+    """
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always', PlotlibWarning)
+        result = call()
+    gaps: tuple[tuple[int, int, int], ...] = ()
+    for item in caught:
+        message = item.message
+        if isinstance(message, PlotlibWarning) and message.key == 'compute.interior_gaps':
+            gaps = cast(tuple[tuple[int, int, int], ...], message.values['gaps'])
+        else:
+            warnings.warn_explicit(message, item.category, item.filename, item.lineno)
+    return result, gaps
 
 
 def _channel_columns(dataset_id: int, dataset: DataSet, samples: Sequence[int],

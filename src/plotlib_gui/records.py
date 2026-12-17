@@ -77,16 +77,34 @@ class ComputePreview:
     new_columns : tuple of int
         计算产生的列在 *dataset* 里的位置：追加方式是各样品接在自己原通道后面的那些，提取方式是全部。
     sample_rows : tuple of (int, int)
-        ``(样品号, 行数)``：每个样品实际的结果行数，按样品在 *dataset* 里的顺序；超出的行是和别的样品拼接时补的空行。
+        ``(样品号, 行数)``：各样品实际的结果行数，按样品在 *dataset* 里的顺序。超出的行是拼接补位。
+        输出新 X 的算子以最后一个有限的 X 确定行数。重采样落在样品范围外的共用网格点仍是结果行。
     nonfinite : tuple of (int, int)
         ``(样品号, 行数)``：实际结果中至少一列新增通道出现 NaN 或无穷大的行数；
         同行只计一次，只列有非有限值的样品。
+    resampled : tuple of (int, int)
+        ``(样品号, 源通道号)``：提交时会先插值到等距网格再计算的输入列（滤波、起始点检测，以及 snip、arpls 基线
+        遇到不等距的 x 或中间缺测时），按样品和通道顺序。滤波和基线回到原 X，起始点检测返回对应的真实数据行。
+        显式重采样生成新 X，按自己的网格规则计算，与这里统计的临时插值无关。
+    source_channels : tuple of (int, int)
+        ``(列位置, 源通道号)``：*dataset* 里有单一来源的结果列，以及它在父数据集里的源通道号（由 ``father_idx`` 查出，
+        样品号一致）。对应不上来源的结果列（``father_idx`` 为 -1）不列出。
+    gaps : tuple of (int, int, int)
+        ``(样品号, 源通道号, 缺测行数)``：参与计算的输入列中间（不在开头、末尾连续段里）的 NaN 行数，
+        取自库在计算后发出的 `plotlib.PlotlibWarning`，规则见 `plotlib.interior_gaps`；公式只统计用到的通道。
+    offsets : tuple of (int, float or None)
+        ``(样品号, 偏移)``：按 X 裁行时各样品实际用的偏移（参数是按样品的快照，包括从点结果换来的），
+        None 表示没检出、这个样品得 0 行；偏移是一个数或不是裁行时为空。
     """
 
     dataset: DataSet
     new_columns: tuple[int, ...]
     sample_rows: tuple[tuple[int, int], ...]
     nonfinite: tuple[tuple[int, int], ...]
+    resampled: tuple[tuple[int, int], ...] = ()
+    source_channels: tuple[tuple[int, int], ...] = ()
+    gaps: tuple[tuple[int, int, int], ...] = ()
+    offsets: tuple[tuple[int, float | None], ...] = ()
 
 
 @dataclass(frozen=True)

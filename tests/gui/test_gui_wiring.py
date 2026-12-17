@@ -37,13 +37,13 @@ from plotlib_gui.panels.feedback import ErrorDialog
 from plotlib_gui.panels.onset import OnsetDialog
 from plotlib_gui.panels.reorder import GroupWorkbenchDialog, ReorderDialog
 from plotlib_gui.records import DerivedSource
-from plotlib_gui.requests import CurveRequest
+from plotlib_gui.requests import ComputeRequest, CurveRequest, OperationStep, PerSampleValues
 from plotlib_gui.view_types import ComputeFormValues
 from plotlib_gui.session import Session
 from plotlib_gui.theme.qt_theme import ElidedLabel
 from plotlib_gui.views import (compute_channel_items, compute_operation_items, compute_preview_values,
                                formula_check_values, formula_rows_check_values, onset_diagnosis_values,
-                               preview_column_items, sample_items)
+                               point_source_items, preview_column_items, sample_items)
 from plotlib_gui.wiring import Wiring, install_error_hook
 from plotlib_prep import CollectConfig
 from conftest import add_groups, write_samples_file
@@ -1126,7 +1126,7 @@ def test_compute_dialog_checks_previews_and_creates(workbench, tmp_path, monkeyp
                                     'params': {'method': 'max'}}}
     catalog.compute_requested.emit(1)
     open_dialogs(window, ComputeDialog)[-1].create_requested.emit(normalize)
-    assert session.entry(3).name == f"a.csv (Compute: {ui_text('compute.op_normalize')})"
+    assert session.entry(3).name == f"{ui_text('compute.op_normalize')} · c1, c2 (a.csv)"   # 计算和通道在前，父数据集在后
     catalog.compute_requested.emit(1)                   # 分行公式：名字和说明只列输出的变量，不放整段
     open_dialogs(window, ComputeDialog)[-1].create_requested.emit(
         {**values, 'step': {'kind': 'formula_rows', 'rows': rows, 'outputs': outputs, 'each': None}})
@@ -1206,9 +1206,8 @@ def test_onset_dialog_diagnoses_previews_and_creates(workbench, tmp_path, monkey
     assert given['set_preview'][-1][0] == (batch, compute_preview_values(session.preview_compute(compute_request(batch))))
     dialog.create_requested.emit(batch)
     child = session.entry(2)
-    assert child.name == ui_text('compute.dataset_name', name='a.csv',
-                                 description=ui_text('compute.source_operation',
-                                                     operation=ui_text('compute.op_onset')))
+    assert child.name == ui_text('compute.dataset_name_operation', operation=ui_text('compute.op_onset'),
+                                 channels=ui_text('provenance.separator').join(['c1', 'c2']), name='a.csv')
     assert open_dialogs(window, OnsetDialog) == [] and window.dataset_list.current_id() == 2
 
     # 父数据集改名换来源名，删掉时关窗
@@ -1508,3 +1507,35 @@ def test_pages_window_keeps_stale_notice_and_edited_page(workbench, tmp_path, mo
     dialog.apply_requested.emit({'batch_id': single, 'revision': 0, 'ref': {'kind': 'sample', 'key': 2},
                                  'patch': {'figure': {'name': '丙'}}})
     assert received == [2]
+
+
+def test_compute_dialog_slices_from_point_results(workbench, tmp_path, monkeypatch):
+    """数据裁剪的起始点候选随目录的新建和改名更新。
+
+    从点结果取偏移后，可按所选通道生成派生名称，计算设置保存按样品的偏移数值快照。
+    """
+    session, window = workbench
+    monkeypatch.setattr(i18n, '_language', 'en')
+    sources: list[list] = []
+    original = ComputeDialog.set_point_sources
+    monkeypatch.setattr(ComputeDialog, 'set_point_sources',
+                        lambda self, items: (sources.append(list(items)), original(self, items)))
+    window.open_data_requested.emit(onset_file(tmp_path, 'a.csv'), 4)
+    window.dataset_list.compute_requested.emit(1)
+    assert sources[-1] == point_source_items(session, 1) == []                   # 还没有点结果
+    onset = session.compute_dataset(ComputeRequest(1, None, OperationStep('onset', (1, 2), x=0,
+                                                                          params=(('algorithm', 'threshold'),))))
+    assert sources[-1] == point_source_items(session, 1) and [item['id'] for item in sources[-1]] == [onset]
+    session.rename_dataset(onset, '起点')
+    assert sources[-1][0]['name'] == '起点'
+    [dialog] = open_dialogs(window, ComputeDialog)
+    values: ComputeFormValues = {'dataset': 1, 'samples': None, 'title': None, 'step': {
+        'kind': 'operation', 'name': 'slice_x', 'channels': [1, 2], 'x': 0,
+        'params': {'span': [0.0, 0.1], 'offset': {'kind': 'points', 'dataset': onset, 'channel': 1}, 'align': True}}}
+    dialog.create_requested.emit(values)
+    child = session.entry(max(session.datasets))
+    assert child.name == 'Crop Data · c1, c2 (a.csv)'
+    assert isinstance(child.source, DerivedSource) and child.source.compute is not None
+    stored = child.source.compute.step
+    assert isinstance(stored, OperationStep)
+    assert isinstance(dict(stored.params)['offset'], PerSampleValues)

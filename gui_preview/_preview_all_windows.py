@@ -86,6 +86,9 @@ _PREVIEWS = (
     ("analysis-shortcuts", "analysis-shortcuts", None),
     ("compute-operation", "compute-operation", ComputeDialog),
     ("compute-filter", "compute-filter", ComputeDialog),
+    ("compute-gaps", "compute-gaps", ComputeDialog),
+    ("compute-slice", "compute-slice", ComputeDialog),
+    ("compute-resample", "compute-resample", ComputeDialog),
     ("onset", "onset", OnsetDialog),
     ("compute-formula", "compute-formula", ComputeDialog),
     ("compute-formula-rows", "compute-formula-rows", ComputeDialog),
@@ -354,9 +357,15 @@ def _capture_variants(window: MainWindow, state: str, capture: Callable[[str, QW
         dialog._channels.set_selected([1])
         dialog._preview_button.click()
         capture("compute-filter-index", dialog)
+    elif state == "compute-resample":
+        dialog = _child(window, ComputeDialog)
+        dialog._resample_fields.method.set_value("bin")
+        dialog._resample_fields.mode.set_value("n")
+        dialog._resample_fields.n.setText("16")
+        dialog._preview_button.click()
+        capture("compute-resample-bin", dialog)
     elif state == "onset":
         dialog = _child(window, OnsetDialog)
-        dialog._focus_onset.click()
         capture("onset-focus", dialog)
         dialog._preview_button.click()
         capture("onset-results", dialog)
@@ -365,7 +374,6 @@ def _capture_variants(window: MainWindow, state: str, capture: Callable[[str, QW
         dialog._channels.set_selected([1])
         dialog._timer.stop()
         dialog._request_diagnosis()
-        dialog._focus_onset.click()
         capture("onset-index", dialog)
     elif state == "compute-formula-rows":
         dialog = _child(window, ComputeDialog)
@@ -520,7 +528,8 @@ def _render_previews(app: QApplication, output: Path, *, compact: bool, scale: i
             if compact and state in ("curve-schemes", "bar-schemes"):
                 minimum = widget.minimumSizeHint().expandedTo(widget.minimumSize())
                 widget.resize(minimum.width(), max(minimum.height(), 480))
-            elif compact and state in ("compute-formula", "compute-formula-rows", "compute-error", "compute-filter", "onset"):
+            elif compact and state in ("compute-formula", "compute-formula-rows", "compute-error", "compute-filter",
+                                       "compute-gaps", "compute-slice", "compute-resample", "onset"):
                 widget.resize(widget.minimumSize())
             elif compact and state in ("appearance", "data-preview", "derive", "collect", "error-details", "group-workbench",
                                        "edit-batch", "edit-bar-batch", "edit-figure", "edit-bar-figure",

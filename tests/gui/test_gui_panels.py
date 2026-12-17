@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from plotlib_gui import i18n
-from plotlib_gui.i18n import ui_text
+from plotlib_gui.i18n import ui_count, ui_text
 from plotlib_gui.main_window import MainWindow
 from plotlib_gui.panels import catalog, data_views
 from plotlib_gui.panels import plot_style_dialog
@@ -824,14 +824,16 @@ def test_plot_forms_keep_missing_channels_and_block_submission(app):
 
 
 def test_catalog_shows_dataset_source_only_in_tooltip(app):
-    """同名数据集的来源只显示在悬停提示里。"""
+    """目录保留名称和多行悬停来源，删除确认使用首行来源并区分同名条目。"""
     catalog_page = DataSetList()
     name = "data.csv"
     source = "G:/Data/A & B/data.csv"
+    derived_source = f"来源：{name}\n计算：数据裁剪\n通道：1（X：行序号）\n范围：0 ～ 2"
     catalog_page.set_datasets([
         {"id": 1, "name": name, "parent": None, "source": source},
-        {"id": 2, "name": "Derived", "parent": 1, "source": name},
+        {"id": 2, "name": "Derived", "parent": 1, "source": derived_source},
         {"id": 3, "name": name, "parent": None},
+        {"id": 4, "name": "Derived", "parent": 1, "source": derived_source.replace("0 ～ 2", "0 ～ 5")},
     ])
     tree = catalog_page.findChild(QTreeWidget)
     assert tree is not None
@@ -847,7 +849,9 @@ def test_catalog_shows_dataset_source_only_in_tooltip(app):
     document.setHtml(first.toolTip(0))
     assert document.toPlainText() == f"{name}\n{source}"
     document.setHtml(child.toolTip(0))
-    assert document.toPlainText() == f"Derived\n{name}"
+    assert document.toPlainText() == f"Derived\n{derived_source}"
+    summary = ui_text("catalog.dataset_with_source", name="Derived", source=f"来源：{name}")
+    assert catalog_page._dataset_label(2) == ui_text("catalog.dataset_with_id", name=summary, id=2)
     assert other.toolTip(0) == name
 
 
@@ -2050,8 +2054,8 @@ def test_numeric_preview_header_draws_badges_and_two_lines_for_result_columns(ap
         model = table.model()
         assert model is not None
         horizontal = Qt.Orientation.Horizontal
-        assert model.headerData(0, horizontal, data_views._CHANNEL_UNIT_ROLE) == ""
-        assert model.headerData(1, horizontal, data_views._CHANNEL_UNIT_ROLE) == "Voltage squared (V²)"
+        assert model.headerData(0, horizontal, data_views._CHANNEL_LABEL_ROLE) == ""
+        assert model.headerData(1, horizontal, data_views._CHANNEL_LABEL_ROLE) == "Voltage squared (V²)"
         tooltip = QTextDocument()
         tooltip.setHtml(model.headerData(1, horizontal, Qt.ItemDataRole.ToolTipRole))
         sample = f"{ui_text('common.sample_no', sample=9)} · Run 9"
@@ -2204,6 +2208,7 @@ def test_filter_form_sends_cutoff_shape_for_each_kind(app):
         {"name": "kind", "default": "lowpass"}, {"name": "cutoff"}, {"name": "order", "default": 4},
     ]}])
     dialog._x.set_value(0)
+    dialog._channels.set_selected([2])
     assert dialog._values() is None
     dialog._filter_cutoff.setText("2.5")
     for kind, cutoff in (("lowpass", 2.5), ("bandpass", [2.5, 8.0]), ("highpass", 2.5)):
@@ -2217,8 +2222,206 @@ def test_filter_form_sends_cutoff_shape_for_each_kind(app):
         assert values["step"]["channels"] == [2]
 
 
-def test_compute_and_onset_default_to_index_on_a_single_channel(app):
-    """单列可直接计算和诊断，序号进请求但不充当输入列。"""
+def test_compute_slice_submits_ranges_point_sources_and_saved_offsets(app):
+    """裁行保留端点、源通道及已保存的按样品偏移，未检出的样品有提示。"""
+    from plotlib_gui.panels.compute import ComputeDialog
+    from plotlib_gui.views import compute_operation_items
+    from plotlib_gui.view_types import OffsetBySample, PointSourceItem
+
+    dialog = ComputeDialog()
+    dialog.set_source({"id": 3, "name": "run"}, [{"id": 5, "name": "A"}, {"id": 9, "name": "B"}],
+                      [{"id": 0, "unit": "s"}, {"id": 2, "unit": "V"}, {"id": 7, "unit": "A"}])
+    dialog.set_operations(compute_operation_items())
+    dialog.set_operation("slice_x")
+    dialog._channels.set_selected([0, 2, 7])
+    fields = dialog._slice
+    assert dialog._title_mode.isHidden()
+
+    def step():
+        values = dialog._values()
+        assert values is not None and values["step"]["kind"] == "operation"
+        return values["step"]
+
+    assert step()["params"] == {"span": None, "offset": 0.0, "align": True}
+    assert step()["x"] == "index"
+    dialog._x.set_value(0)
+    fields.stop.setText("4")
+    fields.start.setText("5")
+    assert not dialog._preview_button.isEnabled()
+    fields.start.clear()
+    fields.mode.set_value("number")
+    fields.number.setText("2.5")
+    fields.align.setChecked(False)
+    assert step()["params"] == {"span": [None, 4.0], "offset": 2.5, "align": False}
+    assert step()["channels"] == [2, 7]
+
+    fields.mode.set_value("points")
+    assert not fields.dataset.isEnabled() and not fields.channel.isEnabled()
+    assert not fields._no_points.isHidden() and fields._no_points.text() == ui_text("compute.slice_no_points")
+    assert not dialog._preview_button.isEnabled()
+    sources: list[PointSourceItem] = [{"id": 12, "name": "A points", "channels": [2, 7]},
+                                     {"id": 18, "name": "B points", "channels": [7]}]
+    dialog.set_point_sources(sources)
+    assert fields.dataset.isEnabled() and fields.channel.isEnabled()
+    assert fields._no_points.isHidden()
+    fields.dataset.set_value(18)
+    assert step()["params"]["offset"] == {"kind": "points", "dataset": 18, "channel": 7}
+    point_values = dialog._values()
+    assert point_values is not None
+    dialog.set_preview(point_values, {"rows": [], "row_count": 0, "columns": [], "nonfinite": [],
+                                      "offsets": [{"id": 5, "name": "A", "value": 2.0}]})
+    dialog.set_point_sources(sources)
+    assert not dialog._offsets.isHidden() and dialog._create_button.isEnabled()
+    dialog.set_point_sources([{**sources[0], "name": "Renamed A points"}, sources[1]])
+    assert fields.dataset.itemText(0) == "Renamed A points"
+    assert not dialog._offsets.isHidden() and dialog._create_button.isEnabled()
+    dialog.set_point_sources([sources[0], {**sources[1], "channels": [2]}])
+    assert fields.channel.currentData() == 7 and fields.channel.currentIndex() >= 0
+    assert dialog._offsets.isHidden() and not dialog._create_button.isEnabled()
+    assert not dialog._preview_button.isEnabled()
+    dialog.set_point_sources([{"id": 12, "name": "A points", "channels": [2, 7]}])
+    assert not dialog._preview_button.isEnabled()  # 移除候选后保留失效状态，避免悄悄换源。
+    assert fields.dataset.isEnabled() and not fields.channel.isEnabled()
+    fields.dataset.set_value(12)
+    assert fields.channel.isEnabled() and dialog._preview_button.isEnabled()
+
+    snapshot: OffsetBySample = {"kind": "by_sample", "values": [[5, 2.0], [9, None]]}
+    with_source: OffsetBySample = {**snapshot, "source": {"kind": "points", "dataset": 18, "channel": 7}}
+    for offset in (snapshot, with_source):
+        dialog.set_slice_values({"kind": "operation", "name": "slice_x", "channels": [7, 2], "x": 0,
+                                 "params": {"span": [0., None], "offset": offset, "align": True}})
+        assert step()["channels"] == [7, 2]
+        assert step()["params"] == {"span": [0., None], "offset": offset, "align": True}
+    values = dialog._values()
+    assert values is not None
+    dialog.set_preview(values, {"rows": [], "row_count": 0, "columns": [], "nonfinite": [],
+                                "offsets": [{"id": 5, "name": "A", "value": 2.0}, {"id": 9, "name": "B", "value": None}]})
+    assert not dialog._offsets.isHidden()
+    assert ui_text("compute.slice_offset_missing") in dialog._offsets.toolTip()
+    assert dialog._create_button.isEnabled()
+    fields.stop.setText("5")
+    assert dialog._offsets.isHidden() and not dialog._create_button.isEnabled()
+
+
+def test_compute_resample_submits_one_grid_parameter_and_saves_draft(app):
+    """重采样使用共用的 X，保留范围和网格草稿，只提交当前网格方式的参数。"""
+    from plotlib_gui.panels.compute import ComputeDialog
+    from plotlib_gui.views import compute_operation_items
+
+    dialog = ComputeDialog()
+    dialog.set_source({"id": 3, "name": "run"}, [{"id": 5, "name": "A"}],
+                      [{"id": 2, "unit": "s"}, {"id": 7, "unit": "V"}])
+    dialog.set_operations(compute_operation_items())
+    dialog.set_operation("resample")
+    dialog._channels.set_selected([2, 7])
+    values = dialog._values()
+    assert values is not None and values["step"]["kind"] == "operation"
+    assert values["step"] == {"kind": "operation", "name": "resample", "channels": [2, 7], "x": "index",
+                              "params": {"span": None, "method": "linear", "step": None, "n": None}}
+    assert values["title"] is None and dialog._title_mode.isHidden()
+
+    fields = dialog._resample_fields
+    dialog._x.set_value(2)
+    fields.method.set_value("bin")
+    fields.span.stop.setText("3")
+    fields.mode.set_value("step")
+    fields.step.setText("0")
+    assert not dialog._preview_button.isEnabled()
+    fields.step.setText("0.25")
+    values = dialog._values()
+    assert values is not None and values["step"]["kind"] == "operation"
+    assert values["step"]["channels"] == [7] and values["step"]["x"] == 2
+    assert values["step"]["params"] == {"span": [None, 3.0], "method": "bin", "step": 0.25, "n": None}
+
+    fields.mode.set_value("n")
+    fields.n.setText("1")
+    assert not dialog._preview_button.isEnabled()
+    fields.n.setText("8")
+    fields.span.start.setText("4")
+    assert not dialog._preview_button.isEnabled()
+    fields.span.start.clear()
+    values = dialog._values()
+    assert values is not None and values["step"]["kind"] == "operation"
+    assert values["step"]["params"] == {"span": [None, 3.0], "method": "bin", "step": None, "n": 8}
+
+    dialog.set_preview(values, {"columns": [], "rows": [], "row_count": 0, "nonfinite": []})
+    assert dialog._create_button.isEnabled()
+    fields.mode.set_value("step")
+    assert fields.step.number() == 0.25 and not dialog._create_button.isEnabled()
+
+
+def test_compute_preview_reports_resampled_source_channels(app):
+    """重采样提示按样品汇总，保留源通道号，改草稿后失效。"""
+    from plotlib_gui.panels.compute import ComputeDialog
+    from plotlib_gui.view_types import ComputePreviewValues
+
+    dialog = ComputeDialog()
+    dialog.set_source({"id": 3, "name": "run"}, [{"id": 5, "name": "A & B"}, {"id": 9, "name": "C"}],
+                      [{"id": 2, "unit": "V"}, {"id": 7, "unit": "A"}])
+    dialog.set_operations([{"name": "filter", "needs_x": True, "mode": "append", "parameters": [
+        {"name": "kind", "default": "lowpass"}, {"name": "cutoff"}, {"name": "order", "default": 4},
+    ]}])
+    dialog._channels.set_selected([2, 7])
+    dialog._filter_cutoff.setText("0.1")
+    values = dialog._values()
+    assert values is not None
+    preview: ComputePreviewValues = {
+        "columns": [{"sample": 5, "channel": 2, "title": "V", "is_result": False}],
+        "rows": [[0.0]], "row_count": 1, "nonfinite": [{"id": 9, "name": "C", "rows": 1}],
+        "resampled": [{"id": 5, "name": "A & B", "channels": [2, 7]}, {"id": 9, "name": "C", "channels": [7]}],
+    }
+    dialog.set_preview(values, preview)
+    assert not dialog._resampled.isHidden() and not dialog._nonfinite.isHidden()
+    assert dialog._resampled.text() == ui_text("compute.resampled", samples=2, channels=3)
+    assert dialog._resampled.toolTip() == plain_tooltip("5 · A & B · c2, c7\n9 · C · c7")
+    dialog._result_preview.sample.set_selected([5])
+    assert not dialog._resampled.isHidden()
+
+    dialog.set_preview(values, {**preview, "resampled": []})
+    assert dialog._resampled.isHidden()
+    dialog.set_preview(values, preview)
+    dialog._filter_cutoff.setText("0.2")
+    dialog.set_preview(values, preview)
+    assert dialog._resampled.isHidden()
+
+
+def test_compute_preview_distinguishes_input_gaps_from_nonfinite_results(app):
+    """按样品和源通道提示输入缺测，结果筛选保留整次试算的统计。"""
+    from plotlib_gui.panels.compute import ComputeDialog
+    from plotlib_gui.view_types import ComputePreviewValues
+
+    dialog = ComputeDialog()
+    dialog.set_source({"id": 3, "name": "run"}, [{"id": 5, "name": "A & B"}, {"id": 9, "name": "C"}],
+                      [{"id": 2, "unit": "V"}, {"id": 7, "unit": "A"}])
+    dialog.set_operations([{"name": "normalize", "needs_x": False, "mode": "append", "parameters": []}])
+    dialog._channels.set_selected([2, 7])
+    values = dialog._values()
+    assert values is not None
+    preview: ComputePreviewValues = {
+        "columns": [{"sample": 5, "channel": 2, "title": "V", "is_result": False}],
+        "rows": [[0.0]], "row_count": 1, "nonfinite": [{"id": 9, "name": "C", "rows": 1}],
+        "gaps": [{"id": 5, "name": "A & B", "channels": [{"channel": 2, "count": 2}, {"channel": 7, "count": 1}]},
+                 {"id": 9, "name": "C", "channels": [{"channel": 2, "count": 3}]}],
+    }
+    dialog.set_preview(values, preview)
+    assert not dialog._gaps.isHidden() and not dialog._nonfinite.isHidden()
+    assert dialog._gaps.text() == ui_text("compute.input_gaps", samples=2, channels=3)
+    c2_first = ui_count("compute.gap_channel", 2, channel="c2")
+    c7 = ui_count("compute.gap_channel", 1, channel="c7")
+    c2_last = ui_count("compute.gap_channel", 3, channel="c2")
+    assert dialog._gaps.toolTip() == plain_tooltip(f"5 · A & B · {c2_first}, {c7}\n9 · C · {c2_last}")
+    dialog._result_preview.sample.set_selected([5])
+    assert not dialog._gaps.isHidden()
+    dialog.set_preview(values, {**preview, "gaps": []})
+    assert dialog._gaps.isHidden() and not dialog._nonfinite.isHidden()
+    dialog.set_preview(values, preview)
+    dialog._channels.set_selected([7])
+    dialog.set_preview(values, preview)
+    assert dialog._gaps.isHidden()
+
+
+def test_compute_and_onset_default_to_unchecked_channels_and_row_index(app):
+    """单列也要显式勾选，序号进计算和诊断请求但不充当输入列。"""
     from plotlib_gui.panels.compute import ComputeDialog
     from plotlib_gui.panels.onset import OnsetDialog
     from plotlib_gui.view_types import DatasetOption, SampleItem
@@ -2234,6 +2437,8 @@ def test_compute_and_onset_default_to_index_on_a_single_channel(app):
     compute._filter_cutoff.setText("0.1")
     assert compute._x.itemData(0) == "index" and compute._x.currentData() == "index"
     assert compute._filter_hint.text() == ui_text("compute.filter_units_index")
+    assert not compute._channels.selected() and not compute._preview_button.isEnabled()
+    compute._channels.set_selected([0])
     values = compute._values()
     assert values is not None and values["step"]["kind"] == "operation"
     assert values["step"]["x"] == "index" and values["step"]["channels"] == [0]
@@ -2250,6 +2455,11 @@ def test_compute_and_onset_default_to_index_on_a_single_channel(app):
     onset.set_source(source, samples, channels)
     assert onset._x.itemData(0) == "index" and onset._x.currentData() == "index"
     assert onset._length_hint.text() == ui_text("onset.length_index")
+    assert not onset._channels.selected() and not onset._preview_button.isEnabled()
+    assert onset._diagnosis_values() is None
+    onset._channels.set_selected([0])
+    onset.set_channels([*channels, {"id": 2, "unit": "A"}])
+    assert onset._channels.selected() == {0}
     values = onset._diagnosis_values()
     assert values is not None and values["step"]["kind"] == "operation"
     assert values["step"]["x"] == "index" and values["step"]["channels"] == [0]
@@ -2262,6 +2472,8 @@ def test_compute_and_onset_default_to_index_on_a_single_channel(app):
     onset._x.set_value(0)
     assert onset._diagnosis_values() is None
     onset._x.set_value("index")
+    assert not onset._channels.selected()
+    onset._channels.set_selected([0])
     assert onset._diagnosis_values() == values
 
 
@@ -2278,6 +2490,7 @@ def test_onset_dialog_separates_diagnosis_and_batch_scope(app):
     dialog.diagnosis_requested.connect(diagnoses.append)
     dialog.preview_requested.connect(batches.append)
     dialog._x.set_value(0)
+    dialog._channels.set_selected([2, 7])
     dialog._request_diagnosis()
     dialog._preview_button.click()
     assert diagnoses[0]["samples"] == [5] and batches[0]["samples"] is None
@@ -2313,31 +2526,128 @@ def test_onset_dialog_separates_diagnosis_and_batch_scope(app):
     assert not dialog._create_button.isEnabled()
 
 
+def test_onset_result_headers_distinguish_row_and_coordinates(app):
+    """按序号计算时区分行号和 X，多个输入的结果筛选显示源通道。"""
+    from plotlib_gui.panels.onset import OnsetDialog
+    from plotlib_gui.theme.item_badge import BADGE_LABEL_ROLE
+    from plotlib_gui.view_types import ComputePreviewColumnItem, ComputePreviewValues
+
+    dialog = OnsetDialog()
+    dialog.set_source({"id": 8, "name": "run"}, [{"id": 5, "name": "A"}],
+                      [{"id": 2, "unit": "V"}, {"id": 7, "unit": "A"}])
+    dialog._channels.set_selected([2, 7])
+    columns: list[ComputePreviewColumnItem] = [
+        {"sample": 5, "channel": channel, "sample_name": "A_index", "title": unit, "unit": unit, "is_result": True}
+        for channel, unit in enumerate(("index", "index", "V", "index", "index", "A"))
+    ]
+    values = dialog._values()
+    assert values is not None
+    preview: ComputePreviewValues = {"columns": columns, "rows": [[17., 17., 0.5, 23., 23., 0.1]],
+                                     "row_count": 1, "nonfinite": []}
+    dialog.set_preview(values, preview)
+    result = dialog._result
+    assert result.sample._items[5].data(BADGE_LABEL_ROLE).text == "5 · A"
+    model = result.table.model()
+    assert model is not None
+    index, x, y = (ui_text(f"onset.result_{part}") for part in ("index", "x", "y"))
+    labels = (index, x, f"{y} · V", index, x, f"{y} · A")
+    horizontal = Qt.Orientation.Horizontal
+    for section, label in enumerate(labels):
+        source = ui_text("onset.result_source", channel="c2" if section < 3 else "c7")
+        filter_label = result.channel._items[("result", section)].data(BADGE_LABEL_ROLE).name
+        assert filter_label == ui_text("compute.result_column", title=f"{source} · {label}")
+        header = model.headerData(section, horizontal, Qt.ItemDataRole.AccessibleTextRole)
+        assert header.splitlines()[0] == f'{ui_text("common.sample_no", sample=5)} · A'
+        assert source in header and label in header
+        assert model.headerData(section, horizontal, Qt.ItemDataRole.ToolTipRole) == plain_tooltip(header)
+    result.channel.set_selected([("result", 4)])
+    assert model.columnCount() == 1
+    assert model.data(model.index(0, 0), Qt.ItemDataRole.DisplayRole) == "23"
+
+    # 模拟批量结果改了组序，源通道标签仍应跟随后端给出的对应关系。
+    reversed_columns: list[ComputePreviewColumnItem] = [
+        {**columns[section], "channel": new_section, "source_channel": 7 if new_section < 3 else 2}
+        for new_section, section in enumerate((3, 4, 5, 0, 1, 2))
+    ]
+    dialog.set_preview(values, {**preview, "columns": reversed_columns, "rows": [[23., 23., 0.1, 17., 17., 0.5]]})
+    for section, channel in ((0, "c7"), (3, "c2")):
+        source = ui_text("onset.result_source", channel=channel)
+        assert source in result.channel._items[("result", section)].data(BADGE_LABEL_ROLE).name
+        assert source in model.headerData(section, horizontal, Qt.ItemDataRole.AccessibleTextRole)
+
+    dialog._channels.set_selected([2])
+    values = dialog._values()
+    assert values is not None
+    dialog.set_preview(values, {"columns": columns[:3], "rows": [[float("nan")] * 3], "row_count": 1,
+                                "nonfinite": [{"id": 5, "name": "A_index", "rows": 1}]})
+    assert result.channel._items[("result", 0)].data(BADGE_LABEL_ROLE).name == ui_text(
+        "compute.result_column", title=index,
+    )
+    assert dialog._result_status.toolTip() == plain_tooltip("5 · A")
+
+
+def test_onset_focus_balances_space_at_both_ends_in_row_order():
+    """局部视窗尽量把起点放在行序的三分之一处，首末点用最小窗口。"""
+    from plotlib_gui.panels.onset import _onset_view
+    from plotlib_gui.view_types import OnsetDiagnosisValues
+
+    grid = [i / 50 for i in range(3251)]
+    diagnosis: OnsetDiagnosisValues = {
+        "algorithm": "integral", "feature_kind": "derivative", "x": grid, "y": grid, "feature": grid,
+        "resampled": False, "quiet": [0., 0.1], "level": None, "band": None, "detected": None, "onset": None,
+    }
+    descending: OnsetDiagnosisValues = {**diagnosis, "x": grid[::-1], "quiet": [64.9, 65.]}
+    for onset, start, stop in ((0.28, 0., 0.84), (50., 42.5, 65.), (0., 0., 1.3),
+                               (65., 64.35, 65.), (0.02, 0., 0.18), (64.98, 64.9, 65.)):
+        assert _onset_view({**diagnosis, "onset": onset}) == pytest.approx((start, stop))
+        assert _onset_view({**descending, "onset": 65 - onset}) == pytest.approx((65 - stop, 65 - start))
+
+    for count, first_stop, last_start in ((20, 8., 15.), (2, 1., 0.)):
+        short_grid = [float(i) for i in range(count)]
+        last = short_grid[-1]
+        short: OnsetDiagnosisValues = {**diagnosis, "x": short_grid, "quiet": None}
+        assert _onset_view({**short, "onset": 0.}) == pytest.approx((0., first_stop))
+        assert _onset_view({**short, "onset": last}) == pytest.approx((last_start, last))
+        short["x"] = short_grid[::-1]
+        assert _onset_view({**short, "onset": last}) == pytest.approx((last - first_stop, last))
+        assert _onset_view({**short, "onset": 0.}) == pytest.approx((0., last - last_start))
+
+
 def test_onset_view_range_keeps_local_scale_and_stays_out_of_calculation(app):
-    """递减曲线放大短区间时局部缩放 Y，同曲线刷新保留视窗，换曲线恢复全段。"""
+    """每条递减曲线首次检出时聚焦一次，手动范围和全段在调参后保留。"""
     from plotlib_gui.panels.onset import OnsetDialog
     from plotlib_gui.view_types import OnsetDiagnosisValues
 
     dialog = OnsetDialog()
     dialog.set_source({"id": 8, "name": "relaxation.csv"}, [{"id": 5, "name": "A"}, {"id": 9, "name": "B"}],
-                      [{"id": 0, "unit": "s"}, {"id": 2, "unit": "V"}])
+                      [{"id": 0, "unit": "s"}, {"id": 2, "unit": "V"}, {"id": 7, "unit": "A"}])
     dialog._x.set_value(0)
+    dialog._channels.set_selected([2, 7])
     dialog._timer.stop()
     values = dialog._diagnosis_values()
     assert values is not None
+    tail = [65. - i * 0.7 for i in range(77)]
     diagnosis: OnsetDiagnosisValues = {
-        "algorithm": "integral", "feature_kind": "derivative", "x": [65., 10., 2., 1., 0.],
-        "y": [10000., 500., 3., 2., 1.], "feature": [300., 100., float("nan"), 0., 0.],
+        "algorithm": "integral", "feature_kind": "derivative", "x": [*tail, 10., 2., 1., 0.],
+        "y": [10000., *([500.] * len(tail)), 3., 2., 1.],
+        "feature": [300., *([100.] * len(tail)), float("nan"), 0., 0.],
         "resampled": False, "quiet": [1.5, 2.], "level": None, "band": None, "detected": 0., "onset": 1.,
     }
     dialog.set_diagnosis(values, diagnosis)
     signals = []
     dialog.diagnosis_requested.connect(signals.append)
     left, right = dialog._range_fields
+    axes = dialog._chart.feature_axes
+    assert (left.text(), right.text()) == ("0", "4.25")
+    assert axes.get_xlim() == (4.25, 0.)
+    assert dialog._chart.signal_axes.get_ylim() == pytest.approx((0.9, 3.1))
+    shifted: OnsetDiagnosisValues = {**diagnosis, "onset": 2.}
+    dialog.set_diagnosis(values, shifted)
+    assert axes.get_xlim() == (4.25, 0.)
+
     left.setText("0")
     right.setText("2")
     right.editingFinished.emit()
-    axes = dialog._chart.feature_axes
     assert axes.get_xlim() == (2., 0.)
     assert dialog._chart.signal_axes.get_ylim() == pytest.approx((0.9, 3.1))
     assert axes.get_ylim()[0] < 0 < axes.get_ylim()[1] < 1
@@ -2352,14 +2662,16 @@ def test_onset_view_range_keeps_local_scale_and_stays_out_of_calculation(app):
     dialog._algorithm.set_value("aic")
     updated = dialog._diagnosis_values()
     assert updated is not None
-    dialog.set_diagnosis(updated, {**diagnosis, "algorithm": "aic"})
+    dialog.set_diagnosis(updated, {**shifted, "algorithm": "aic"})
     assert axes.get_xlim() == (2., 0.)
     dialog._focus_onset.click()
     high, low = axes.get_xlim()
-    assert 0 <= low < 1 < high < 10
+    assert (high, low) == (5.25, 0.)
     dialog._full_range.click()
     assert not left.text() and not right.text() and axes.get_xlim() == (65., 0.)
     assert dialog._chart.signal_axes.get_ylim()[1] > 10000
+    dialog.set_diagnosis(updated, {**diagnosis, "algorithm": "aic"})
+    assert not left.text() and not right.text() and axes.get_xlim() == (65., 0.)
 
     left.setText("0")
     right.setText("2")
@@ -2367,18 +2679,28 @@ def test_onset_view_range_keeps_local_scale_and_stays_out_of_calculation(app):
     dialog._diagnostic_sample.set_value(9)
     switched = dialog._diagnosis_values()
     assert switched is not None
-    dialog.set_diagnosis(switched, {**diagnosis, "onset": None})
+    dialog.set_diagnosis(switched, {**diagnosis, "algorithm": "aic", "detected": None, "onset": None})
     assert axes.get_xlim() == (65., 0.) and not left.text() and not right.text()
     assert not dialog._focus_onset.isEnabled() and not signals
+    dialog.set_diagnosis(switched, {**shifted, "algorithm": "aic"})
+    assert (left.text(), right.text()) == ("0", "5.25") and axes.get_xlim() == (5.25, 0.)
+
+    dialog._diagnostic_y.set_value(7)
+    switched = dialog._diagnosis_values()
+    assert switched is not None
+    dialog.set_diagnosis(switched, {**diagnosis, "algorithm": "aic"})
+    assert (left.text(), right.text()) == ("0", "4.25") and axes.get_xlim() == (4.25, 0.)
 
 
 def test_onset_view_range_wheel_uses_current_span_and_sample_spacing(app):
     """滚轮可从自动边界起步，缩窄视窗后步长随之减小，Shift 按单点调节。"""
     from plotlib_gui.panels.onset import OnsetDialog
+    from plotlib_gui.view_types import OnsetDiagnosisValues
 
     dialog = OnsetDialog()
     dialog.set_source({"id": 8, "name": "relaxation.csv"}, [{"id": 5, "name": "A"}],
                       [{"id": 0, "unit": "s"}, {"id": 2, "unit": "V"}])
+    dialog._channels.set_selected([2])
     dialog._timer.stop()
     left, right = dialog._range_fields
 
@@ -2393,10 +2715,11 @@ def test_onset_view_range_wheel_uses_current_span_and_sample_spacing(app):
     assert values is not None
     x = [float(i) for i in range(101)]
     y = [*x[:-1], 10000.]
-    dialog.set_diagnosis(values, {
+    diagnosis: OnsetDiagnosisValues = {
         "algorithm": "integral", "feature_kind": "derivative", "x": x, "y": y, "feature": y,
-        "resampled": False, "quiet": None, "level": None, "band": None, "detected": 20., "onset": 20.,
-    })
+        "resampled": False, "quiet": None, "level": None, "band": None, "detected": None, "onset": None,
+    }
+    dialog.set_diagnosis(values, diagnosis)
     scroll(left, 1)
     assert left.text() == "5" and not right.text()
     scroll(right, -10)
@@ -2408,6 +2731,7 @@ def test_onset_view_range_wheel_uses_current_span_and_sample_spacing(app):
     assert left.text() == "8"
     scroll(right, -50)
     assert right.text() == "9" and dialog._range_status.isHidden()
+    dialog.set_diagnosis(values, {**diagnosis, "detected": 20., "onset": 20.})
     assert dialog._chart.feature_axes.get_xlim() == (8., 9.)
 
 
@@ -2425,6 +2749,7 @@ def test_onset_source_title_and_error_field_remain_visible_at_compact_size(app):
     app.processEvents()
     assert dialog._source.text() == name
     dialog._x.set_value(0)
+    dialog._channels.set_selected([2])
     values = dialog._diagnosis_values()
     assert values is not None
     dialog.set_diagnosis_error(values, {"key": "compute.onset_percent", "message": "Invalid quiet share", "field": "quiet"})

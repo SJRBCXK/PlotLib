@@ -17,7 +17,7 @@ from plotlib_gui import view_types
 from plotlib_gui.forms import (bar_request, bar_values, compute_request, compute_values, curve_request, curve_values,
                                initial_bar_values, initial_curve_values)
 from plotlib_gui.requests import (BarRequest, ComputeRequest, CurveRequest, FormulaRowsStep, FormulaStep,
-                                  OperationStep, PlotAppearanceSettings)
+                                  OperationStep, PerSampleValues, PlotAppearanceSettings, PointOffsets)
 from plotlib_gui.session import Session
 
 FULL_APPEARANCE = PlotAppearanceSettings(
@@ -244,7 +244,7 @@ def test_invalid_values_raise_value_error():
 def test_compute_requests_round_trip_through_form_values():
     """计算设置 ↔ 计算表单值：内置计算、单式公式（可带套用通道）、分行公式，样品全部或指定顺序、标题三种写法都原样往返；
     参数、行、输出、套用通道都按填写顺序；单式公式没用 y 时表单不带 each；带通的一对截止频率在表单里是列表、
-    存进设置是元组；不认识的计算方式报错。"""
+    存进设置是元组；偏移快照记着的点结果来源也往返；不认识的计算方式报错。"""
     requests = [
         ComputeRequest(1, None, OperationStep('normalize', channels=(2, 1))),
         ComputeRequest(2, (3, 0), OperationStep('smooth', channels=(1,), params=(('window', 7),)), title='V 平滑'),
@@ -255,10 +255,28 @@ def test_compute_requests_round_trip_through_form_values():
         ComputeRequest(7, None, FormulaRowsStep((('d', 'y - first(y)'),), ('d',), each=(1,))),
         ComputeRequest(8, None, OperationStep('filter', channels=(1,), x=0,
                                               params=(('kind', 'bandpass'), ('cutoff', (5.0, 60.0))))),
+        ComputeRequest(9, None, OperationStep('slice_x', channels=(1, 2), x=0, params=(
+            ('span', (0.0, None)), ('offset', PointOffsets(3, 1)), ('align', True)))),
+        ComputeRequest(10, (0, 1), OperationStep('slice_x', channels=(1,), x='index', params=(
+            ('span', None), ('offset', PerSampleValues(((0, 0.5), (1, None))))))),
+        ComputeRequest(11, None, OperationStep('slice_x', channels=(2,), x=0, params=(
+            ('offset', PerSampleValues(((0, 0.5),), source=PointOffsets(3, 2))),))),
     ]
     for request in requests:
         values = compute_values(request)
         assert compute_request(values) == request
+    # 裁行：范围两端可空；偏移的引用和按样品快照各有表单写法，None 表示那个样品没检出
+    assert compute_values(requests[8])['step']['params'] == {     # type: ignore[typeddict-item]
+        'span': [0.0, None], 'offset': {'kind': 'points', 'dataset': 3, 'channel': 1}, 'align': True}
+    assert compute_values(requests[9])['step']['params'] == {     # type: ignore[typeddict-item]
+        'span': None, 'offset': {'kind': 'by_sample', 'values': [[0, 0.5], [1, None]]}}
+    assert compute_values(requests[10])['step']['params'] == {'offset': {    # type: ignore[typeddict-item]
+        'kind': 'by_sample', 'values': [[0, 0.5]], 'source': {'kind': 'points', 'dataset': 3, 'channel': 2}}}
+    slicing = compute_values(requests[8])
+    for offset in ({'kind': 'nearest', 'dataset': 3, 'channel': 1}, {'kind': 'points', 'dataset': 3},
+                   {'kind': 'by_sample', 'values': [[0, 1.0]], 'source': {'kind': 'points', 'dataset': 3}}):
+        with pytest.raises(ValueError, match='offset'):
+            compute_request({**slicing, 'step': {**slicing['step'], 'params': {'offset': offset}}})  # type: ignore[typeddict-item]
     bandpass = compute_values(requests[7])['step']
     assert bandpass['params']['cutoff'] == [5.0, 60.0]  # type: ignore[typeddict-item]  # 表单里是列表
     stored = compute_request({**compute_values(requests[7]), 'step': {**bandpass, 'params': {'cutoff': [1.0, 2.0]}}})  # type: ignore[typeddict-item]

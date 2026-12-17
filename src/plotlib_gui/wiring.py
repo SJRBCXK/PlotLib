@@ -54,7 +54,7 @@ from plotlib_gui.views import (
     batch_edit_view, channel_items, compute_channel_items, compute_operation_items, compute_preview_values,
     dataset_items, dataset_options, edit_issue_values, figure_edit_view, figure_titles, formula_check_values,
     formula_rows_check_values, group_planner, group_scheme_items, onset_diagnosis_error_values, onset_diagnosis_values,
-    preview_column_items, result_items, sample_items,
+    point_source_items, preview_column_items, result_items, sample_items,
     WindowKey,
 )
 
@@ -201,10 +201,13 @@ class Wiring(QObject):
                 dialog.reject()
             else:
                 dialog.set_dataset(dataset_id, entry.name)
-        # 计算窗口：父数据集没了就关掉；还在就只换来源名（数据集的内容不会变，草稿和预览照旧有效）
+        # 计算窗口：父数据集没了就关掉；还在就只换来源名（数据集的内容不会变，草稿和预览照旧有效），
+        # 裁行偏移的点结果候选跟着目录更新（新算出、改名、删掉的点结果）
         for compute_dialog, dataset_id in list(self._compute_dialogs.items()):
             if dataset_id in self._session.datasets:
                 compute_dialog.set_dataset_name(self._dataset_label(dataset_id))
+                if isinstance(compute_dialog, ComputeDialog):
+                    compute_dialog.set_point_sources(point_source_items(self._session, dataset_id))
             else:
                 compute_dialog.reject()
         # 编组工作台同理：改名只换标题、草稿不动；绑定的数据集没了就先清空失效的草稿再关窗（不再询问）
@@ -599,6 +602,7 @@ class Wiring(QObject):
         dialog.set_operations(compute_operation_items())
         dialog.set_source({'id': dataset_id, 'name': self._dataset_label(dataset_id)}, sample_items(dataset),
                           compute_channel_items(dataset, samples), selected_samples=samples)
+        dialog.set_point_sources(point_source_items(self._session, dataset_id))
         dialog.set_mode('operation' if operation is not None else mode)
         if operation is not None:
             dialog.set_operation(operation)
@@ -637,7 +641,8 @@ class Wiring(QObject):
         dialog.set_preview(values, compute_preview_values(preview))
 
     def _compute(self, dialog: ComputeDialog | OnsetDialog, values: ComputeFormValues) -> None:
-        """登记子数据集（名字、来源说明跟界面语言，公式折成单行，分行公式只列输出的变量），
+        """登记子数据集（名字、来源说明跟界面语言，公式折成单行，分行公式只列输出的变量；
+        登记的计算默认名是「计算 · 通道（父数据集）」），
         成功后关掉窗口、子数据集设为当前。起始点专页的创建也走这里。"""
         dialog.set_busy(True)
         try:
@@ -646,13 +651,16 @@ class Wiring(QObject):
             step = request.step
             if isinstance(step, FormulaStep):
                 description = ui_text('compute.source_formula', formula=' '.join(step.text.split()))
+                name = ui_text('compute.dataset_name', name=parent.name, description=description)
             elif isinstance(step, FormulaRowsStep):
                 description = ui_text('compute.source_formula', formula=', '.join(step.outputs))
-            else:
-                description = ui_text('compute.source_operation', operation=ui_text(f'compute.op_{step.name}'))
-            dataset_id = self._session.compute_dataset(
-                request, name=ui_text('compute.dataset_name', name=parent.name, description=description),
-                description=description)
+                name = ui_text('compute.dataset_name', name=parent.name, description=description)
+            else:                                   # 计算和通道放前面：目录行会截掉长名字的末尾
+                operation = ui_text(f'compute.op_{step.name}')
+                description = ui_text('compute.source_operation', operation=operation)
+                name = ui_text('compute.dataset_name_operation', operation=operation, name=parent.name,
+                               channels=ui_text('provenance.separator').join(f'c{c}' for c in step.channels))
+            dataset_id = self._session.compute_dataset(request, name=name, description=description)
         except Exception as exc:
             self._report_failure('error.compute_failed', exc)
             return

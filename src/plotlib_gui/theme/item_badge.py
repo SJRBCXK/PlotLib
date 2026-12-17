@@ -15,10 +15,11 @@ _INSET = 8
 
 @dataclass(frozen=True)
 class BadgeLabel:
-    """编号和正文分开绘制，合并文本用于提示和无障碍访问。"""
+    """编号和正文分开绘制，合并文本用于提示和无障碍访问。可为空编号预留徽标宽度，以对齐同行列表正文。"""
 
     number: str
     name: str
+    reserve_badge_space: bool = False
 
     @property
     def text(self) -> str:
@@ -99,8 +100,9 @@ class BadgeRowDelegate(QStyledItemDelegate):
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.drawRect(indicator.adjusted(0, 0, -1, -1))
         if label.number:
-            badge = draw_number_badge(painter, content, label.number, selected, width=self.badge_width)
-            content.setLeft(badge.right() + 1 + _INSET)
+            draw_number_badge(painter, content, label.number, selected, width=self.badge_width)
+        if label.number or label.reserve_badge_space:
+            content.setLeft(content.left() + self.badge_width + _INSET)
         body_font = QApplication.font()
         body_font.setPixelSize(13)
         painter.setFont(body_font)

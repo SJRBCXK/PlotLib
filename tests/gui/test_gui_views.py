@@ -17,14 +17,15 @@ from plotlib.errors import PlotlibTypeError, PlotlibValueError
 from plotlib.operators import onset_details
 from plotlib_gui.errors import DesktopValueError
 from plotlib_gui.records import DatasetEntry, DerivedSource, FileSource, OnsetPreview
-from plotlib_gui.requests import BarRequest, ComputeRequest, CurveRequest, FormulaStep, OperationStep
+from plotlib_gui.requests import (BarRequest, ComputeRequest, CurveRequest, FormulaRowsStep, FormulaStep,
+                                  OperationStep, PerSampleValues, PointOffsets)
 from plotlib_gui.session import Session
 from plotlib_gui.view_types import WindowState
 from plotlib_gui.views import (WindowKey, channel_items, compute_channel_items, compute_operation_items,
                                compute_preview_values, dataset_items, dataset_options, formula_check_values,
                                formula_rows_check_values, group_items, group_options, group_planner,
-                               onset_diagnosis_error_values, onset_diagnosis_values, preview_column_items,
-                               result_items, sample_items)
+                               onset_diagnosis_error_values, onset_diagnosis_values, point_source_items,
+                               preview_column_items, result_items, sample_items)
 
 UNITS = ["t(s)", "V(V)", "I(A)"]       # 通道 0、1、2
 
@@ -37,8 +38,8 @@ def load(session, tmp_path, name, n_samples):
 
 
 def test_dataset_views_list_entries_and_parents(tmp_path):
-    """下拉只有编号和名字；目录的 parent：导入为 None、派生为来源编号、来源删除后仍是原编号；source 给悬停的来源；
-    samples 给「样品」文件夹，同 `sample_items`。"""
+    """下拉只有编号和名字；目录的 parent：导入为 None、派生为来源编号、来源删除后仍是原编号；source 给悬停的来源
+    （导入是文件路径，不是计算得到的派生是「来源」一行加处理说明）；samples 给「样品」文件夹，同 `sample_items`。"""
     session = Session()
     first = load(session, tmp_path, "a.csv", 2)
     second = load(session, tmp_path, "b.csv", 2)
@@ -55,9 +56,59 @@ def test_dataset_views_list_entries_and_parents(tmp_path):
     samples = sample_items(base.dataset)                    # 「样品」文件夹：三项共用同一份数据
     assert samples and dataset_items(session) == [
         {'id': 1, 'name': 'a.csv', 'parent': None, 'source': str(tmp_path / "a.csv"), 'samples': samples},
-        {'id': 10, 'name': 'child10', 'parent': 1, 'source': 'a.csv', 'samples': samples},
-        {'id': 11, 'name': 'child11', 'parent': 2, 'source': '#2', 'samples': samples},   # 来源已删，仍是原编号
+        {'id': 10, 'name': 'child10', 'parent': 1, 'source': '来源：a.csv\n归一化', 'samples': samples},
+        {'id': 11, 'name': 'child11', 'parent': 2, 'source': '来源：#2\n归一化', 'samples': samples},   # 来源已删，仍是原编号
     ]
+
+
+def test_dataset_items_describe_how_derived_datasets_were_computed():
+    """计算得到的数据集，目录悬停逐行列出来源、计算、样品（只选了一部分时）、通道和 X、显式给出的参数、标题。
+    参数名用界面文案，选项值有文案的用文案；范围留空的一端或整个范围：裁剪写「不限」，重采样写「自动」（取样品并集）；
+    重采样的步长和点数二选一，只列生效的那个（都没给时只列步长「自动」）；偏移写来自哪个点结果的哪个通道，
+    点结果删掉后写编号并注明已删除，没检出的样品另起一行；没有来源的偏移快照按样品列出数值。
+    公式写原文和套用通道，分行公式逐行列出。"""
+    session = Session()
+    parent = adopt(session, step_dataset())
+    onset = OperationStep('onset', (1,), x=0, params=(('algorithm', 'threshold'),))
+    found = session.compute_dataset(ComputeRequest(parent, None, onset), name='起点')
+
+    def crop(offset):
+        return session.compute_dataset(ComputeRequest(parent, None, OperationStep(
+            'slice_x', (1, 2), x=0, params=(('span', (0.0, None)), ('offset', offset), ('align', True)))))
+    by_points = crop(PointOffsets(found, 1))
+    undetected = crop(PerSampleValues(((0, 0.3), (1, None)), source=PointOffsets(found, 1)))
+    plain = crop(PerSampleValues(((0, 0.3), (1, None))))
+    whole = session.compute_dataset(ComputeRequest(parent, None, OperationStep(
+        'slice_x', (1,), x=0, params=(('span', None),))))
+
+    def resample(*params, samples=None, title=None):
+        return session.compute_dataset(ComputeRequest(parent, samples, OperationStep(
+            'resample', (2,), x='index', params=params), title=title))
+    resampled = resample(('method', 'bin'), ('step', 2.0), ('n', None), ('span', (0.0, None)), samples=(1,), title='Z')
+    by_count = resample(('step', None), ('n', 9), ('span', None))
+    automatic = resample(('step', None), ('n', None))
+    formula = session.compute_dataset(ComputeRequest(parent, None, FormulaStep('y - first(y)', each=(1, 2)), title=''))
+    rows = session.compute_dataset(ComputeRequest(parent, None, FormulaRowsStep(
+        (('base', 'first(c1)'), ('d', 'c1 - base')), ('d',))))
+    crop_head = ['来源：r', '计算：数据裁剪', '通道：c1、c2（X：c0）', 'X 范围：0 ～ 不限']
+    expected = {
+        by_points: crop_head + ['偏移量：「起点」的 c1', '输出 X 减去偏移量：是'],
+        undetected: crop_head + ['偏移量：「起点」的 c1', '未检出：B', '输出 X 减去偏移量：是'],
+        plain: crop_head + ['偏移量：A 0.3、B 未检出', '输出 X 减去偏移量：是'],
+        whole: ['来源：r', '计算：数据裁剪', '通道：c1（X：c0）', 'X 范围：不限'],
+        resampled: ['来源：r', '计算：重采样', '样品：B', '通道：c2（X：序号）', '方法：分箱平均', '步长：2', 'X 范围：0 ～ 自动',
+                    '标题：Z'],
+        by_count: ['来源：r', '计算：重采样', '通道：c2（X：序号）', '网格点数：9', 'X 范围：自动'],
+        automatic: ['来源：r', '计算：重采样', '通道：c2（X：序号）', '步长：自动'],
+        formula: ['来源：r', '公式：y - first(y)', '套用通道：c1、c2', '标题：无'],
+        rows: ['来源：r', '分行公式（输出 d）：', '  base = first(c1)', '  d = c1 - base'],
+    }
+
+    def hover():
+        return {item['id']: item.get('source', '').split('\n') for item in dataset_items(session)}
+    assert {key: hover()[key] for key in expected} == expected
+    session.delete_dataset(found)                       # 点结果删掉：写编号，注明已删除
+    assert hover()[by_points][4] == f'偏移量：#{found}（已删除）的 c1'
 
 
 def test_dataset_options_tell_same_names_apart(tmp_path):
@@ -408,6 +459,121 @@ def test_compute_preview_values_mark_results_and_padding(tmp_path):
     reduced = compute_preview_values(session.preview_compute(
         ComputeRequest(padded, None, OperationStep('reduce', channels=(1,)))))
     assert reduced['rows'] == [[2.0, 7.0]]                                            # 提取：每个样品一行
+
+
+def test_compute_preview_values_give_result_source_channels():
+    """结果列带源通道号（来自 father_idx，通道号和列位置不同时也对）；原通道、对应不上来源的结果列不带。"""
+    t = np.linspace(0, 1, 101)
+    dataset = DataSet()
+    for sample in range(2):
+        step = (t >= 0.4) + 0.0
+        dataset.expandata(DataSet().form_array(np.column_stack([t, t, step, 2 * step]), [f'S{sample}'] * 4,
+                                               ['x(s)', 'pad', 'y(V)', 'z(V)'], sample, repeat_times=4))
+    session = Session()
+    dataset_id = adopt(session, dataset)
+
+    def sources(step):
+        values = compute_preview_values(session.preview_compute(ComputeRequest(dataset_id, None, step)))
+        return [(c['sample'], c['channel'], c.get('source_channel')) for c in values['columns'] if c['is_result']]
+
+    onset = sources(OperationStep('onset', (3, 2), x=0, params=(('algorithm', 'threshold'),)))
+    assert onset == [(s, c, 3 if c < 3 else 2) for s in (0, 1) for c in range(6)]
+    assert sources(FormulaStep('c2 + c3')) == [(0, 4, None), (1, 4, None)]
+    values = compute_preview_values(session.preview_compute(ComputeRequest(dataset_id, None, FormulaStep('c2 * 2'))))
+    assert all('source_channel' not in c for c in values['columns'] if not c['is_result'])
+
+
+def test_compute_preview_values_group_resampled_channels_by_sample():
+    """重采样提示：Session 给的（样品, 源通道）按样品归并，带样品名，按样品顺序；不插值的计算和公式是空列表。"""
+    t = np.linspace(0, 1, 50)
+    uneven = np.concatenate([np.linspace(0, 0.5, 40, endpoint=False), np.linspace(0.5, 1, 10)])
+    dataset = DataSet()
+    for sample, (name, x) in enumerate((('A', t), ('B', uneven))):
+        y, z = np.sin(6 * x), np.cos(6 * x)
+        if sample == 0:
+            z[20] = np.nan                                       # 等距样品只有 z 有空洞
+        dataset.expandata(DataSet().form_array(np.column_stack([x, y, z]), [name] * 3, ['t(s)', 'y(V)', 'z(V)'],
+                                               sample, repeat_times=3))
+    session = Session()
+    dataset_id = adopt(session, dataset)
+
+    def shown(step):
+        values = compute_preview_values(session.preview_compute(ComputeRequest(dataset_id, None, step)))
+        assert 'resampled' in values                             # 后端总是给出，前端缺省时按空列表处理
+        return values['resampled']
+
+    assert shown(OperationStep('filter', (1, 2), x=0, params=(('cutoff', 5),))) == [
+        {'id': 0, 'name': 'A', 'channels': [2]}, {'id': 1, 'name': 'B', 'channels': [1, 2]}]
+    assert shown(OperationStep('normalize', (1, 2))) == []
+    assert shown(FormulaStep('c1 * 2')) == []
+
+
+def test_compute_preview_values_group_input_gaps_by_sample():
+    """输入中间缺测：Session 给的（样品, 源通道, 行数）按样品归并，带样品名，按样品顺序，通道项带行数；
+    没有缺测时是空列表。"""
+    dataset = DataSet()
+    for sample, name in enumerate(('A', 'B')):
+        x = np.linspace(0, 1, 30)
+        y, z = np.sin(6 * x), np.cos(6 * x)
+        if sample == 0:
+            y[10:13] = np.nan                                    # 连续 3 行
+            z[20] = np.nan
+        else:
+            z[5] = np.nan
+        dataset.expandata(DataSet().form_array(np.column_stack([x, y, z]), [name] * 3, ['t(s)', 'y(V)', 'z(V)'],
+                                               sample, repeat_times=3))
+    session = Session()
+    dataset_id = adopt(session, dataset)
+
+    def shown(step):
+        values = compute_preview_values(session.preview_compute(ComputeRequest(dataset_id, None, step)))
+        assert 'gaps' in values                                  # 后端总是给出，前端缺省时按空列表处理
+        return values['gaps']
+
+    assert shown(OperationStep('normalize', (1, 2))) == [
+        {'id': 0, 'name': 'A', 'channels': [{'channel': 1, 'count': 3}, {'channel': 2, 'count': 1}]},
+        {'id': 1, 'name': 'B', 'channels': [{'channel': 2, 'count': 1}]}]
+    assert shown(FormulaStep('c0 + 1')) == []
+
+
+def step_dataset(shift: float = 0.0) -> DataSet:
+    """两个样品 A、B：通道 0 是 t（0～1 s，101 行），通道 1 在 0.3 s、0.5 s 起阶跃，通道 2 是它的两倍。"""
+    dataset = DataSet()
+    t = np.linspace(0, 1, 101)
+    for sample, (name, start) in enumerate((('A', 0.3), ('B', 0.5))):
+        y = (t >= start) + shift
+        dataset.expandata(DataSet().form_array(np.column_stack([t, y, 2 * y]), [name] * 3, ['t(s)', 'y(V)', 'z(V)'],
+                                               sample, repeat_times=3))
+    return dataset
+
+
+def test_point_source_items_list_point_results_of_this_dataset():
+    """点结果候选：父数据集是这个数据集、库的 points 能读出来的派生数据集，带显示名和源通道号（从小到大），按编号；
+    普通计算结果、别的数据集算出的点结果、导入的数据集都不算；数据集不存在时为空。"""
+    session = Session()
+    parent_id = adopt(session, step_dataset())
+    other_id = adopt(session, step_dataset(shift=5.0))
+    onset = OperationStep('onset', (2, 1), x=0, params=(('algorithm', 'threshold'),))
+    first = session.compute_dataset(ComputeRequest(parent_id, None, onset))
+    session.compute_dataset(ComputeRequest(parent_id, None, OperationStep('normalize', (1,))))
+    session.compute_dataset(ComputeRequest(other_id, None, onset))
+    second = session.compute_dataset(ComputeRequest(parent_id, (1,), OperationStep('onset', (1,), x=0)))
+    names = {option['id']: option['name'] for option in dataset_options(session)}
+    assert point_source_items(session, parent_id) == [{'id': first, 'name': names[first], 'channels': [1, 2]},
+                                                      {'id': second, 'name': names[second], 'channels': [1]}]
+    assert point_source_items(session, 999) == []
+
+
+def test_compute_preview_values_list_the_offsets_used():
+    """裁行预览：按样品的偏移带样品名、按样品顺序，没检出是 None；不是按样品偏移的计算不带这个字段。"""
+    session = Session()
+    dataset_id = adopt(session, step_dataset())
+    step = OperationStep('slice_x', (1,), x=0, params=(('offset', PerSampleValues(((0, 0.3), (1, None)))),))
+    values = compute_preview_values(session.preview_compute(ComputeRequest(dataset_id, None, step)))
+    assert values['offsets'] == [{'id': 0, 'name': 'A', 'value': 0.3},          # type: ignore[typeddict-item]
+                                 {'id': 1, 'name': 'B', 'value': None}]
+    plain = OperationStep('slice_x', (1,), x=0, params=(('offset', 0.3),))
+    assert 'offsets' not in compute_preview_values(session.preview_compute(ComputeRequest(dataset_id, None, plain)))
 
 
 

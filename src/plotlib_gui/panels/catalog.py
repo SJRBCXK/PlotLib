@@ -214,7 +214,7 @@ class _CatalogTree(QTreeWidget):
 
 # Datasets
 
-_DATASET_SOURCE_ROLE = Qt.ItemDataRole.UserRole + 1
+_DATASET_SOURCE_SUMMARY_ROLE = Qt.ItemDataRole.UserRole + 1
 _DATASET_ROW_ROLE = Qt.ItemDataRole.UserRole + 2
 _DATASET_COUNT_ROLE = Qt.ItemDataRole.UserRole + 3
 type _DatasetRowKey = tuple[Literal["dataset", "samples", "derived"], int] | tuple[Literal["sample"], int, int]
@@ -365,7 +365,7 @@ class DataSetList(QWidget):
                 name = dataset["name"]
                 source = dataset.get("source")
                 item = self._make_row(("dataset", dataset_id), name)
-                item.setData(0, _DATASET_SOURCE_ROLE, source)
+                item.setData(0, _DATASET_SOURCE_SUMMARY_ROLE, source.partition("\n")[0] if source else None)
                 item.setToolTip(0, plain_tooltip(f"{name}\n{source}" if source else name))
                 self._items[dataset_id] = item
                 samples = self._samples.get(dataset_id)
@@ -557,9 +557,9 @@ class DataSetList(QWidget):
     def _dataset_label(self, dataset_id: int) -> str:
         item = self._items[dataset_id]
         name = item.text(0)
-        source = item.data(0, _DATASET_SOURCE_ROLE)
+        source = item.data(0, _DATASET_SOURCE_SUMMARY_ROLE)
         label = ui_text("catalog.dataset_with_source", name=name, source=source) if source else name
-        if any(other_id != dataset_id and other.text(0) == name and other.data(0, _DATASET_SOURCE_ROLE) == source
+        if any(other_id != dataset_id and other.text(0) == name and other.data(0, _DATASET_SOURCE_SUMMARY_ROLE) == source
                for other_id, other in self._items.items()):
             label = ui_text("catalog.dataset_with_id", name=label, id=dataset_id)
 

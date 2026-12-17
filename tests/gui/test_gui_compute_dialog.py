@@ -70,7 +70,8 @@ def test_formula_rows_keyboard_diagnostic_and_submission():
         assert final.expression.hasFocus()
         QTest.keyClicks(final.expression, "y - base + c0")
         assert checks[-1] == ([("base", "first(y)"), ("shift", "y - base + c0")], ["shift"])
-        assert not dialog._formula_each.isHidden() and dialog._preview_button.isEnabled()
+        assert not dialog._formula_each.isHidden() and not dialog._formula_each.selected()
+        assert not dialog._preview_button.isEnabled()
         app.processEvents()
         assert final.equal.geometry().x() == base.equal.geometry().x()
         assert final.variable.geometry().right() < final.equal.geometry().left()
@@ -271,6 +272,7 @@ def test_scale_fields_submit_signed_decimals_to_session(tmp_path):
         dialog.set_operations(compute_operation_items())
         dialog.set_source({"id": source, "name": path.name}, [{"id": 0, "name": "Run"}], [{"id": 0, "unit": "V"}])
         dialog.set_operation("scale")
+        dialog._channels.set_selected([0])
         index = dialog._operation.findData("scale")
         assert index >= 0 and dialog._operation.itemText(index) == ui_text("compute.op_scale")
         _, factor = dialog._parameters["factor"]
@@ -445,6 +447,8 @@ def test_compute_dialog_confirms_only_current_preview():
         saves: list[ComputeFormValues] = []
         dialog.preview_requested.connect(requests.append)
         dialog.create_requested.connect(saves.append)
+        assert not dialog._preview_button.isEnabled()
+        dialog._channels.set_selected([0, 2])
         assert dialog._preview_button.isEnabled()
         assert dialog._operation_values() == {"kind": "operation", "name": "derivative", "channels": [0, 2],
                                               "x": "index", "params": {}}

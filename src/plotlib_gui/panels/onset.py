@@ -20,7 +20,8 @@ from plotlib_gui.theme.qt_theme import (
     ElidedLabel, FormGrid, make_action_button, make_dialog_footer, make_input_row, make_label, make_panel, plain_tooltip,
 )
 from plotlib_gui.view_types import (
-    ChannelItem, ComputeFormValues, ComputeParameterValue, ComputePreviewValues, ComputeX, DatasetOption,
+    ChannelItem, ComputeFormValues, ComputeParameterValue, ComputePreviewColumnItem, ComputePreviewValues, ComputeX,
+    DatasetOption,
     OnsetDiagnosisErrorValues, OnsetDiagnosisValues, OperationComputeValues, SampleItem,
 )
 
@@ -74,7 +75,7 @@ def _axis_limits(values: np.ndarray, visible: np.ndarray) -> tuple[float, float]
 
 
 def _onset_view(diagnosis: OnsetDiagnosisValues) -> tuple[float, float] | None:
-    """从安静段到起点后的局部区间，返回按数值递增排列的边界。"""
+    """按行序尽量将起点放在视窗三分之一处，返回按数值递增的边界。"""
     x, onset = diagnosis["x"], diagnosis["onset"]
     if onset is None or len(x) < 2 or x[0] == x[-1]:
         return None
@@ -83,10 +84,22 @@ def _onset_view(diagnosis: OnsetDiagnosisValues) -> tuple[float, float] | None:
     quiet = diagnosis["quiet"]
     quiet_start = quiet[0 if direction > 0 else -1] if quiet else onset
     span = high - low
-    minimum = max(0.01 * span, min(0.05 * span, 4 * (span / (len(x) - 1))))
+    dx = span / (len(x) - 1)
+    minimum = max(0.01 * span, 4 * dx)
     width = max(direction * (onset - quiet_start), minimum)
-    start, stop = sorted((onset - direction * width, onset + direction * 3 * width))
-    return max(low, start), min(high, stop)
+    available_before = max(0.0, direction * (onset - x[0]))
+    available_after = max(0.0, direction * (x[-1] - onset))
+
+    before = min(width, available_before)
+    after = min(available_after, max(2 * before, 8 * dx) if before else 2 * minimum)
+    # 末端空间受限时也缩短起点前的视窗，靠近边界时保留辨认曲线所需的点距。
+    if available_after:
+        before = min(before, max(after / 2, 4 * dx))
+    else:
+        before = min(available_before, minimum)
+    start, stop = sorted((onset - direction * before, onset + direction * after))
+    start, stop = max(low, start), min(high, stop)
+    return (start, stop) if start < stop else None
 
 
 class _DiagnosisPlot(FigureCanvasQTAgg):
@@ -182,6 +195,7 @@ class OnsetDialog(QDialog):
         self._invalid_field: QWidget | None = None
         self._view_curve: tuple[int | None, int | None, int | None, ComputeX] | None = None
         self._view_range: _ViewRange = (None, None)
+        self._auto_focus = True
         self._focus_range: tuple[float, float] | None = None
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
@@ -241,8 +255,10 @@ class OnsetDialog(QDialog):
         settings = QWidget()
         self._scope = _CheckFilterButton[int](ui_text("data_preview.all_samples"),
                                               "data_preview.filter_none_samples", ui_text("onset.scope"))
-        self._channels = _CheckFilterButton[int](ui_text("data_preview.all_channels"),
-                                                 "data_preview.filter_none_channels", ui_text("compute.channels"))
+        self._channels = _CheckFilterButton[int](
+            ui_text("data_preview.all_channels"), "data_preview.filter_none_channels", ui_text("compute.channels"),
+            select_all_by_default=False,
+        )
         self._x = ComputeXField()
         self._algorithm = ChoiceField([(ui_text(f"onset.algorithm_{name}"), name) for name in _FIELDS])
         form = FormGrid()
@@ -347,7 +363,7 @@ class OnsetDialog(QDialog):
         self._focus_onset = make_action_button(ui_text("onset.focus_onset"), compact=True)
         self._focus_onset.clicked.connect(self._focus_view)
         self._full_range = make_action_button(ui_text("onset.full_range"), compact=True)
-        self._full_range.clicked.connect(self._reset_view)
+        self._full_range.clicked.connect(self._show_full_range)
         layout = QVBoxLayout(self._range_controls)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addLayout(make_input_row(
@@ -418,26 +434,35 @@ class OnsetDialog(QDialog):
         valid = valid and all(bound is None or isfinite(bound) for bound in bounds)
         if valid and self._chart.set_display_range(*bounds):
             self._view_range = bounds
+            self._auto_focus = False
             self._range_status.hide()
         else:
             self._range_status.show()
 
     def _focus_view(self):
         if self._focus_range is not None:
-            start, stop = (format(bound, ".6g") for bound in self._focus_range)
-            labels = (start, stop) if float(start) < float(stop) else tuple(map(str, self._focus_range))
-            for field, label in zip(self._range_fields, labels):
-                field.setText(label)
-                field.setCursorPosition(0)
+            self._fill_focus_range(self._focus_range)
             self._apply_view_range()
+
+    def _fill_focus_range(self, bounds: tuple[float, float]) -> tuple[float, float]:
+        start, stop = (format(bound, ".6g") for bound in bounds)
+        if float(start) >= float(stop):
+            start, stop = map(str, bounds)
+        for field, label in zip(self._range_fields, (start, stop)):
+            field.setText(label)
+            field.setCursorPosition(0)
+        return float(start), float(stop)
+
+    def _show_full_range(self):
+        self._auto_focus = False
+        self._reset_view()
+        self._chart.set_display_range(None, None)
 
     def _reset_view(self):
         for field in self._range_fields:
             field.clear()
         self._view_range = (None, None)
         self._range_status.hide()
-        if self._chart_content.currentWidget() is self._chart:
-            self._chart.set_display_range(None, None)
 
     def _results_page(self) -> QWidget:
         panel = QWidget()
@@ -445,7 +470,7 @@ class OnsetDialog(QDialog):
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(8)
         self._result = FilteredNumericPreview(self, show_nan=True, precision=6, compact_filters=True)
-        self._result.table.horizontalHeader().setDefaultSectionSize(144)
+        self._result.table.horizontalHeader().setDefaultSectionSize(184)
         filters = QHBoxLayout()
         filters.setSpacing(8)
         for key, field in (("common.sample", self._result.sample), ("common.channel", self._result.channel)):
@@ -469,7 +494,7 @@ class OnsetDialog(QDialog):
 
     def set_source(self, dataset: DatasetOption, samples: Sequence[SampleItem], channels: Sequence[ChannelItem], *,
                    selected_samples: Sequence[int] | None = None):
-        """绑定父数据集和预选样品范围，X 默认使用零基行序号。"""
+        """绑定父数据集和预选样品范围，X 默认使用零基行序号，计算通道等待勾选。"""
         self._dataset_id = dataset["id"]
         self.set_dataset_name(dataset["name"])
         self._sample_labels = {sample["id"]: BadgeLabel(str(sample["id"]), sample["name"]) for sample in samples}
@@ -584,6 +609,7 @@ class OnsetDialog(QDialog):
                  self._diagnostic_y.currentData(), self._x.currentData())
         if self._view_curve != curve:
             self._view_curve = curve
+            self._auto_focus = True
             self._reset_view()
         self._axes_summary.hide()
         self._set_diagnostic_status("")
@@ -604,13 +630,16 @@ class OnsetDialog(QDialog):
             self.diagnosis_requested.emit(values)
 
     def set_diagnosis(self, values: ComputeFormValues, diagnosis: OnsetDiagnosisValues):
-        """回填与当前设置相符的曲线，保留该曲线的显示范围和已确认的批量结果。"""
+        """回填当前曲线，首次检出时聚焦，之后保留视窗与已确认的批量结果。"""
         if values != self._diagnosis_values():
             return
         self._mark_error(None)
+        self._focus_range = _onset_view(diagnosis)
+        if self._auto_focus and self._focus_range is not None:
+            self._view_range = self._fill_focus_range(self._focus_range)
+            self._auto_focus = False
         self._chart.set_values(diagnosis, self._view_range)
         self._chart_content.setCurrentWidget(self._chart)
-        self._focus_range = _onset_view(diagnosis)
         grid = diagnosis["x"]
         self._range_controls.setEnabled(len(grid) > 1 and grid[0] != grid[-1])
         self._focus_onset.setEnabled(self._focus_range is not None)
@@ -711,12 +740,38 @@ class OnsetDialog(QDialog):
             return
         self._confirmed = values
         columns, rows = preview["columns"], preview["rows"]
+        step = values["step"]
+        assert step["kind"] == "operation"
+        channels = step["channels"]
+        labels = tuple(ui_text(f"onset.result_{part}") for part in ("index", "x", "y"))
+        by_index = step["x"] == "index"
+        result_columns: list[ComputePreviewColumnItem] = []
+        for column in columns:
+            # 提取结果在每个样品内从 0 编号，各输入通道依次输出原始行号、X、Y。
+            source_index, part = divmod(column["channel"], len(labels))
+            label = labels[part]
+            unit = column.get("unit")
+            if unit and (part == 2 or (part == 1 and not by_index)):
+                label = f"{label} · {unit}"
+            badge = self._sample_labels.get(column["sample"])
+            name = badge.name if badge is not None else column.get("sample_name", "")
+            result: ComputePreviewColumnItem = {**column, "sample_name": name, "title": f"{name} · {label}",
+                                                "channel_label": label}
+            if len(channels) > 1:
+                source = column.get("source_channel")
+                if source is None and source_index < len(channels):
+                    source = channels[source_index]
+                if source is not None:
+                    result["channel_source"] = ui_text("onset.result_source", channel=f"c{source}")
+            result_columns.append(result)
         positions = {(column["sample"], column["channel"]): i for i, column in enumerate(columns)}
-        self._result.replace(columns, len(rows), lambda row, sample, channel: rows[row][positions[sample, channel]],
+        self._result.replace(result_columns, len(rows), lambda row, sample, channel: rows[row][positions[sample, channel]],
                              input_channels=set())
         missing = preview["nonfinite"]
         self._result_status.setText(ui_count("onset.unmatched", len(missing)) if missing else "")
-        self._result_status.setToolTip(plain_tooltip("\n".join(item["name"] for item in missing)))
+        missing_names = [badge.text if (badge := self._sample_labels.get(item["id"])) else item["name"]
+                         for item in missing]
+        self._result_status.setToolTip(plain_tooltip("\n".join(missing_names)))
         self._result_status.setVisible(bool(missing))
         self._tabs.setCurrentIndex(1)
         self._sync_controls()

@@ -185,7 +185,7 @@ def test_onset_ignores_what_is_not_a_start():
 
 def test_onset_follows_x():
     """起点按 x 给出：x 换成毫秒、长度参数也换成毫秒时结果相同；x='index' 按行序号找，长度参数是点数，结果是行号，
-    写成别的字符串报错；不等距 x 插值到等距网格后照样找到；
+    写成别的字符串报错；不等距 x 插值到等距网格后照样找到，起点换成 x 最近的真实数据点（诊断的 onset 相同）；
     x 递减时按行序找（结果仍是 x 的值）；x 或 y 不是有限值的行跳过；有效点太少得 NaN；0 行照常；
     手动给安静段长度；x 要严格单调。"""
     y = signal('exp', 0.02)
@@ -203,7 +203,15 @@ def test_onset_follows_x():
                - onset(y, x=t, smooth=0.041, baseline=0.3)[0]) < 1e-9
     rng = np.random.default_rng(0)
     uneven = np.sort(np.concatenate([[0.0, 2.0], rng.uniform(0, 2, 2999)]))
-    assert abs(onset(signal('exp', 0.02, x=uneven), x=uneven, **SCALE)[0] - T0) <= 0.02
+    for locate in ('knee', 'departure'):
+        settings: dict[str, Any] = SCALE | {'locate': locate}
+        found = onset(signal('exp', 0.02, x=uneven), x=uneven, **settings)[0]
+        assert abs(found - T0) <= 0.02 and found in uneven, locate                     # 真实数据点，不是网格点
+        details = onset_details(signal('exp', 0.02, x=uneven), x=uneven, **settings)
+        assert details.onset == found and abs(details.detected - found) < 0.1, locate
+    dense_then_sparse = np.concatenate([np.linspace(0, 1, 1500, endpoint=False), np.linspace(1, 2, 501)])
+    found = onset(signal('step', 0.02, x=dense_then_sparse), x=dense_then_sparse, **SCALE)[0]
+    assert found in dense_then_sparse and abs(found - T0) <= 0.003                    # 网格第 k 点不是原始第 k 行
     backward = 2 - t                                                    # 行序上从 2 s 走到 0 s，起点在 x = 1.4
     assert abs(onset(signal('step', 0.02), x=backward, **SCALE)[0] - (2 - T0)) <= 0.003
     holed = signal('step', 0.02)
@@ -336,15 +344,35 @@ def test_onset_details_describe_the_decision():
     assert np.isnan(missing.onset) and np.isnan(missing.detected) and missing.feature.shape == t.shape
 
 
-def test_onset_operation_gives_x_of_each_start():
-    """登记的 onset：提取方式，每个样品每个通道一个数，标题是 x 的标题；参数照传；
-    两个样品采样率不同也各按自己的 x 找（尺度用 x 的单位，换算成各自的点数）。"""
+def test_onset_operation_gives_point_of_each_start():
+    """登记的 onset：提取方式，每个样品每个通道给出起点的行号、x、y 三列，是同一个真实数据点；
+    行号按原始行数（跳过的非有限行也算），标题依次是 index、x 的标题、y 的标题；未检出三列都是 NaN；参数照传；
+    采样率不同、x 不等距的样品各按自己的 x 找；x='index' 时 x 列就是行号。"""
+    uneven = np.concatenate([np.linspace(0, 1, 1500, endpoint=False), np.linspace(1, 2, 501)])
     ds = DataSet()
-    for k, count in enumerate((2001, 4001)):
-        x = np.linspace(0, 2, count)
-        ds.expandata(DataSet().form_array(np.column_stack([x, signal('step', 0.05, x=x), signal('relax', 0.05, x=x)]),
-                                          [f'S{k}'] * 3, ['t(s)', 'y(V)', 'z(V)'], k, repeat_times=3))
+    for k, x in enumerate((t, np.linspace(0, 2, 4001), uneven)):
+        y, z = signal('step', 0.05, x=x), signal('relax', 0.05, x=x)
+        y[:3] = nan                                              # 开头 3 行不是有限值：检测时跳过，行号照算
+        flat = np.ones_like(x) if k == 2 else z                  # 常数：未检出
+        ds.expandata(DataSet().form_array(np.column_stack([x, y, flat]), [f'S{k}'] * 3, ['t(s)', 'y(V)', 'z(V)'], k,
+                                          repeat_times=3))
     out = run_operation(select(ds, 'y(V)', 'z(V)'), 'onset', x=0, **SCALE)
-    assert (out.units, out.names) == (['t(s)'] * 4, ['S0_onset'] * 2 + ['S1_onset'] * 2)
-    assert (out.sample_idx, out.channel_idx) == ([0, 0, 1, 1], [0, 1, 0, 1])
-    np.testing.assert_allclose(out.data[0], [T0] * 4, atol=0.003)
+    assert out.names == [f'S{k}_{part}' for k in range(3) for _ in range(2) for part in ('index', 'x', 'y')]
+    assert out.units == ['index', 't(s)', 'y(V)', 'index', 't(s)', 'z(V)'] * 3
+    assert out.sample_idx == [k for k in range(3) for _ in range(6)] and out.channel_idx == list(range(6)) * 3
+    assert out.data.shape[0] == 1
+    for k in range(3):
+        x = ds.data[:, ds.column_positions[(k, 0)]]
+        for channel in (1, 2):
+            index, at_x, at_y = out.data[0, 6 * k + 3 * (channel - 1):][:3]
+            if k == 2 and channel == 2:
+                assert np.isnan([index, at_x, at_y]).all()
+                continue
+            assert index == int(index) and index >= 3, (k, channel)
+            column = ds.data[:, ds.column_positions[(k, channel)]]
+            assert (at_x, at_y) == (x[int(index)], column[int(index)]), (k, channel)
+            assert abs(at_x - T0) <= 0.003, (k, channel)
+            assert at_x == onset(column, x=x, **SCALE)[0], (k, channel)              # 和数组算子的 x 相同
+    rows = run_operation(select(ds, 'y(V)'), 'onset', x='index', smooth=161, window=25, threshold=25, locate='knee')
+    assert rows.units[:3] == ['index', 'index', 'y(V)']
+    assert rows.data[0, 0] == rows.data[0, 1] and abs(rows.data[0, 0] - 600) <= 3

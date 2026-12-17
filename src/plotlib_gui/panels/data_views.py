@@ -62,7 +62,7 @@ type CellReader = Callable[[int, int, int], float | int | complex | None]
 _ROOT_INDEX = QModelIndex()
 _SAMPLE_ID_ROLE = Qt.ItemDataRole.UserRole.value
 _SAMPLE_NAME_ROLE = _SAMPLE_ID_ROLE + 1
-_CHANNEL_UNIT_ROLE = _SAMPLE_ID_ROLE + 2
+_CHANNEL_LABEL_ROLE = _SAMPLE_ID_ROLE + 2
 _RESULT_COLUMN_ROLE = _SAMPLE_ID_ROLE + 3
 _CHANNEL_ID_ROLE = _SAMPLE_ID_ROLE + 4
 _HEADER_INSET = 8
@@ -123,16 +123,19 @@ class _ValueModel(QAbstractTableModel):
                 return column["sample"]
             if role == _SAMPLE_NAME_ROLE:
                 return column.get("sample_name") or ui_text("common.sample_no", sample=column["sample"])
-            if role == _CHANNEL_UNIT_ROLE:
-                return column.get("unit") or ""
+            if role == _CHANNEL_LABEL_ROLE:
+                return column.get("channel_label") or column.get("unit") or ""
             if role == _CHANNEL_ID_ROLE:
                 return column["channel"]
             if role in (Qt.ItemDataRole.ToolTipRole, Qt.ItemDataRole.AccessibleTextRole):
                 sample = ui_text("common.sample_no", sample=column["sample"])
                 channel = ui_text("common.channel_no", channel=column["channel"])
-                name, unit = column.get("sample_name"), column.get("unit")
+                name = column.get("sample_name")
+                label = column.get("channel_label") or column.get("unit")
                 sample_info = f"{sample} · {name}" if name else sample
-                channel_info = f"{channel} · {unit}" if unit else channel
+                channel_info = f"{channel} · {label}" if label else channel
+                if source := column.get("channel_source"):
+                    channel_info = f"{channel_info} · {source}"
                 if result:
                     channel_info = ui_text("compute.result_column", title=channel_info)
                 text = f"{sample_info}\n{channel_info}"
@@ -143,7 +146,7 @@ class _ValueModel(QAbstractTableModel):
 
 
 class _PreviewHeader(QHeaderView):
-    """双行表头显示样品、通道徽标和单位，以两条横线标记结果列。"""
+    """双行表头显示样品、通道徽标和说明，以两条横线标记结果列。"""
 
     def __init__(self, parent: QWidget):
         super().__init__(Qt.Orientation.Horizontal, parent)
@@ -207,7 +210,7 @@ class _PreviewHeader(QHeaderView):
         font = QFont(self.font())
         for role, area, size, weight, color in (
             (_SAMPLE_NAME_ROLE, sample_text, 12, QFont.Weight.Medium, "#475569"),
-            (_CHANNEL_UNIT_ROLE, unit_text, 13, QFont.Weight.DemiBold, "#0f172a"),
+            (_CHANNEL_LABEL_ROLE, unit_text, 13, QFont.Weight.DemiBold, "#0f172a"),
         ):
             font.setPixelSize(size)
             font.setWeight(weight)
@@ -357,7 +360,8 @@ class _CheckFilterButton[Key: Hashable](MenuFieldButton):
 
     selection_changed = Signal()
 
-    def __init__(self, all_label: str, empty_key: str, accessible_name: str, *, count_only: bool = False):
+    def __init__(self, all_label: str, empty_key: str, accessible_name: str, *, count_only: bool = False,
+                 select_all_by_default: bool = True):
         super().__init__()
         self.setProperty("role", "filterField")
         self.setAccessibleName(accessible_name)
@@ -368,7 +372,8 @@ class _CheckFilterButton[Key: Hashable](MenuFieldButton):
         self._empty_key = empty_key
         self._count_only = count_only
         self._caption = ""
-        self._all_selected = True
+        self._select_all_by_default = select_all_by_default
+        self._all_selected = select_all_by_default
         self._items: dict[Key, QListWidgetItem] = {}
 
         self._menu = QMenu(self)
@@ -407,10 +412,15 @@ class _CheckFilterButton[Key: Hashable](MenuFieldButton):
         self.set_options({}, reset=True)
 
     def set_options(self, choices: dict[Key, BadgeLabel], *, reset: bool = False):
+        """刷新候选。输入通道按已勾编号保留，查看筛选可让全选继续覆盖新候选。"""
         if not reset and list(choices.items()) == [(key, item.data(BADGE_LABEL_ROLE)) for key, item in self._items.items()]:
             return
-        self._all_selected = self._all_selected or reset
-        selected = set(choices) if self._all_selected else self.selected()
+        if reset:
+            self._all_selected = self._select_all_by_default
+        if self._select_all_by_default and self._all_selected:
+            selected = set(choices)
+        else:
+            selected = set() if reset else self.selected()
         self._list.fit_badges(choices.values())
         with QSignalBlocker(self._list):
             self._items.clear()
@@ -557,11 +567,13 @@ class FilteredNumericPreview(QObject):
             sample = column["sample"]
             channel = column["channel"]
             key = _channel_filter_key(column)
-            unit = column.get("unit") or ""
+            label = column.get("channel_label") or column.get("unit") or ""
+            if source := column.get("channel_source"):
+                label = f"{source} · {label}" if label else source
             if isinstance(key, tuple):
-                unit = ui_text("compute.result_column", title=unit or ui_text("common.channel_no", channel=channel))
+                label = ui_text("compute.result_column", title=label or ui_text("common.channel_no", channel=channel))
             samples.setdefault(sample, BadgeLabel(str(sample), column.get("sample_name") or ""))
-            channels.setdefault(key, BadgeLabel(f"c{channel}", unit))
+            channels.setdefault(key, BadgeLabel(f"c{channel}", label))
         reset = reset or input_channels is not None
         self.sample.set_options(samples, reset=reset)
         self.channel.set_options(channels, reset=reset)

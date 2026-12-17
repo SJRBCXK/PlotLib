@@ -11,9 +11,12 @@ PlotLib 按样品和通道组织数据，并通过共同的绘图接口生成 Ma
   `Selection.to_dataset` 导出子数据集；
 - `sample_views`、`group_views`：逐样品、按组遍历选区，脚本在循环里调用自己的回调；
   `merge`、`merge_groups` 把结果组成新的数据集（结果可以用 `ResultColumns` 带上单位和名字）；
+  `points` 把点结果（如起始点）按样品和源通道读回源数据的行号、x、y（`Points`），
+  `point_offsets` 取各样品第一个点的 x，当按 x 裁行（``'slice_x'``）的按样品偏移；
   `norm` 逐行求范数，`reduce_groups` 按组汇总（组内均值、标准误差等）；
 - `run_operation`：按登记名对每个样品做计算（库内部走同一套循环和归并），`register_operation` 登记新的计算，
-  `operations` 列出已登记的计算（`OperationSpec`）；
+  `operations` 列出已登记的计算（`OperationSpec`），`resampled_channels` 列出会先插值到等距网格的输入列，
+  `interior_gaps` 列出中间有缺测的输入列（`run_operation`、`run_formula` 算完会就此发 `PlotlibWarning`）；
 - `run_formula`：按公式（如 ``'sqrt(c1**2 + c2**2)'``，``cN`` 是原通道号）对每个样品算出一列，
   `parse_formula` 只检查不计算（得到 `Formula`，写错时报 `FormulaError` 并指出位置），
   `formula_functions` 列出公式里能用的函数；
@@ -27,7 +30,8 @@ PlotLib 按样品和通道组织数据，并通过共同的绘图接口生成 Ma
   单根轴、折线、散点、柱状图、图例的格式化回调；
 - `available_fonts`：列出 Matplotlib 能用的字体（可只列含中文字形的），供 ``font_family`` 选用。
 - `set_language`：库的报错和提示用英文（默认）还是简体中文；
-- `PlotlibError`：库报错的基类，带键 ``key`` 和参数 ``values``，程序按键区分情形，不依赖文字。
+- `PlotlibError`：库报错的基类，带键 ``key`` 和参数 ``values``，程序按键区分情形，不依赖文字；
+  `PlotlibWarning`：库的提醒（计算照常完成），同样带 ``key`` 和 ``values``。
 
 Examples
 --------
@@ -40,8 +44,9 @@ Examples
 """
 from .dataset import DataSet
 from .dataloader import Dataloader, NoFileSelected
-from .compute import (OperationSpec, ResultColumns, group_views, merge, merge_groups, norm, operations,
-                      reduce_groups, register_operation, run_operation, sample_views)
+from .compute import (OperationSpec, Points, ResultColumns, group_views, interior_gaps, merge, merge_groups, norm,
+                      operations, point_offsets, points, reduce_groups, register_operation, resampled_channels,
+                      run_operation, sample_views)
 from .formula import Formula, FormulaError, formula_functions, parse_formula, run_formula
 from .selection import Selection, select
 from .plotter import DataPlotter
@@ -53,7 +58,7 @@ from .formatters import (
     make_lines_formatter,
     make_scatter_formatter,
 )
-from .errors import PlotlibError
+from .errors import PlotlibError, PlotlibWarning
 from .fonts import available_fonts
 from .group import Group, GroupBuilder
 from .i18n import set_language
@@ -72,9 +77,14 @@ __all__ = [
     'merge',
     'merge_groups',
     'ResultColumns',
+    'points',
+    'Points',
+    'point_offsets',
     'norm',
     'reduce_groups',
     'run_operation',
+    'resampled_channels',
+    'interior_gaps',
     'register_operation',
     'operations',
     'OperationSpec',
@@ -107,8 +117,9 @@ __all__ = [
     'TickStyle',
     # 字体清单
     'available_fonts',
-    # 报错的语言与异常基类
+    # 报错的语言、异常基类与警告
     'set_language',
     'PlotlibError',
+    'PlotlibWarning',
 ]
 

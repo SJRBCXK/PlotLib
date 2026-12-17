@@ -279,7 +279,7 @@ class DataSet():
     local_idx : list of int
         每列在本数据集里的位置 ``0, 1, 2, ...``。
     father_idx, initial_idx : list of int
-        每列在上一级数据集、最初数据集里的位置，用于追溯原始列。
+        每列在上一级数据集、最初数据集里的位置，用于追溯原始列。计算生成、没有单一来源的列为 -1。
     num_samples : int
         样品数。
     status : str

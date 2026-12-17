@@ -25,12 +25,15 @@
 | `2026-12-02-plotly-window-blackout` | Windows 下主窗口最大化后 Plotly 画布黑屏 | 12-02 兜底和页面改从内存加载已交付、用户验收通过；图窗标题为空待前端回复；WebGL 排进内核计划，[前端兼容性检测已交付](threads/2026-12-02.md#2026-12-02--plotly-主窗口状态切换黑屏--前端--交付webgl-兼容性检测) | [12-02 前端提议](threads/2026-12-02.md#2026-12-02--plotly-主窗口状态切换黑屏--前端--提议) |
 | `2026-12-02-gui-app-layer` | 应用层 `app.py`：进程级的事（启动顺序、全进程服务）集中到一处 | 后端提议，等前端回复后交用户定稿 | [12-02 后端提议](threads/2026-12-02.md#2026-12-02--应用层-apppy--后端--提议) |
 | `2026-12-08-temp-keep-register` | `temp/` 清理与常驻临时项登记表 | 后端已清理并建表，待前端、第三方认领或补登记 | [12-08 后端通知](threads/2026-12-08.md#temp-keep-register) |
-| `2026-12-10-signal-analysis` | 信号分析：L50 滤波、L51 起始点检测 `onset`（四种算法）、L52 周期分析；PyWavelets 改为必需依赖 | L50、L51 与 D36 已验收范围完成[文档收尾](threads/2026-12-10.md#d36-d37-docs-closeout)；[显示范围滚轮调值](threads/2026-12-10.md#d36-onset-range-wheel-accepted)已通过第三方复验；L52 暂缓 | [12-10 后端通知](threads/2026-12-10.md#signal-analysis-plan) |
+| `2026-12-10-signal-analysis` | 信号分析：L50 滤波、L51 起始点检测 `onset`（四种算法）、L52 周期分析；PyWavelets 改为必需依赖 | L50、L51 与 D36（含滚轮调值、[自动聚焦与 1/3 构图](threads/2026-12-10.md#d36-onset-autofocus-accepted)）已通过第三方复验，[短曲线首末点聚焦](threads/2026-12-10.md#d36-onset-short-focus-delivery)已修，待用户真实桌面验收；L52 暂缓 | [12-10 后端通知](threads/2026-12-10.md#signal-analysis-plan) |
+| `2026-12-10-plotrange-layer` | `plotrange` 归哪一层：批次、分组、图成员还是视图变换；起始点和取数范围怎么结合 | 12-11 [用户定稿](threads/2026-12-11.md#plotrange-layer-decision)，已记入内核计划 L42；12-15 起始点候选改由 L54 做（[路线 B](threads/2026-12-15.md#roadmap-b)）；待前端调整外观对话框的 `plotrange` 文案 | [12-10 后端提议](threads/2026-12-10.md#plotrange-layer-question) |
+| `2026-12-15-roadmap-b` | 排期 7 按 L58 → L59 → L60 → L54 → L61 做，排期 8 为 L55 写出、L56 统一保存 | L57、L58～L60、L54 及 L61 均已通过[第三方最终验收](threads/2026-12-18.md#l61-final-accepted)，12-18 用户验收，[排期 7 完成](threads/2026-12-18.md#schedule7-done)，[注释与 API 已同步](threads/2026-12-18.md#schedule7-frontend-docs)，下一步排期 8 | [12-17 第二轮定稿](threads/2026-12-17.md#l54-l60-l61-plan) |
 
 ## 已结束的主题
 
 | 主题号 | 说明 | 结束 | 首帖 | 末帖 |
 | --- | --- | --- | --- | --- |
+| `2026-12-18-derived-provenance` | D38 派生数据集的计算来源与目录悬停通过第三方和用户验收，源码注释与 API 已同步 | 12-18 | [后端提议](threads/2026-12-18.md#derived-provenance-proposal) | [文档收尾](threads/2026-12-18.md#d38-frontend-closeout) |
 | `2026-12-10-x-by-index` | L53 序号计算与 D37 单列数据入口通过第三方复验，用户确认收尾 | 12-10 | [第三方提议](threads/2026-12-10.md#x-by-index-proposal) | [结项](threads/2026-12-10.md#d36-d37-docs-closeout) |
 | `2026-12-08-formula-sequence` | 公式按序列执行（L48a）：分行公式完全用 Python 语法、单独的输出栏、逐通道套用 `y`、语法树简化为一次编译，前端 D35 分行编辑区；不做循环分支和插件，混排内置计算拆出为 L49 | 12-08 | [12-08 后端提议](threads/2026-12-08.md#formula-sequence-proposal) | [L48 结项](threads/2026-12-08.md#l48-closed) |
 | `2026-12-08-l47-compute-batch2` | L47 第二批计算（起点归零、缩放平移、累积积分、基线扣除），算子文件 `operators.py`、登记表分部分、SciPy 改为必需依赖，前端接入计算窗口，第三方两轮复验通过 | 12-08 | [12-08 后端交付](threads/2026-12-08.md#l47-library-delivery) | [结项](threads/2026-12-08.md#l47-closed) |
@@ -74,6 +77,10 @@
 | 2026-12-07 | [`threads/2026-12-07.md`](threads/2026-12-07.md) | D31 第 5 轮交付与结项，D32 多分组方案，D33 数据集目录树，V1～V4 界面精修，方案 A 排期同步及 D06 计算层讨论 |
 | 2026-12-08 | [`threads/2026-12-08.md`](threads/2026-12-08.md) | L46d 公式：方向提议、三方回复、用户定稿、交付与复核修复、函数扩充、比较逻辑条件运算；L46 收尾与 API 同步；D06 Session、投影接口与计算窗口交付 |
 | 2026-12-10 | [`threads/2026-12-10.md`](threads/2026-12-10.md) | L50、L51、L53 内核与 D36、D37 界面交付及文档收尾，L52 暂缓 |
+| 2026-12-11 | [`threads/2026-12-11.md`](threads/2026-12-11.md) | `plotrange` 分层定稿 |
+| 2026-12-15 | [`threads/2026-12-15.md`](threads/2026-12-15.md) | 路线 B 排期同步，L57 起始点输出真实数据点交付 |
+| 2026-12-17 | [`threads/2026-12-17.md`](threads/2026-12-17.md) | L58、L59 联调，L54、L60、L61 第二轮定稿，L60 缺测提示两端交付，L61 重采样定稿，L54 库交付 |
+| 2026-12-18 | [`threads/2026-12-18.md`](threads/2026-12-18.md) | L54 裁剪交付，L58～L60、L54 最终复验，L61 重采样库、表单及预览联调，D38 派生来源验收与文档收尾 |
 
 [language-start]: threads/2026-12-03.md#2026-12-03--库的语言支持--后端--通知共同文件与新公开接口
 [language-d29]: threads/2026-12-04.md#2026-12-04--桌面语言支持-d29--前端--交付

@@ -444,6 +444,7 @@ def integrate(values, *, x) -> np.ndarray:
 
 # ── 基线扣除 ──────────────────────────────────────
 _BASELINE_ALGORITHMS = ('linear', 'modpoly', 'snip', 'arpls')
+_BASELINE_GRIDDED = ('snip', 'arpls')          # 按相邻点算、假设等距的两种
 
 
 def baseline(values, *, x, algorithm: str = 'modpoly', points: int = 5, degree: int = 2, half_window: int = 20,
@@ -462,14 +463,15 @@ def baseline(values, *, x, algorithm: str = 'modpoly', points: int = 5, degree: 
         二维数组（行 × 列），只收实数；一维数组当一列，结果也是一维。
     x : array_like or 'index'
         一维实数数组，长度等于行数；写 ``'index'`` 时按行序号 0, 1, …（步长 1）。``'linear'``、``'modpoly'`` 按 x 拟合。
-        ``'snip'``、``'arpls'`` 将保留的点等距处理，x 用于筛选有效行。
+        ``'snip'``、``'arpls'`` 按相邻点算，要求有限值严格单调；有效行不等距时（包括 y 中间缺测留下的空洞）
+        先插值到等距网格（见 `uniform_grid`）算基线，再插回原来的 x。
     algorithm : {'linear', 'modpoly', 'snip', 'arpls'}, default: 'modpoly'
         - ``'linear'``：端点直线。开头、末尾各 *points* 个有效点的平均连成直线，适合基线大致平直的数据；
         - ``'modpoly'``：迭代多项式（Lieber 与 Mahadevan-Jansen，2003）。用 *degree* 阶多项式拟合，
           把高出拟合线的点压到拟合线上再拟合，直到拟合线几乎不变；适合基线弯曲、峰较窄的光谱；
         - ``'snip'``：SNIP 削峰（Ryan 等，1988）。每个点和左右相隔 k 行的两点平均比较、取较小者，
           k 从 *half_window* 逐步减到 1（Morháč 等 1997 的递减窗口，峰肩不留尖刺），峰被逐层削平；
-          *half_window* 要大于最宽的峰的半宽（按行数）；
+          *half_window* 要大于最宽的峰的半宽（按网格点数，等距时就是行数）；
         - ``'arpls'``：非对称重加权惩罚最小二乘（Baek 等，2015）。求一条平滑曲线，峰上方的点权重随残差自动变小；
           *lam* 越大越平滑。用 SciPy 的稀疏矩阵求解。
     points : int, default: 5
@@ -477,7 +479,7 @@ def baseline(values, *, x, algorithm: str = 'modpoly', points: int = 5, degree: 
     degree : int, default: 2
         ``'modpoly'`` 的多项式阶数，不小于 0。
     half_window : int, default: 20
-        ``'snip'`` 的最大半宽（行数），不小于 1。
+        ``'snip'`` 的最大半宽（网格点数，等距时就是行数），不小于 1。
     lam : float, default: 1e5
         ``'arpls'`` 的平滑度，有限正数。合适的值和点数有关：点少或基线弯得厉害时调小（几百个点常用 1e2～1e4）。
 
@@ -489,7 +491,8 @@ def baseline(values, *, x, algorithm: str = 'modpoly', points: int = 5, degree: 
     Raises
     ------
     ValueError
-        *algorithm* 不认识；所选算法的参数超出范围；*x* 不是一维或长度不等于行数；*values* 不是一维或二维。
+        *algorithm* 不认识；所选算法的参数超出范围；*x* 不是一维或长度不等于行数；*values* 不是一维或二维；
+        ``'snip'``、``'arpls'`` 时 *x* 的有限值不严格单调。
     TypeError
         所选算法的参数类型不对（整数参数不收 ``bool`` 和小数）；*values* 或 *x* 是复数；*x* 写成 ``'index'`` 以外的字符串。
 
@@ -529,6 +532,9 @@ def baseline(values, *, x, algorithm: str = 'modpoly', points: int = 5, degree: 
     if np.iscomplexobj(data):
         raise PlotlibTypeError('compute.baseline_complex', algorithm=algorithm)
     x = _as_x(x, data.shape[0], 'baseline')
+    gridded = algorithm in _BASELINE_GRIDDED
+    if gridded and not _strictly_monotonic(x):
+        raise PlotlibValueError('compute.baseline_x_monotonic', algorithm=algorithm)
     result = np.full(data.shape, np.nan)
     for column in range(data.shape[1]):
         valid = np.isfinite(data[:, column]) & np.isfinite(x)
@@ -540,10 +546,11 @@ def baseline(values, *, x, algorithm: str = 'modpoly', points: int = 5, degree: 
             found = _linear_baseline(x_valid, y_valid, int(points))
         elif algorithm == 'modpoly':
             found = _modpoly_baseline(x_valid, y_valid, int(degree))
-        elif algorithm == 'snip':
-            found = _snip_baseline(y_valid, int(half_window))
-        else:
-            found = _arpls_baseline(y_valid, float(lam))
+        else:                                       # 按相邻点算的两种：不等距时在等距网格上算、再插回原来的 x
+            grid = _uniform_grid(y_valid, x_valid)
+            on_grid = (_snip_baseline(grid.y, int(half_window)) if algorithm == 'snip'
+                       else _arpls_baseline(grid.y, float(lam)))
+            found = None if on_grid is None else _back_to_rows(grid, on_grid, x_valid)
         if found is not None:
             result[valid, column] = found * size
     return result[:, 0] if flat else result
@@ -633,10 +640,580 @@ def _corrected_and_baseline(values, *, x, algorithm: str = 'modpoly', points: in
     return np.stack([corrected, found], axis=2).reshape(data.shape[0], data.shape[1] * 2)   # 0 行时列数也要写明
 
 
+# ── 等距网格 ──────────────────────────────────
+# 滤波、起始点检测、SNIP 和 arPLS 基线都假设相邻点间隔相同。x 不等距时先插值到等距网格算，结果再回到真实行；
+# 网格只在计算过程里用，不进数据集。
+_UNIFORM_RTOL = 1e-6        # 相邻 x 的间隔和平均间隔差得比这小时算等距，直接算、不插值
+
+
+@dataclass(frozen=True)
+class UniformGrid:
+    """
+    一列数据整理到等距网格的结果，由 `uniform_grid` 给出，供检查插值、画对照图；只在计算过程里用，不进数据集。
+
+    Attributes
+    ----------
+    x : numpy.ndarray
+        网格的 x，点数等于有效行数，首末点和有效行的首末 x 相同，行序沿用输入（x 递减时网格也递减）。
+        没有插值时就是有效行的 x。
+    y : numpy.ndarray
+        网格上的值：插值时是有效行按 x 线性插值的结果，否则就是有效行的值。
+    rows : numpy.ndarray
+        有效行（x 和 y 都有限）在输入里的行号，从 0 数，整数。
+    resampled : bool
+        是否插值过。有效行的 x 间隔和平均间隔的相对差超过 1e-6 时插值；有效点不到 3 个时只有一个间隔，总是等距、不插值。
+    """
+
+    x: np.ndarray
+    y: np.ndarray
+    rows: np.ndarray
+    resampled: bool
+
+
+def uniform_grid(y, x) -> UniformGrid:
+    """
+    把一列数据整理到等距网格：只用 x 和 y 都有限的行，间隔不相等时线性插值到同样点数的等距网格。
+
+    滤波（`butterworth`）、起始点检测（`onset`）和基线扣除的 ``'snip'``、``'arpls'`` 都在这个网格上算，
+    结果再回到真实行。y 中间缺测时，剩下的有效行隔着空洞也会变得不等距。
+
+    Parameters
+    ----------
+    y : array_like
+        一维实数数组。
+    x : array_like or 'index'
+        一维实数数组，长度等于 *y*；有限值要严格单调（递增或递减都行，隔着无效值也不能折返）。
+        写 ``'index'`` 时按行序号 0, 1, …（步长 1）。
+
+    Returns
+    -------
+    UniformGrid
+        网格的 x、网格上的值、有效行的行号，以及是否插值过。
+
+    Raises
+    ------
+    ValueError
+        *y* 不是一维；*x* 不是一维或长度不等于 *y*；*x* 的有限值不严格单调。
+    TypeError
+        *y* 或 *x* 是复数；*x* 写成 ``'index'`` 以外的字符串。
+
+    Examples
+    --------
+    >>> from plotlib.operators import uniform_grid
+    >>> grid = uniform_grid([0.0, 1.0, 2.0, 10.0, 20.0], [0.0, 0.5, 1.0, 3.0, 4.0])   # 前密后疏
+    >>> grid.resampled, grid.x.tolist(), grid.y.tolist(), grid.rows.tolist()
+    (True, [0.0, 1.0, 2.0, 3.0, 4.0], [0.0, 2.0, 6.0, 10.0, 20.0], [0, 1, 2, 3, 4])
+    """
+    y = np.asarray(y)
+    if y.ndim != 1:
+        raise PlotlibValueError('compute.uniform_grid_values', shape=y.shape)
+    if np.iscomplexobj(y):
+        raise PlotlibTypeError('compute.uniform_grid_complex')
+    x = _as_x(x, y.shape[0], 'uniform_grid')
+    if not _strictly_monotonic(x):
+        raise PlotlibValueError('compute.uniform_grid_x_monotonic')
+    return _uniform_grid(y.astype(np.promote_types(y.dtype, np.float64)), x)
+
+
+def _strictly_monotonic(x: np.ndarray) -> bool:
+    """x 的有限值是否严格单调：先去掉无效值再看相邻，隔着无效值折返也不算。"""
+    with np.errstate(over='ignore'):                            # 相邻差溢出成无穷大时符号仍然对，不用提示
+        steps = np.diff(x[np.isfinite(x)])
+    return not steps.size or bool((steps > 0).all() or (steps < 0).all())
+
+
+def _uniform_grid(y: np.ndarray, x: np.ndarray) -> UniformGrid:
+    """`uniform_grid` 的计算部分（不再检查输入）：x 已检查过严格单调，y 可以是复数。"""
+    rows = np.flatnonzero(np.isfinite(y) & np.isfinite(x))
+    y, x = y[rows], x[rows]
+    count = rows.shape[0]
+    if count < 3:                                              # 不到两个间隔：总是等距（也免得两端跨度溢出）
+        return UniformGrid(x=x, y=y, rows=rows, resampled=False)
+    with np.errstate(over='ignore'):                            # 相邻两点的跨度真超出浮点范围时为无穷，按不等距处理
+        step = x[-1] / (count - 1) - x[0] / (count - 1)         # 先除再减，跨度接近浮点上限也不溢出；x 递减时为负
+        gaps = np.diff(x)
+    if np.abs(gaps - step).max() <= _UNIFORM_RTOL * abs(step):
+        return UniformGrid(x=x, y=y, rows=rows, resampled=False)
+    grid = x[0] + step * np.arange(count)
+    grid[-1] = x[-1]                                            # 末点对齐，插回时不越界
+    values = np.interp(grid, x, y) if step > 0 else np.interp(grid[::-1], x[::-1], y[::-1])[::-1]
+    return UniformGrid(x=grid, y=values, rows=rows, resampled=True)
+
+
+def _back_to_rows(grid: UniformGrid, values: np.ndarray, x: np.ndarray) -> np.ndarray:
+    """把网格上算出的 *values* 插回有效行原来的 *x*（就是 ``原 x[grid.rows]``）；没插值过时原样返回。"""
+    if not grid.resampled:
+        return values
+    if grid.x[-1] > grid.x[0]:
+        return np.interp(x, grid.x, values)
+    return np.interp(x[::-1], grid.x[::-1], values[::-1])[::-1]
+
+
+# ── 按 x 裁行 ─────────────────────────────────
+def _as_float(value) -> float:
+    """实数转成浮点数；超出浮点范围的整数（如 ``10 ** 400``）按同号的无穷大，不漏出 OverflowError。"""
+    try:
+        return float(value)
+    except OverflowError:
+        return math.inf if value > 0 else -math.inf
+
+
+def _checked_span(span) -> tuple[float, float]:
+    """x 的范围 ``(起, 止)``：None 是全量，一端写 None 是那一侧不设限；返回两端（不设限的一侧是无穷）。"""
+    if span is None:
+        return -math.inf, math.inf
+    if not isinstance(span, (tuple, list)) or len(span) != 2 or not all(
+            end is None or _is_real_number(end) for end in span):
+        raise PlotlibTypeError('compute.span_type', value=span)
+    start, stop = (-math.inf if span[0] is None else _as_float(span[0]), math.inf if span[1] is None else _as_float(span[1]))
+    if math.isnan(start) or math.isnan(stop):
+        raise PlotlibValueError('compute.span_nan', value=span)
+    if start > stop:
+        raise PlotlibValueError('compute.span_order', start=start, stop=stop)
+    return start, stop
+
+
+def slice_x(values, *, x, span: Sequence[float | None] | None = None, offset: float = 0.0,
+            align: bool = True) -> np.ndarray:
+    """
+    按 x 裁出一段真实行：保留 ``x − offset`` 落在 *span* 里的行，两端都包含，行序不变，不插值。
+
+    不要求 x 单调：x 来回时（如正扫和反扫），落在范围里的几段都会保留。
+    范围两端按数据本身放宽一点点，吃掉浮点误差：典型点间隔（相邻 x 之差的中位数）的 1e-6，
+    x 数值很大时（如时间戳）不小于这一行 ``x − offset`` 的舍入误差。比如 ``linspace`` 生成的 x 上，
+    端点正好在某个点上时这个点照样保留；差出千分之一个间隔的点不会收进来。
+    x 不是有限值（NaN、无穷大）的行去掉；窗口里某个通道是 NaN 的行原样保留。
+    *offset* 是 NaN 或无穷大、窗口里没有点时得 0 行。超出浮点范围的整数（偏移或范围端点）按同号的无穷大处理。
+    用 `~plotlib.run_operation` 时登记名是 ``'slice_x'``，*offset* 可以按样品给 ``{样品号: 值}``，
+    比如用 `~plotlib.compute.point_offsets` 取各样品起始点的 x，让每个样品从自己的起点开始。
+
+    Parameters
+    ----------
+    values : array_like
+        二维数组（行 × 列）；一维数组当一列。
+    x : array_like or 'index'
+        一维实数数组，长度等于行数。写 ``'index'`` 时按行序号 0, 1, …（步长 1）。
+    span : tuple of (float or None), optional
+        区间 ``(起, 止)`` 与 x 同单位，按 ``x − offset`` 比较。一端为 None 时该侧不限，整个参数为 None 时保留所有有效 X 行。
+    offset : float, default: 0.0
+        先从 x 减去的数，比如这个样品的起点。
+    align : bool, default: True
+        为真时输出 ``x − offset`` ，使偏移参考点对齐到 0。否则输出原来的 x。
+
+    Returns
+    -------
+    numpy.ndarray
+        二维数组：第 0 列是新的 x，后面依次是各列在保留行上的值。一维输入也给两列。
+
+    Raises
+    ------
+    TypeError
+        *span* 不是 None 或两个数（None）；*offset* 不是实数（``bool``、复数、字符串都不算）；
+        *x* 是复数，或写成 ``'index'`` 以外的字符串。
+    ValueError
+        *span* 有 NaN 或起点大于终点；*x* 不是一维或长度不等于行数；*values* 不是一维或二维。
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from plotlib.operators import slice_x
+    >>> x = np.array([0.0, 1.0, 2.0, 3.0, 4.0])
+    >>> slice_x(x * 10, x=x, span=(0, 1), offset=2)              # 从 x = 2 起取 1 个单位，起点对齐到 0
+    array([[ 0., 20.],
+           [ 1., 30.]])
+    >>> slice_x(x * 10, x=x, span=(0, 1), offset=2, align=False)
+    array([[ 2., 20.],
+           [ 3., 30.]])
+    """
+    data, _ = _as_table(values, 'slice_x')
+    x = _as_x(x, data.shape[0], 'slice_x')
+    start, stop = _checked_span(span)
+    if not _is_real_number(offset):
+        raise PlotlibTypeError('compute.slice_offset', value=offset)
+    with np.errstate(invalid='ignore', over='ignore'):         # NaN、无穷大的偏移让全部行都不是有限值，得 0 行
+        shifted = x - _as_float(offset)
+        valid = np.isfinite(shifted)
+        tolerance = _span_tolerance(x, valid, _as_float(offset))
+        keep = valid & (shifted >= start - tolerance) & (shifted <= stop + tolerance)
+    new_x = shifted[keep] if align else x[keep]
+    return np.column_stack([new_x.astype(data.dtype), data[keep]])
+
+
+_SPAN_RTOL = 1e-6           # 范围端点按典型点间隔放宽的比例
+
+
+def _span_tolerance(x: np.ndarray, valid: np.ndarray, offset: float) -> np.ndarray:
+    """
+    每一行判断范围时两端各放宽多少，按数据本身算：``max(1e-6 × 典型点间隔, 4 × 机器精度 × 这一行 x 和偏移的数值量级)``。
+
+    典型点间隔是相邻有效 x 之差（取绝对值、去掉 0）的中位数，个别离群值撑不大它。前一项吃掉 ``linspace``
+    这类生成误差；后一项是这一行 ``x − offset`` 的舍入误差，照顾 x 数值很大（如时间戳）的情况，
+    按行算，离群的行不影响别的行。两项都远小于实际的点间隔。
+    """
+    with np.errstate(over='ignore', invalid='ignore'):
+        steps = np.abs(np.diff(x[valid]))
+    steps = steps[np.isfinite(steps) & (steps > 0)]
+    typical = float(np.median(steps)) if steps.size else 0.0
+    rounding = 4 * np.finfo(np.float64).eps * np.maximum(np.abs(x), abs(offset))
+    return np.maximum(_SPAN_RTOL * typical, rounding)
+
+
+# ── 重采样 ──────────────────────────────────
+_RESAMPLE_METHODS = ('linear', 'bin')
+_BIN_FACTORS = (1, 1.5, 2, 3, 4, 6, 8)      # 交叉验证的候选箱宽 = 基数 × 这些倍数，之后每次翻倍
+
+
+def resample(values, *, x, step: float | None = None, n: int | None = None,
+             span: Sequence[float | None] | None = None, method: str = 'linear', grid=None) -> np.ndarray:
+    """
+    把一个样品的各列重采样到递增的 X 网格上，结果行与网格点一一对应。
+
+    网格默认覆盖有效 x 的全部范围，*span* 可以限定一段（同 `slice_x` 的写法）。*n* 给点数，*step* 给步长
+    （从下界按整数倍取点，最后一点只差浮点误差时也算在内），只能给一个；都不给时：
+
+    - ``'linear'``：步长取有效 x 间隔（去掉 0）的中位数，取 12 位有效数字，免得 ``linspace`` 差值的浮点误差进网格；
+    - ``'bin'``：箱宽用留一交叉验证选。候选是上面的基数乘以 1、1.5、2、3、4、6、8，之后每次翻倍，最大到至少分成
+      2 个箱；每个点用同箱其余点的平均去预测它，能预测的点不到一半的候选不算；每列选误差最小的，几列取最窄的。
+      噪声前后相关时会选得偏窄，嫌不够平滑就显式给 *step*。
+
+    两种方法：
+
+    - ``'linear'``：y 当作 x 的函数，各列用自己的有效点线性插值。相邻 x 完全相同的行先合并，y 取有限值的平均；
+      合并后 x 要严格单调（递增递减都行）。某列两个相邻有效点在原表里隔着别的行（这一列缺测，或 x 不是有限值）时，
+      两点之间的网格点为 NaN，不跨过缺测插值。
+    - ``'bin'``：网格点 g 管 ``[g − h/2, g + h/2)``，h 是网格间隔；落进来的真实点各列取有限值的平均，空箱为 NaN。
+      不看行序、不要求单调，适合有抖动的单程数据；一个样品里有往返两支时会混在一起平均，先分段再用。
+
+    线性插值不外推，网格超出有效点范围时信号为 NaN。网格点和 x 的端点、有效点只差浮点误差时按落在上面算
+    （容差同 `slice_x`，按数据本身算），比如 ``3 × 0.1 = 0.30000000000000004`` 仍取 x = 0.3 那一点。
+    用 `~plotlib.run_operation` 时登记名是 ``'resample'``，
+    各样品共用一个网格：默认范围取全部样品 x 的并集，默认步长、箱宽在全部样品里取最小的。
+
+    Parameters
+    ----------
+    values : array_like
+        二维数组（行 × 列）；一维数组当一列。
+    x : array_like or 'index'
+        一维实数数组，长度等于行数。写 ``'index'`` 时按行序号 0, 1, …（步长 1）。不是有限值的行不用。
+    step : float, optional
+        网格步长（分箱时就是箱宽），正的有限实数。
+    n : int, optional
+        网格点数，至少 2；范围只有一个点时不能给。
+    span : tuple of (float or None), optional
+        网格的范围 ``(起, 止)``，一端写 None 时那一端取有效 x 的最小或最大值。None 时取有效 x 的全部范围。
+        若填入一端、自动补齐另一端后起点大于终点，网格为空，结果为 0 行。
+    method : {'linear', 'bin'}, default: 'linear'
+        线性插值或分箱平均。
+    grid : array_like, optional
+        直接给网格：一维、有限、严格递增，空的时结果 0 行；分箱时还要等距，箱宽就是网格间隔，
+        只有一个点时要给 *step* 当箱宽。显式网格不使用 *n*、*span* 生成点，仍会校验 *n*、*step*，两者只能给一个。
+        *step* 仅在分箱且网格只有一个点时决定箱宽。
+        `~plotlib.run_operation` 按全部样品算好后经这里传入。
+
+    Returns
+    -------
+    numpy.ndarray
+        二维数组：第 0 列是网格，后面依次是各列重采样的值。
+
+    Raises
+    ------
+    TypeError
+        *step* 不是实数；*n* 不是整数（``bool`` 不算）；*span* 写法不对；*x* 是复数或写成 ``'index'`` 以外的字符串。
+    ValueError
+        *step* 不是正的有限值；*n* 小于 2；*step*、*n* 都给了；范围只有一个点却给了 *n*；
+        网格点数多到浮点数表示不了；*method* 不认识；*grid* 不合要求；
+        *span* 有 NaN 或起点大于终点；没有有效的 x；默认步长或箱宽定不出来；``'linear'`` 时合并后的 x 不严格单调
+        （报错带上最大回撤占 x 范围的比例，供判断是噪声抖动还是往返扫描）；*x* 形状不对；*values* 不是一维或二维。
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from plotlib.operators import resample
+    >>> x = np.array([0.0, 1.0, 3.0])
+    >>> resample(x * 2, x=x, step=1)                  # 3 → 6 之间按直线补上 x = 2
+    array([[0., 0.],
+           [1., 2.],
+           [2., 4.],
+           [3., 6.]])
+    >>> resample([1.0, 3.0, 5.0, 7.0], x=[0.0, 0.2, 1.0, 1.1], step=1, method='bin')
+    array([[0., 2.],
+           [1., 6.]])
+    >>> resample([10., 20., 30., 40.], x=[0., 0.5, 1., 2.], grid=[0., 1., 2.], step=0.5, method='bin')
+    array([[ 0., 10.],
+           [ 1., 25.],
+           [ 2., 40.]])
+    >>> resample([1., 2.], x=[0., 1.], span=(None, -1.), method='bin').shape
+    (0, 2)
+    """
+    data, _ = _as_table(values, 'resample')
+    x = _as_x(x, data.shape[0], 'resample')
+    if method not in _RESAMPLE_METHODS:
+        raise PlotlibValueError('compute.resample_method', value=method, choices=', '.join(map(repr, _RESAMPLE_METHODS)))
+    step = _checked_resample_step(step, n)
+    if grid is None:
+        grid, step = _resample_grid([x], [data], step, n, span, method)
+    else:
+        grid = _checked_resample_grid(grid, method)
+    if method == 'linear':
+        result = _resample_linear(data, x, grid)
+    elif grid.size == 0:                                        # 范围和数据不重叠：0 行
+        result = np.full((0, data.shape[1]), np.nan, dtype=data.dtype)
+    else:
+        result = _resample_bin(data, x, grid, _bin_width(grid, step))
+    return np.column_stack([grid.astype(result.dtype), result])
+
+
+def _resample_prepare(xs: Sequence[np.ndarray], tables: Sequence[np.ndarray], params: dict) -> dict:
+    """
+    登记的 ``'resample'`` 的跨样品准备：按全部样品算一个共用网格交给每个样品；调用时自己给了 *grid* 就不算。
+
+    分箱的网格只有一个点时，箱宽定不出来，把选出的箱宽当 *step* 一起交下去。
+    """
+    if params.get('grid') is not None:
+        return {}
+    method = params.get('method', 'linear')
+    if method not in _RESAMPLE_METHODS:
+        raise PlotlibValueError('compute.resample_method', value=method, choices=', '.join(map(repr, _RESAMPLE_METHODS)))
+    step = _checked_resample_step(params.get('step'), params.get('n'))
+    grid, width = _resample_grid(xs, tables, step, params.get('n'), params.get('span'), method)
+    if method == 'bin' and grid.size == 1:
+        return {'grid': grid, 'step': width}
+    return {'grid': grid}
+
+
+def _checked_resample_step(step, n) -> float | None:
+    """检查 *step*、*n*：只能给一个；*step* 是正的有限实数，*n* 是至少 2 的整数。返回浮点的步长或 None。"""
+    if step is not None and n is not None:
+        raise PlotlibValueError('compute.resample_step_n')
+    if n is not None:
+        if not _is_index(n):
+            raise PlotlibTypeError('compute.resample_n', value=n)
+        if n < 2:
+            raise PlotlibValueError('compute.resample_n', value=n)
+    if step is None:
+        return None
+    if not _is_real_number(step):
+        raise PlotlibTypeError('compute.resample_step', value=step)
+    if not (_is_finite(step) and step > 0):
+        raise PlotlibValueError('compute.resample_step', value=step)
+    return float(step)
+
+
+def _checked_resample_grid(grid, method: str) -> np.ndarray:
+    """直接给的网格：一维、有限、严格递增（空的也行，结果 0 行）；分箱时还要等距。"""
+    values = np.asarray(grid)
+    if (values.ndim != 1 or np.iscomplexobj(values) or values.dtype.kind not in 'iuf'
+            or not np.isfinite(values).all()):
+        raise PlotlibValueError('compute.resample_grid', value=grid)
+    values = values.astype(np.float64)
+    with np.errstate(over='ignore', invalid='ignore'):          # 跨度超出浮点范围时差值是无穷，照样算递增
+        gaps = np.diff(values)
+    if (gaps <= 0).any():
+        raise PlotlibValueError('compute.resample_grid', value=grid)
+    if method == 'bin' and values.size > 2:
+        gaps = np.diff(values / 2)                              # 减半再差：跨度超出浮点范围也不溢出，比例不变
+        if np.abs(gaps - gaps.mean()).max() > _UNIFORM_RTOL * gaps.mean():
+            raise PlotlibValueError('compute.resample_grid', value=grid)
+    return values
+
+
+def _resample_grid(xs: Sequence[np.ndarray], tables: Sequence[np.ndarray], step: float | None, n: int | None,
+                   span, method: str) -> tuple[np.ndarray, float | None]:
+    """
+    几个样品共用的网格：范围默认取有效 x 的并集；给 *n*、*step* 照用，否则默认步长或交叉验证的箱宽取最小的。
+
+    返回 ``(网格, 步长)``，步长是实际用的（给了 *n* 时为 None）。范围只有一个点时网格只有一个点，不能给 *n*。
+    """
+    start, stop = _checked_span(span)
+    finite = [x[np.isfinite(x)] for x in xs]
+    if not any(values.size for values in finite):
+        raise PlotlibValueError('compute.resample_no_x')
+    low = start if math.isfinite(start) else min(float(values.min()) for values in finite if values.size)
+    high = stop if math.isfinite(stop) else max(float(values.max()) for values in finite if values.size)
+    if low > high:                                              # 范围和数据不重叠：网格是空的
+        return np.empty(0), step
+    if n is not None:
+        if low == high:                                         # n 个点挤在一处，网格不再严格递增
+            raise PlotlibValueError('compute.resample_n_point', value=low, n=n)
+        t = np.arange(n) / (n - 1)
+        return low * (1 - t) + high * t, None                   # 不用 linspace：high − low 可能溢出
+    if step is None:
+        base = min((value for value in (_typical_step(values) for values in finite) if value > 0), default=0.0)
+        if base <= 0:
+            raise PlotlibValueError('compute.resample_step_auto')
+        base = float(f'{base:.12g}')                            # 自动步长取 12 位有效数字：linspace 的差值误差不进网格
+        step = base if method == 'linear' else _cv_width(xs, tables, base, low, high)
+    steps = float(_scaled_offset(high, low, step))
+    if not math.isfinite(steps + 1):
+        raise PlotlibValueError('compute.resample_count', step=step, low=low, high=high)
+    count = int(math.floor(steps + _SPAN_RTOL)) + 1             # 末点只差浮点误差时也算在内
+    with np.errstate(over='ignore', invalid='ignore'):
+        grid = low + step * np.arange(count)
+        if not np.isfinite(grid).all():                         # step × k 溢出：减半算再翻倍（乘除 2 不丢精度）
+            grid = (low / 2 + step / 2 * np.arange(count)) * 2
+    return grid, step
+
+
+def _scaled_offset(x, low: float, width: float):
+    """``(x − low) / width``；差值溢出成无穷时（跨度超出浮点范围）改成先除再减。和 *x* 同形。"""
+    with np.errstate(over='ignore', invalid='ignore'):
+        offset = np.subtract(x, low) / width
+        far = np.isinf(offset) & np.isfinite(x)
+        if np.any(far):
+            offset = np.where(far, np.divide(x, width) - low / width, offset)
+    return offset
+
+
+def _typical_step(x: np.ndarray) -> float:
+    """有效 x 的典型间隔：相邻差的绝对值去掉 0 后的中位数；不到两个不同的值时为 0。"""
+    with np.errstate(over='ignore', invalid='ignore'):
+        steps = np.abs(np.diff(x))
+    steps = np.sort(steps[np.isfinite(steps) & (steps > 0)])
+    if not steps.size:
+        return 0.0
+    middle = steps.size // 2                                    # 中位数；偶数个时两数各取一半再加，极大的间隔也不溢出
+    return float(steps[middle]) if steps.size % 2 else float(steps[middle - 1] / 2 + steps[middle] / 2)
+
+
+def _bin_width(grid: np.ndarray, step: float | None) -> float:
+    """
+    分箱的箱宽：网格至少两个点时就是网格间隔（取平均），*step* 不再使用——箱号按网格间隔对应到网格点，
+    两者不一致会把数据放到别的网格点上；只有一个网格点时用 *step*，没给就报错。
+    """
+    if grid.size >= 2:
+        return float(_scaled_offset(grid[-1], float(grid[0]), grid.size - 1))
+    if step is None:
+        raise PlotlibValueError('compute.resample_grid', value=grid.tolist())
+    return step
+
+
+def _resample_linear(data: np.ndarray, x: np.ndarray, grid: np.ndarray) -> np.ndarray:
+    """线性模式：相邻相同 x 合并取平均，合并后严格单调，各列插值，原表行号不相邻的两点之间不插值。"""
+    out = np.full((grid.size, data.shape[1]), np.nan, dtype=data.dtype)
+    rows = np.flatnonzero(np.isfinite(x))
+    if rows.size == 0 or grid.size == 0:
+        return out
+    xs = x[rows]
+    starts = np.flatnonzero(np.r_[True, xs[1:] != xs[:-1]])     # 相邻相同 x 合成一段
+    ends = np.r_[starts[1:], xs.size]
+    run_x, first, last = xs[starts], rows[starts], rows[ends - 1]
+    if run_x.size >= 2:
+        with np.errstate(over='ignore'):                        # 跨度超出浮点范围时差值是无穷，符号照样对
+            steps = np.diff(run_x)
+        if not ((steps > 0).all() or (steps < 0).all()):
+            raise PlotlibValueError('compute.resample_x_monotonic', ratio=_retreat_ratio(run_x))
+    flip = run_x.size >= 2 and run_x[-1] < run_x[0]
+    # 判断网格点在不在 x 范围里、是不是正好落在有效点上时留一点容差（同 slice_x，按数据本身算），
+    # 免得 3 × 0.1 = 0.30000000000000004 这样的浮点误差把端点上的网格点算成范围外
+    tolerance = np.maximum(_SPAN_RTOL * _typical_step(xs), 4 * np.finfo(np.float64).eps * np.abs(grid))
+    for column in range(data.shape[1]):
+        y = data[rows, column]
+        ok = np.isfinite(y)
+        sums = np.add.reduceat(np.where(ok, y, 0), starts)
+        counts = np.add.reduceat(ok.astype(np.int64), starts)
+        valid = counts > 0
+        if not valid.any():
+            continue
+        vx, vy = run_x[valid], sums[valid] / counts[valid]
+        broken = first[valid][1:] - last[valid][:-1] > 1        # 相邻两段在原表里隔着别的行（行序方向）
+        if flip:
+            vx, vy, broken = vx[::-1], vy[::-1], broken[::-1]
+        near = (grid >= vx[0] - tolerance) & (grid <= vx[-1] + tolerance)
+        spot = np.clip(grid, vx[0], vx[-1])
+        values = np.full(grid.shape, np.nan, dtype=out.dtype)
+        values[near] = np.interp(spot[near], vx, vy)
+        if broken.any():                                        # 断口里的网格点（不在有效点上）不插值
+            left = np.clip(np.searchsorted(vx, spot, side='right') - 1, 0, vx.size - 2)
+            on_point = ((np.abs(grid - vx[left]) <= tolerance) | (np.abs(grid - vx[left + 1]) <= tolerance))
+            values[near & broken[left] & ~on_point] = np.nan
+        out[:, column] = values
+    return out
+
+
+def _retreat_ratio(x: np.ndarray) -> float:
+    """最大回撤占 x 范围的比例：沿递增方向记历史最高、沿递减方向记历史最低，两个方向的最大回撤取小的。"""
+    up = float(np.max(np.maximum.accumulate(x) - x))
+    down = float(np.max(x - np.minimum.accumulate(x)))
+    width = float(x.max() - x.min())
+    return min(up, down) / width if width > 0 else 0.0
+
+
+def _bin_position(x: np.ndarray, low: float, width: float) -> np.ndarray:
+    """每个 x 落进第几个箱（浮点，还没取整）：箱 k 是 ``[low + k·h − h/2, low + k·h + h/2)``。"""
+    return np.floor(_scaled_offset(x, low, width) + 0.5)
+
+
+def _resample_bin(data: np.ndarray, x: np.ndarray, grid: np.ndarray, width: float) -> np.ndarray:
+    """分箱模式：落进每个箱的真实点各列取有限值的平均，空箱 NaN。"""
+    out = np.full((grid.size, data.shape[1]), np.nan, dtype=data.dtype)
+    if grid.size == 0:
+        return out
+    with np.errstate(invalid='ignore'):                         # x 不是有限值时箱号是 NaN，下面不算它
+        position = _bin_position(x, float(grid[0]), width)
+        inside = np.isfinite(x) & (position >= 0) & (position < grid.size)
+    index = np.where(inside, position, 0).astype(np.int64)      # 先筛掉网格外的再取整：极大的 x 转整数会溢出
+    for column in range(data.shape[1]):
+        y = data[:, column]
+        use = inside & np.isfinite(y)
+        counts = np.bincount(index[use], minlength=grid.size)
+        sums = np.bincount(index[use], weights=np.real(y[use]), minlength=grid.size).astype(data.dtype)
+        if np.iscomplexobj(data):
+            sums = sums + 1j * np.bincount(index[use], weights=np.imag(y[use]), minlength=grid.size)
+        with np.errstate(invalid='ignore', divide='ignore'):
+            out[:, column] = np.where(counts > 0, sums / np.maximum(counts, 1), np.nan)
+    return out
+
+
+def _cv_width(xs: Sequence[np.ndarray], tables: Sequence[np.ndarray], base: float, low: float, high: float) -> float:
+    """留一交叉验证选箱宽：每个样品的每一列各选误差最小的候选，取最窄的；一列也选不出时报错。"""
+    candidates = _bin_candidates(base, high / 2 - low / 2)    # 先减半再相减：跨度超出浮点范围也不溢出成无穷
+    chosen = []
+    for x, table in zip(xs, tables):
+        for column in range(table.shape[1]):
+            use = np.isfinite(x) & np.isfinite(table[:, column]) & (x >= low) & (x <= high)
+            if use.sum() >= 2:
+                best = _best_width(x[use], table[use, column], candidates, low)
+                if best is not None:
+                    chosen.append(best)
+    if not chosen:
+        raise PlotlibValueError('compute.resample_bin_width')
+    return min(chosen)
+
+
+def _bin_candidates(base: float, limit: float) -> list[float]:
+    """候选箱宽：基数乘以 1、1.5、2、3、4、6、8，之后每次翻倍，不超过 *limit*（至少分成 2 个箱）；一个也没有时只有基数。"""
+    found, k = [], 0
+    while True:
+        factor = _BIN_FACTORS[k] if k < len(_BIN_FACTORS) else _BIN_FACTORS[-1] * 2.0 ** (k - len(_BIN_FACTORS) + 1)
+        if base * factor > limit:
+            return found or [base]
+        found.append(base * factor)
+        k += 1
+
+
+def _best_width(x: np.ndarray, y: np.ndarray, candidates: Sequence[float], low: float) -> float | None:
+    """一列数据的最佳箱宽：同箱其余点的平均预测每个点，能预测的点不到一半的候选不算，取误差最小的。"""
+    best, best_error = None, math.inf
+    for width in candidates:
+        # 箱号按值编成 0、1、2……：窄箱宽配大跨度时箱号可能超出 int64，不直接转整数
+        index = np.unique(_bin_position(x, low, width), return_inverse=True)[1].ravel()
+        counts = np.bincount(index)
+        sums = np.bincount(index, weights=np.real(y)) + (1j * np.bincount(index, weights=np.imag(y))
+                                                         if np.iscomplexobj(y) else 0)
+        size = counts[index]
+        predictable = size >= 2
+        if predictable.sum() * 2 < x.size:
+            continue
+        guess = (sums[index][predictable] - y[predictable]) / (size[predictable] - 1)
+        error = float(np.mean(np.abs(y[predictable] - guess) ** 2))
+        if error < best_error:
+            best, best_error = width, error
+    return best
+
+
 # ── 滤波 ──────────────────────────────────────
 _FILTER_KINDS = ('lowpass', 'highpass', 'bandpass')
 _FILTER_MAX_ORDER = 10
-_UNIFORM_RTOL = 1e-6        # 相邻 x 的间隔和平均间隔差得比这小时算等距，直接滤波、不插值
 
 
 def butterworth(values, *, x, kind: str = 'lowpass', cutoff: float | np.floating | Sequence[float] | np.ndarray,
@@ -649,8 +1226,8 @@ def butterworth(values, *, x, kind: str = 'lowpass', cutoff: float | np.floating
     截止频率按 X 的单位换算。X 以秒计时频率用 Hz，以毫秒计时频率用 kHz。
 
     每列只用 x 和 y 都有限的行，其余行结果为 NaN；有效点不到 2 个的列整列为 NaN。
-    采样间隔取有效 x 的平均间隔；间隔不均匀（相对差超过 1e-6）时，先线性插值到同样点数的等距网格，
-    滤完再插值回原来的 x。插值会带来误差，信号每个周期的点数越少误差越大。复数的实部、虚部分开滤。
+    采样间隔取有效 x 的平均间隔；间隔不均匀（相对差超过 1e-6）时，
+    先线性插值到同样点数的等距网格（见 `uniform_grid`），滤完再插值回原来的 x。插值会带来误差，信号每个周期的点数越少误差越大。复数的实部、虚部分开滤。
 
     Parameters
     ----------
@@ -705,14 +1282,14 @@ def butterworth(values, *, x, kind: str = 'lowpass', cutoff: float | np.floating
         raise PlotlibValueError('compute.filter_order', value=order, limit=_FILTER_MAX_ORDER)
     data, flat = _as_table(values, 'butterworth')
     x = _as_x(x, data.shape[0], 'butterworth')
-    steps = np.diff(x[np.isfinite(x)])                          # 先去掉无效值再看相邻：隔着无效值折返也算
-    if steps.size and not ((steps > 0).all() or (steps < 0).all()):
+    if not _strictly_monotonic(x):
         raise PlotlibValueError('compute.filter_x_monotonic')
     result = np.full(data.shape, np.nan, dtype=np.result_type(data.dtype, np.float64))
     for column in range(data.shape[1]):
-        valid = np.isfinite(data[:, column]) & np.isfinite(x)
-        if valid.sum() >= 2:
-            result[valid, column] = _butterworth_column(data[valid, column], x[valid], kind, edges, int(order))
+        grid = _uniform_grid(data[:, column], x)
+        if grid.rows.shape[0] >= 2:
+            filtered = _butterworth_grid(grid, kind, edges, int(order))
+            result[grid.rows, column] = _back_to_rows(grid, filtered, x[grid.rows])
     return result[:, 0] if flat else result
 
 
@@ -732,29 +1309,21 @@ def _filter_edges(kind: str, cutoff) -> tuple[float, ...]:
     return tuple(float(edge) for edge in edges)
 
 
-def _butterworth_column(y: np.ndarray, x: np.ndarray, kind: str, edges: tuple[float, ...],
-                        order: int) -> np.ndarray:
-    """一列有效数据的滤波：x 严格单调、至少 2 个点；不等距时插值到等距网格滤完再插回。"""
+def _butterworth_grid(grid: UniformGrid, kind: str, edges: tuple[float, ...], order: int) -> np.ndarray:
+    """一列等距网格上的滤波（至少 2 个点），返回网格上的结果。"""
     from scipy import signal                                    # 用到时才导入，不拖慢 import plotlib
-    count = y.shape[0]
+    count = grid.x.shape[0]
     with np.errstate(over='ignore'):                            # 跨度真超出浮点范围时间隔是无穷，奈奎斯特频率为 0
-        step = x[-1] / (count - 1) - x[0] / (count - 1)         # 平均间隔，x 递减时为负；先除再减，跨度接近上限也不溢出
-        gaps = np.diff(x)
+        step = grid.x[-1] / (count - 1) - grid.x[0] / (count - 1)   # 网格间隔，先除再减，跨度接近上限也不溢出
     nyquist = 0.5 / abs(step)
     if max(edges) >= nyquist:
         raise PlotlibValueError('compute.filter_nyquist', value=max(edges), nyquist=nyquist)
     sos = signal.butter(order, [edge / nyquist for edge in edges] if len(edges) == 2 else edges[0] / nyquist,
                         btype=kind, output='sos')
-    uniform = np.abs(gaps - step).max() <= _UNIFORM_RTOL * abs(step)
-    if not uniform and step < 0:                                # 插值要 x 递增：倒过来算完再倒回去
-        return _butterworth_column(y[::-1], x[::-1], kind, edges, order)[::-1]
-    grid = x if uniform else x[0] + step * np.arange(count)
-    grid[-1] = x[-1]                                            # 末点对齐，插回时不越界
     try:
-        filtered = signal.sosfiltfilt(sos, y if uniform else np.interp(grid, x, y), padlen=count - 1)
+        return signal.sosfiltfilt(sos, grid.y, padlen=count - 1)
     except np.linalg.LinAlgError:                               # 截止频率只有奈奎斯特频率的 1e-9 左右时，初值的方程奇异
         raise PlotlibValueError('compute.filter_unstable', value=min(edges), nyquist=nyquist) from None
-    return filtered if uniform else np.interp(x, grid, filtered)
 
 
 # ── 起始点检测 ──────────────────────────────────
@@ -798,7 +1367,7 @@ class OnsetDetails:
     detected : float
         检测点的 x（精修之前）；``'aic'`` 是粗定点。找不到为 NaN。
     onset : float
-        起始点的 x，和 `onset` 的结果相同；找不到为 NaN。
+        起始点的 x，和 `onset` 的结果相同，是真实数据点（不等距时可能不在网格上）；找不到为 NaN。
     """
     algorithm: str
     x: np.ndarray
@@ -858,7 +1427,9 @@ def onset(values, *, x, algorithm: str = 'integral', direction: str = 'both', ba
     变化是慢慢弯起来时，外推起始点比曲线刚开始弯的地方晚一点，``'integral'`` 默认再和往回走的点取中点（见 *locate*）。
 
     长度类参数（*baseline*、*smooth*、*hold*、*window*）都用 x 的单位，内部按平均采样间隔换算成点数。
-    每列只用 X 和 Y 都有限的行。采样不等间距时先线性插值到等距网格，起始点坐标取自实际用于判定的网格。
+    每列只用 X 和 Y 都有限的行。采样不等间距时先线性插值到等距网格（见 `uniform_grid`）再判定，起点换成 x 离网格起点最近的
+    真实数据点，和网格起点相差不到一个点距；等距时网格就是原始数据，不插值。登记的计算 ``onset``
+    每列给出这个点的行号、x、y 三列，行号从 0 数，跳过的非有限行也算在内。
     有效点不到 16 个或信号为常数时返回 NaN。
     方向按行序：「向上」是数值沿行序变大。不用随机数，同样的输入总得到同样的结果。
 
@@ -869,7 +1440,7 @@ def onset(values, *, x, algorithm: str = 'integral', direction: str = 'both', ba
     x : array_like or 'index'
         一维实数数组，长度等于行数；有限值要严格单调（递增或递减都行）。
         写 ``'index'`` 时用剔除缺测前的零基行序号作为 X，长度类参数以点计。
-        结果沿用该坐标。中间缺测引起重采样时，结果可落在相邻行序号之间。
+        结果沿用该坐标，取自输入里的真实数据点；中间缺测引起重采样时也映射回最近的有效行。
     algorithm : {'integral', 'threshold', 'aic', 'wavelet'}, default: 'integral'
         见上。只校验所选算法用到的参数。
     direction : {'both', 'up', 'down'}, default: 'both'
@@ -912,7 +1483,7 @@ def onset(values, *, x, algorithm: str = 'integral', direction: str = 'both', ba
     Returns
     -------
     numpy.ndarray
-        形状 ``(1, 列数)``，每列一个起点的 x；一维输入得形状 ``(1,)``。
+        形状 ``(1, 列数)``，每列一个起点的 x，取自输入里的真实数据点；一维输入得形状 ``(1,)``。
 
     Raises
     ------
@@ -943,10 +1514,42 @@ def onset(values, *, x, algorithm: str = 'integral', direction: str = 'both', ba
     data, flat, x = _onset_inputs(values, x, 'onset')
     result = np.full((1, data.shape[1]), np.nan)
     for column in range(data.shape[1]):
-        grid, _, found = _onset_column(data[:, column], x, settings)
-        if found.onset is not None:
-            result[0, column] = grid[found.onset]
+        row = _onset_row(data[:, column], x, settings)
+        if row is not None:
+            result[0, column] = x[row]
     return result[:, 0] if flat else result
+
+
+def _onset_points(values, *, x, algorithm: str = 'integral', direction: str = 'both', baseline: float | None = None,
+                  smooth: float | None = None, h: float | None = None, feature: str = 'value',
+                  hold: float | None = None, window: float | None = None, quiet: float = 1.0, threshold: float = 5.0,
+                  locate: str = 'departure', wavelet: str = 'sym4', levels: int | np.integer = 6) -> np.ndarray:
+    """登记的起始点检测用的算子：每个输入列给出起点所在的行号、x、y 三列，按列交错排，形状 ``(1, 3 × 列数)``；
+    行号从 0 数，跳过的非有限行也算；未检出时三列都是 NaN（参数同 `onset`）。"""
+    settings = _onset_settings(algorithm=algorithm, direction=direction, baseline=baseline, smooth=smooth, h=h,
+                               feature=feature, hold=hold, window=window, quiet=quiet, threshold=threshold,
+                               locate=locate, wavelet=wavelet, levels=levels)
+    data, _, x = _onset_inputs(values, x, 'onset')
+    result = np.full((1, data.shape[1] * 3), np.nan)
+    for column in range(data.shape[1]):
+        row = _onset_row(data[:, column], x, settings)
+        if row is not None:
+            result[0, 3 * column:3 * column + 3] = (row, x[row], data[row, column])
+    return result
+
+
+def _onset_row(y: np.ndarray, x: np.ndarray, settings: dict) -> int | None:
+    """一列的起点所在的原始行号；没找到为 None。判定在等距网格上做：x 等距时网格就是有效行，
+    不等距时取 x 离网格起点最近的有效行（网格第 k 点不是原始第 k 行）。"""
+    grid, _, found = _onset_column(y, x, settings)
+    return None if found.onset is None else _nearest_row(y, x, grid[found.onset])
+
+
+def _nearest_row(y: np.ndarray, x: np.ndarray, at: float) -> int:
+    """x、y 都有限的行里，x 离 *at* 最近的那一行的原始行号（一样近时取前一行）。"""
+    valid = np.flatnonzero(np.isfinite(y) & np.isfinite(x))
+    with np.errstate(over='ignore'):                            # 两端的 x 接近浮点上限时差值可能溢出成无穷
+        return int(valid[np.argmin(np.abs(x[valid] - at))])
 
 
 def onset_details(values, *, x, algorithm: str = 'integral', direction: str = 'both', baseline: float | None = None,
@@ -1007,9 +1610,10 @@ def onset_details(values, *, x, algorithm: str = 'integral', direction: str = 'b
     # 安静段是半开区间，止于下一个点；给的安静段比记录还长时止于最后一个点
     quiet_x = ((at(found.quiet[0]), at(min(found.quiet[1], grid.shape[0] - 1))) if found.quiet is not None
                else (np.nan, np.nan))
+    onset_x = np.nan if found.onset is None else float(x[_nearest_row(data[:, 0], x, grid[found.onset])])
     return OnsetDetails(algorithm=settings['algorithm'], x=grid, y=signal, feature=found.feature, quiet=quiet_x,
                         level=float(found.level), band=(float(found.band[0]), float(found.band[1])),
-                        detected=at(found.detected), onset=at(found.onset))
+                        detected=at(found.detected), onset=onset_x)
 
 
 def _onset_settings(*, algorithm, direction, baseline, smooth, h, feature='value', hold=None, window=None, quiet=1.0,
@@ -1080,29 +1684,9 @@ def _onset_inputs(values, x, name: str) -> tuple[np.ndarray, bool, np.ndarray]:
     if np.iscomplexobj(data):
         raise PlotlibTypeError('compute.onset_complex')
     x = _as_x(x, data.shape[0], name)
-    steps = np.diff(x[np.isfinite(x)])
-    if steps.size and not ((steps > 0).all() or (steps < 0).all()):
+    if not _strictly_monotonic(x):
         raise PlotlibValueError('compute.onset_x_monotonic')
     return data.astype(np.float64), flat, x
-
-
-def _onset_grid(y: np.ndarray, x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """x 和 y 都有限的行；间隔不均匀时线性插值到同样点数的等距网格（行序不变）。"""
-    valid = np.isfinite(y) & np.isfinite(x)
-    y, x = y[valid], x[valid]
-    count = y.shape[0]
-    if count < 2:
-        return x, y
-    with np.errstate(over='ignore'):                            # 相邻两点的跨度真超出浮点范围时为无穷，按不等距处理
-        step = x[-1] / (count - 1) - x[0] / (count - 1)         # 先除再减，跨度接近浮点上限也不溢出
-        gaps = np.diff(x)
-    if np.abs(gaps - step).max() <= _UNIFORM_RTOL * abs(step):
-        return x, y
-    grid = x[0] + step * np.arange(count)
-    grid[-1] = x[-1]
-    if step > 0:
-        return grid, np.interp(grid, x, y)
-    return grid, np.interp(grid[::-1], x[::-1], y[::-1])[::-1]
 
 
 def _onset_column(y: np.ndarray, x: np.ndarray, settings: dict) -> tuple[np.ndarray, np.ndarray, _Found]:
@@ -1111,7 +1695,8 @@ def _onset_column(y: np.ndarray, x: np.ndarray, settings: dict) -> tuple[np.ndar
     判定在幅值缩放到 1 以内的信号上做，平方、方差、对数不会上溢或下溢；乘的是 2 的整数次幂，浮点运算逐位等比，
     幅值正常时结果和不缩放完全相同。判定给出的特征曲线、基线和阈值带再换回原信号的单位。
     """
-    grid, signal = _onset_grid(y, x)
+    found_grid = _uniform_grid(y, x)
+    grid, signal = found_grid.x, found_grid.y
     count = signal.shape[0]
     if count < _ONSET_MIN_POINTS or signal.min() == signal.max():
         return grid, signal, _Found(feature=np.full(count, np.nan))

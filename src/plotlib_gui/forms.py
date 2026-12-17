@@ -43,9 +43,9 @@ from plotlib.plot_spec import (AxisStyle, BarStyle, ColorbarStyle, CurveKind, Fi
 
 from .errors import DesktopValueError
 from .requests import (BarRequest, ComputeRequest, CurveRequest, FormulaRowsStep, FormulaStep, OperationStep,
-                       PlotAppearanceSettings)
+                       PerSampleValues, PlotAppearanceSettings, PointOffsets)
 from .view_types import (AppearanceValues, AxisValues, BarFormValues, BarSeriesStyleEntry, BarStyleValues,
-                         ColorbarValues, ComputeFormValues, CurveFormValues, FormulaComputeValues,
+                         ColorbarValues, ComputeFormValues, ComputeParameterValue, CurveFormValues, FormulaComputeValues,
                          FormulaRowsComputeValues, OperationComputeValues, FigureEditPatchValues, FigureKindValue, FigureRefValues,
                          LayerValues, ScatterMapValues)
 
@@ -280,8 +280,7 @@ def compute_request(values: ComputeFormValues) -> ComputeRequest:
     computed: OperationStep | FormulaStep | FormulaRowsStep
     if step['kind'] == 'operation':
         computed = OperationStep(name=step['name'], channels=tuple(step['channels']), x=step['x'],
-                                 params=tuple((name, tuple(value) if isinstance(value, list) else value)
-                                              for name, value in step['params'].items()))
+                                 params=tuple((name, _step_param(name, value)) for name, value in step['params'].items()))
     elif step['kind'] == 'formula':
         each = step.get('each')
         computed = FormulaStep(text=step['text'], each=None if each is None else tuple(each))
@@ -304,8 +303,7 @@ def compute_values(request: ComputeRequest) -> ComputeFormValues:
     form_step: OperationComputeValues | FormulaComputeValues | FormulaRowsComputeValues
     if isinstance(step, OperationStep):
         form_step = {'kind': 'operation', 'name': step.name, 'channels': list(step.channels), 'x': step.x,
-                     'params': {name: list(value) if isinstance(value, tuple) else value
-                                for name, value in step.params}}
+                     'params': {name: _form_param(value) for name, value in step.params}}
     elif isinstance(step, FormulaStep):
         form_step = {'kind': 'formula', 'text': step.text}
         if step.each is not None:
@@ -315,6 +313,42 @@ def compute_values(request: ComputeRequest) -> ComputeFormValues:
                      'each': None if step.each is None else list(step.each)}
     return {'dataset': request.dataset_id, 'samples': None if request.samples is None else list(request.samples),
             'step': form_step, 'title': request.title}
+
+
+def _step_param(name: str, value: ComputeParameterValue) -> Any:
+    """表单里的一个计算参数 → 设置里的值：列表存成元组；裁行偏移的两种字典换成 `PointOffsets`、`PerSampleValues`。"""
+    if isinstance(value, list):
+        return tuple(value)
+    if not isinstance(value, dict):
+        return value
+    kind = value.get('kind')
+    if kind == 'points' and {'dataset', 'channel'} <= value.keys():
+        return PointOffsets(dataset_id=value['dataset'], channel=value['channel'])     # type: ignore[typeddict-item]
+    if kind == 'by_sample' and 'values' in value:
+        source = value.get('source')                    # 快照的来源只用于显示，写法同从点结果取
+        if source is not None:
+            source = _step_param(name, source)          # type: ignore[arg-type]
+            if not isinstance(source, PointOffsets):
+                raise DesktopValueError('error.form.option_invalid', field=f'OperationComputeValues.params.{name}',
+                                        value=value, choices="{'kind': 'points', 'dataset', 'channel'}")
+        return PerSampleValues(tuple((int(sample), None if item is None else float(item))   # type: ignore[arg-type]
+                                     for sample, item in value['values']),             # type: ignore[typeddict-item]
+                               source=source)
+    raise DesktopValueError('error.form.option_invalid', field=f'OperationComputeValues.params.{name}',
+                            value=value, choices="{'kind': 'points', 'dataset', 'channel'}, "
+                                                 "{'kind': 'by_sample', 'values'}")
+
+
+def _form_param(value: Any) -> ComputeParameterValue:
+    """设置里的一个计算参数 → 表单值：元组转回列表，`PointOffsets`、`PerSampleValues` 转回对应的字典。"""
+    if isinstance(value, PointOffsets):
+        return {'kind': 'points', 'dataset': value.dataset_id, 'channel': value.channel}
+    if isinstance(value, PerSampleValues):
+        snapshot: ComputeParameterValue = {'kind': 'by_sample', 'values': [[sample, item] for sample, item in value.values]}
+        if value.source is not None:
+            snapshot['source'] = _form_param(value.source)     # type: ignore[typeddict-item]
+        return snapshot
+    return list(value) if isinstance(value, tuple) else value
 
 
 # ============================================================================

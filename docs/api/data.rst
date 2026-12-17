@@ -238,9 +238,35 @@ X 的有效值须严格单调，可递增或递减，也可不等距。下例先
 数组可以直接传给 :func:`~plotlib.operators.butterworth`，公式里可以写 ``lowpass(y, x, fc)``、
 ``highpass(y, x, fc)`` 或 ``bandpass(y, x, f1, f2)``，最后还可以加阶数。
 
-登记的 ``onset`` 对每个所选样品的每个计算通道提取一个起始点，结果沿用 X 的标题与单位，未检出为 NaN。
+滤波、起始点检测和基线扣除的 ``snip``、``arpls`` 使用等距网格。先选取 X、Y 均有限的行，
+有效间隔与平均间隔的相对差超过 ``1e-6`` 时，临时线性插值到等距网格，保持有效点数和首末 X。
+滤波和基线计算的结果再插回原 X。使用 :func:`~plotlib.operators.uniform_grid` 可检查网格，
+返回的 :class:`~plotlib.operators.UniformGrid` 包含 ``x``、``y``、原始 ``rows`` 和插值标志 ``resampled``。
+:func:`~plotlib.resampled_channels` 用与 :func:`~plotlib.run_operation` 相同的参数预查会插值的源列，返回 ``(样品号, 源通道号)``。
+
+.. testcode:: data
+
+   import numpy as np
+   from plotlib import DataSet, resampled_channels, select
+   from plotlib.operators import uniform_grid
+
+   x = np.array([0., 0.5, 1.5, 2.])
+   y = np.array([0., 1., 3., 4.])
+   grid = uniform_grid(y, x)
+   record = DataSet().form_array(np.column_stack([x, y]), ['Run'] * 2, ['Time (s)', 'Signal (V)'],
+                                 0, repeat_times=2)
+   signal_columns = select(record, 'Signal (V)')
+   print(grid.resampled, grid.rows.tolist())
+   print(resampled_channels(signal_columns, 'filter', x=0, cutoff=0.2))
+
+.. testoutput:: data
+
+   True [0, 1, 2, 3]
+   ((0, 1),)
+
+登记的 ``onset`` 为每个所选样品的每个计算通道输出三列，依次为原始行号、起点 X、起点 Y。行号从 0 开始，跳过的非有限行也计入。未检出时三列均为 NaN。
 数组算子 :func:`~plotlib.operators.onset` 可同时处理多列，:func:`~plotlib.operators.onset_details` 可检查一列的信号、特征和判定点。
-两者都先选择 X 与信号值均有限的点，必要时插值到等距网格。滤波结果再插回原坐标，起始点直接取诊断网格上的坐标。
+检测先选取 X 与信号值均有限的点，必要时插值到等距网格。报告的起始点取 X 最接近网格判定结果的真实数据行，诊断曲线仍可查看等距网格上的判定过程。
 下例对低通结果做起始点检测，并用同一列单独生成诊断。
 
 .. testcode:: data
@@ -258,12 +284,32 @@ X 的有效值须严格单调，可递增或递减，也可不等距。下例先
    onsets = run_operation(select(filtered, 'Filtered signal (V)'), 'onset', x=0)
    diagnosis = onset_details(next(sample_views(filtered))[2], x=time)
    print(filtered.data.shape, onsets.data.shape)
-   print(np.isclose(onsets.data[0, 0], diagnosis.onset))
+   row, x0, y0 = onsets.data[0]
+   print(bool(np.isclose(x0, diagnosis.onset) and np.isclose(y0, filtered.data[int(row), -1])))
 
 .. testoutput:: data
 
-   (201, 3) (1, 1)
+   (201, 3) (1, 3)
    True
+
+用 :func:`~plotlib.points` 将起始点结果按 ``(样品号, 源通道号)`` 取回。
+它根据结果列的 ``father_idx`` 查找直接来源，并核对每个点对应源数据中的实际行。
+每项 :class:`~plotlib.Points` 提供 ``rows``、``x`` 和 ``y`` 数组，未检出时数组为空。
+``father_idx`` 是父数据集中的列位置，可通过父数据集的 ``channel_idx`` 换成源通道号。
+单一来源可追溯时，``initial_idx`` 继续指向最初的列。没有单一来源的计算结果列（如普通公式输出）两个字段均为 ``-1``，
+使用这两项做索引前应先检查该标记。
+这里的起始点从滤波后数据计算，因此传入 ``filtered``。滤波追加的信号是源通道 2。
+
+.. testcode:: data
+
+   from plotlib import points
+
+   point = points(onsets, filtered)[(0, 2)]
+   print(point.rows.tolist() == [int(row)], np.allclose(point.x, [x0]), np.allclose(point.y, [y0]))
+
+.. testoutput:: data
+
+   True True True
 
 .. list-table::
    :header-rows: 1
@@ -291,6 +337,83 @@ X 的有效值须严格单调，可递增或递减，也可不等距。下例先
 .. testoutput:: data
 
    True
+
+按 X 裁行与重采样
+-----------------
+
+:func:`~plotlib.operators.slice_x` 保留 ``x - offset`` 落入闭区间的真实行，沿用原始行序。
+范围任一端为 ``None`` 时该侧不限。往返曲线在范围内的各段都会保留。排除 X 非有限的行，保留信号缺测。
+``align=True``（默认）输出减去偏移量后的 X。设为 ``False`` 时仍按相同的范围裁行，输出原 X。
+结果第 0 列是 X，其后是选中的通道。通过 :func:`~plotlib.run_operation` 调用时，可按样品号给 ``offset``。
+
+下例复用前面的起始点结果，以滤波后的信号为裁行对象。起始点来自同一份滤波数据，偏移量与裁行 X 均以秒计。
+:func:`~plotlib.point_offsets` 取每个样品在指定源通道上的第一个点。未检出的样品偏移为 NaN，裁行结果为零行。
+
+.. testcode:: data
+
+   from plotlib import point_offsets
+
+   offsets = point_offsets(points(onsets, filtered), 2)
+   clipped = run_operation(select(filtered, filtered.units[-1]), 'slice_x', x=0,
+                           span=(0.0, 0.02), offset=offsets)
+   print(clipped.data[:, 0].round(2).tolist())
+
+.. testoutput:: data
+
+   [0.0, 0.01, 0.02]
+
+:func:`~plotlib.operators.resample` 在新的递增 X 网格上输出信号。指定 ``step``（间隔或箱宽）或 ``n``（点数），
+两者只填一项。两项均省略时，线性插值使用有效 X 间隔的中位数，分箱平均通过留一交叉验证选箱宽。
+用 :func:`~plotlib.run_operation` 调用 ``'resample'`` 时，所选样品共用一个网格。``span`` 的两端默认取样品 X 并集的边界，
+自动选择的间隔或箱宽在样品间取最小值。若一端留空，补上数据边界后范围反置，结果为零行。范围只有一个点时请省略 ``n``。
+
+- ``method='linear'`` 在各列自己的有效点之间插值。相邻的相同 X 取有限信号值的平均，合并后的 X 须严格单调。
+  缺测行两侧分段插值。网格越出样品 X 范围时保留网格坐标，信号值为 NaN。
+- ``method='bin'`` 按网格点周围左闭右开的区间取有限值的平均，空箱为 NaN。往返曲线应先拆成单程，避免把两支混在同一箱。
+  显式传入多点 ``grid`` 时，箱宽由网格间隔决定。单点分箱网格需要用 ``step`` 给出箱宽。
+
+下面两个样品的 X 范围不同，调用登记算子生成共用网格。各样品的第 0 列是同一组 X，随后是重采样后的信号。
+
+.. testcode:: data
+
+   measurements = DataSet()
+   for sample, x in [(0, np.array([0., 1., 2.])), (1, np.array([1., 2., 3.]))]:
+       part = DataSet().form_array(np.column_stack([x, x * 10]), [f'S{sample}'] * 2,
+                                   ['Time (s)', 'Signal (V)'], sample, repeat_times=2)
+       measurements.expandata(part)
+   gridded = run_operation(select(measurements, 'Signal (V)'), 'resample', x=0, step=1.0)
+   print(gridded.data.tolist())
+
+.. testoutput:: data
+
+   [[0.0, 0.0, 0.0, nan], [1.0, 10.0, 1.0, 10.0], [2.0, 20.0, 2.0, 20.0], [3.0, nan, 3.0, 30.0]]
+
+检查参与计算的中间缺测
+----------------------
+
+:func:`~plotlib.interior_gaps` 按列统计开头和末尾连续 NaN 之间的缺测行，返回 ``(样品号, 原通道号, 缺测行数)``。
+它排除整列 NaN、无穷大和跨样品补位。可以指定 X 通道一并检查；按行序号作 X 时没有额外的缺测列。
+:func:`~plotlib.run_operation` 和 :func:`~plotlib.run_formula` 成功计算后，若参与计算的输入有中间缺测，会发出一条
+:class:`~plotlib.PlotlibWarning`。用 ``warning.key`` 识别 ``'compute.interior_gaps'``，用 ``warning.values['gaps']`` 读取明细。
+计算规则由所用算子或公式决定。
+
+.. testcode:: data
+
+   import warnings
+   from plotlib import PlotlibWarning, interior_gaps
+
+   missing = DataSet().form_array(np.array([[np.nan, 0.], [1., 1.], [np.nan, 2.], [3., 3.]]),
+                                  ['A', 'A'], ['V', 'I'], 0, repeat_times=2)
+   print(interior_gaps(missing))
+   with warnings.catch_warnings(record=True) as captured:
+       warnings.simplefilter('always', PlotlibWarning)
+       result = run_formula(missing, 'c0 * 2')
+   print(captured[0].message.key, captured[0].message.values['gaps'])
+
+.. testoutput:: data
+
+   ((0, 0, 1),)
+   compute.interior_gaps ((0, 0, 1),)
 
 用公式生成通道
 --------------

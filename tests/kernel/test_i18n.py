@@ -13,7 +13,7 @@ import pytest
 import plotlib
 from plotlib import errors, i18n
 from plotlib.errors import (PlotlibError, PlotlibIndexError, PlotlibKeyError, PlotlibRuntimeError, PlotlibTypeError,
-                            PlotlibValueError, error_like)
+                            PlotlibValueError, PlotlibWarning, error_like)
 
 SOURCE = Path(plotlib.__file__).parent
 MESSAGES = SOURCE / 'messages'
@@ -24,9 +24,9 @@ def _subclasses(cls: type) -> set[type]:
     return {sub for direct in cls.__subclasses__() for sub in (direct, *_subclasses(direct))}
 
 
-# 函数名 → 键在第几个位置参数（error_like 的第一个参数是下层的异常）
-KEY_POSITION = {'tr': 0, 'error_like': 1, 'PlotlibError': 0,
-                **{cls.__name__: 0 for cls in _subclasses(PlotlibError)}}
+# 函数名 → 键在第几个位置参数（error_like 的第一个参数是下层的异常）；库警告和异常一样带键
+KEY_POSITION = {'tr': 0, 'error_like': 1, 'PlotlibError': 0, 'PlotlibWarning': 0,
+                **{cls.__name__: 0 for cls in _subclasses(PlotlibError) | _subclasses(PlotlibWarning)}}
 
 
 def _placeholders(template: str) -> set[str]:

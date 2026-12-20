@@ -19,31 +19,35 @@ from PySide6.QtCore import QEvent, QObject, Qt, QTimer
 from PySide6.QtGui import QTextDocument
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QTableView, QTreeWidget,
+    QApplication, QComboBox, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QTreeWidget,
 )
 
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 
+from plotlib import PlotlibError, to_table
 from plotlib_gui import i18n, wiring as wiring_module
-from plotlib_gui.forms import bar_request, compute_request, curve_request
+from plotlib_gui.editdataset import DatasetDraft
+from plotlib_gui.forms import bar_request, compute_request, curve_request, edit_step
 from plotlib_gui.i18n import ui_count, ui_text
 from plotlib_gui.main_window import MainWindow
 from plotlib_gui.panels.bar_plot_form import BarPlotForm
 from plotlib_gui.panels.collect import CollectWizard
 from plotlib_gui.panels.compute import ComputeDialog
 from plotlib_gui.panels.curve_plot_form import CurvePlotForm
-from plotlib_gui.panels.data_views import DataPreview
+from plotlib_gui.panels.editdataset import EditDatasetDialog
 from plotlib_gui.panels.feedback import ErrorDialog
 from plotlib_gui.panels.onset import OnsetDialog
 from plotlib_gui.panels.reorder import GroupWorkbenchDialog, ReorderDialog
 from plotlib_gui.records import DerivedSource
 from plotlib_gui.requests import ComputeRequest, CurveRequest, OperationStep, PerSampleValues
-from plotlib_gui.view_types import ComputeFormValues
+from plotlib_gui.view_types import ComputeFormValues, EditFormValues
 from plotlib_gui.session import Session
 from plotlib_gui.theme.qt_theme import ElidedLabel
 from plotlib_gui.views import (compute_channel_items, compute_operation_items, compute_preview_values,
-                               formula_check_values, formula_rows_check_values, onset_diagnosis_values,
-                               point_source_items, preview_column_items, sample_items)
+                               edit_draft_state, edit_operation_items, edit_result_values, edit_step_summary,
+                               edit_table_error_values, formula_check_values, formula_rows_check_values,
+                               onset_diagnosis_values,
+                               point_source_items, preview_column_items, sample_items, workbench_table_values)
 from plotlib_gui.wiring import Wiring, install_error_hook
 from plotlib_prep import CollectConfig
 from conftest import add_groups, write_samples_file
@@ -86,6 +90,20 @@ def open_dialogs(window, cls):
     """主窗口下还开着（没被删）的某种对话框。"""
     QApplication.processEvents()
     return [dialog for dialog in window.findChildren(cls) if dialog.isVisible()]
+
+
+def bench_previews(monkeypatch):
+    """记下数据集工作台每次只读回填的参数：``(窗口, 数据集编号, 标题, 投影, 预选样品)``。"""
+    shown = []
+    original = EditDatasetDialog.set_preview
+
+    def record(self, dataset_id, title, values, *, selected_samples=None, selected_channels=None):
+        shown.append((self, dataset_id, title, values, selected_samples))
+        original(self, dataset_id, title, values, selected_samples=selected_samples,
+                 selected_channels=selected_channels)
+
+    monkeypatch.setattr(EditDatasetDialog, 'set_preview', record)
+    return shown
 
 
 def click(dialog, text):
@@ -170,9 +188,10 @@ def set_members_in_workbench(window, ids, *, save=True):
     QApplication.processEvents()
 
 
-def test_import_and_group_flow_refreshes_panels(workbench, tmp_path):
-    """导入 → 目录出现并选中、菜单可用；新建 / 编辑 / 删除分组 → 分组页跟着变。"""
+def test_import_and_group_flow_refreshes_panels(workbench, tmp_path, monkeypatch):
+    """导入 → 目录出现并选中、菜单可用；新建 / 编辑 / 删除分组 → 分组页跟着变；「数据预览」打开工作台按格读值。"""
     session, window = workbench
+    previews = bench_previews(monkeypatch)
     assert not window._actions['plot_line'].isEnabled()
     assert window._actions['new_group'].isEnabled()     # 和「管理分组」一样：没有数据集时跳到数据集页
 
@@ -196,10 +215,10 @@ def test_import_and_group_flow_refreshes_panels(workbench, tmp_path):
     assert scheme_tree(window) == [(S1, [])]
 
     window.data_preview_requested.emit()
-    [preview] = open_dialogs(window, DataPreview)
-    model = preview.findChild(QTableView).model()
-    assert (model.rowCount(), model.columnCount()) == (6, 9)
-    assert model.data(model.index(2, 2)) == f"{np.cos(2.0):.12g}"     # 第 2 行、样品 0 通道 2：cos(t + 0)
+    bench, shown_id, _, values, _ = previews[-1]
+    assert open_dialogs(window, EditDatasetDialog) == [bench] and shown_id == dataset_id
+    assert (values['row_count'], len(values['columns'])) == (6, 9)
+    assert values['reader'](2, 0, 2) == np.cos(2.0)                    # 第 2 行、样品 0 通道 2：cos(t + 0)
 
 
 def test_same_name_datasets_are_told_apart(workbench, tmp_path):
@@ -274,9 +293,9 @@ def test_group_workbench_is_single_and_guards_drafts(workbench, tmp_path, monkey
     add_groups(session, a, {"1st": {"num": [0]}, "2nd": {"num": [1], "note": "自定义"}})
     session.add_scheme(b)
 
+    previews = bench_previews(monkeypatch)
     window.group_list.scheme_group_values_requested.emit(a, S1, ["2nd"])
-    [preview] = open_dialogs(window, DataPreview)
-    assert preview._sample.selected() == {1}
+    assert [(shown[1], shown[4]) for shown in previews] == [(a, [1])]
 
     # 同一数据集换组：同一个窗口，草稿还在
     window.group_list.edit_group_in_scheme_requested.emit(a, S1, "1st")
@@ -429,7 +448,7 @@ def test_new_group_without_schemes_creates_scheme_on_first_save(workbench, tmp_p
     assert list(session.entry(a).schemes) == [S1] and session.entry(a).schemes[S1].sample_ids("对照组") == [0]
 
 
-def test_sample_actions_open_preview_reorder_and_workbench(workbench, tmp_path):
+def test_sample_actions_open_preview_reorder_and_workbench(workbench, tmp_path, monkeypatch):
     """验证目录的三条样品动作都使用传入的数据集和实际样品号。
 
     预览预选样品，派生按目录顺序预勾选并排在前面，编组按当前方案、首套方案、待创建草稿的顺序定位。
@@ -440,9 +459,9 @@ def test_sample_actions_open_preview_reorder_and_workbench(workbench, tmp_path):
     a, b = session.datasets
     catalog = window.dataset_list
 
+    previews = bench_previews(monkeypatch)
     catalog.samples_preview_requested.emit(a, [2, 0])
-    [preview] = open_dialogs(window, DataPreview)
-    assert preview._sample.selected() == {0, 2}
+    assert [(shown[1], shown[4]) for shown in previews] == [(a, [2, 0])]
 
     catalog.samples_derive_requested.emit(a, [2, 0])
     [reorder] = [d for d in open_dialogs(window, ReorderDialog) if not isinstance(d, GroupWorkbenchDialog)]
@@ -484,9 +503,12 @@ def test_dataset_menu_acts_on_its_row(workbench, tmp_path, monkeypatch):
     assert window.dataset_list.current_id() == b
     tree = window.dataset_list.findChild(QTreeWidget)
 
+    previews = bench_previews(monkeypatch)
+
     def preview_rows():
-        [preview] = open_dialogs(window, DataPreview)     # 始终只有一个预览窗口
-        return preview.findChild(QTableView).model().rowCount()
+        [bench] = open_dialogs(window, EditDatasetDialog)     # 始终只有一个（干净的）工作台
+        values = [shown[3] for shown in previews if shown[0] is bench][-1]
+        return 0 if values is None else values['row_count']
 
     for dataset_id, rows in ((a, 6), (b, 4), (a, 6)):
         window.dataset_list.preview_requested.emit(dataset_id)
@@ -902,9 +924,9 @@ def test_catalog_bulk_deletes_and_group_values(workbench, tmp_path, monkeypatch)
     a, b, c = session.datasets
     add_groups(session, a, {'A': {'num': [0]}, 'B': {'num': [2, 0]}, 'C': {'num': [1]}})
 
+    previews = bench_previews(monkeypatch)
     window.group_list.scheme_group_values_requested.emit(a, S1, ['B', 'A'])
-    [preview] = open_dialogs(window, DataPreview)
-    assert preview._sample.selected() == {0, 2}
+    assert [(shown[1], shown[4]) for shown in previews] == [(a, [2, 0])]
     window.group_list.delete_scheme_groups_requested.emit(a, S1, ['A', 'C'])
     assert session.entry(a).schemes[S1].names == ['B']
     assert messages[-1] == ('success', ui_count('status.groups_deleted', 2))
@@ -936,7 +958,7 @@ def test_catalog_bulk_deletes_and_group_values(workbench, tmp_path, monkeypatch)
     assert messages[-1] == ('success', ui_count('status.batches_deleted', 2))
 
     window.dataset_list.delete_many_requested.emit([b, c])
-    assert list(session.datasets) == [a] and preview._dataset_id is None
+    assert list(session.datasets) == [a] and previews[-1][1] is None
     assert messages[-1] == ('success', ui_count('status.datasets_deleted', 2))
 
 
@@ -1539,3 +1561,263 @@ def test_compute_dialog_slices_from_point_results(workbench, tmp_path, monkeypat
     stored = child.source.compute.step
     assert isinstance(stored, OperationStep)
     assert isinstance(dict(stored.params)['offset'], PerSampleValues)
+
+
+def spied(monkeypatch, names):
+    """记下数据集工作台这些回填方法的调用：``{方法名: [(窗口, 位置参数), ...]}``，原方法照常执行。"""
+    calls: dict[str, list] = {name: [] for name in names}
+    for name in names:
+        original = getattr(EditDatasetDialog, name)
+        monkeypatch.setattr(EditDatasetDialog, name, lambda self, *args, _name=name, _original=original, **kwargs: (
+            calls[_name].append((self, args)), _original(self, *args, **kwargs))[1])
+    return calls
+
+
+def test_dataset_bench_reuses_clean_windows(workbench, tmp_path, monkeypatch):
+    """数据集工作台的窗口：查看数值的入口（目录双击、菜单、样品、组）打开锁定的只读工作台并预选，复用同一个
+    干净窗口（没有草稿），不建草稿；处理入口在同一数据集的干净窗口就地建草稿、展开处理区、默认解锁，别的数据集新开；
+    有草稿的窗口不被复用。目录改名、删除只刷新干净窗口，草稿窗口照常；锁定、历史为空时收起处理区就丢掉草稿，
+    窗口又能复用。整表复制按窗口显示的数据源（草稿结果或已登记的数据集）生成 TSV。"""
+    session, window = workbench
+    previews = bench_previews(monkeypatch)
+    calls = spied(monkeypatch, ('set_draft', 'set_table', 'set_processing_visible', 'set_clipboard_text'))
+    for name in 'ab':
+        window.open_data_requested.emit(data_file(tmp_path, f'{name}.csv'), 4)
+    a, b = session.datasets
+    catalog = window.dataset_list
+    add_groups(session, a, {'G': {'num': [1]}})
+
+    catalog.preview_requested.emit(a)
+    [view] = open_dialogs(window, EditDatasetDialog)
+    _, shown_id, title, values, samples = previews[-1]
+    expected = workbench_table_values(session.entry(a).dataset)
+    assert (shown_id, title, samples) == (a, 'a.csv', None)
+    assert values['row_count'] == expected['row_count'] and values['father'] == expected['father']
+    assert values['reader'](3, 1, 1) == expected['reader'](3, 1, 1)
+    window.data_preview_requested.emit()                    # 菜单：按目录当前选中（b）
+    catalog.samples_preview_requested.emit(a, [2, 0])
+    window.group_list.scheme_group_values_requested.emit(a, S1, ['G'])
+    assert open_dialogs(window, EditDatasetDialog) == [view]
+    assert [(shown[0], shown[1], shown[4]) for shown in previews[-3:]] == [(view, b, None), (view, a, [2, 0]),
+                                                                          (view, a, [1])]
+    assert all(not items for items in calls.values())       # 只读：不建草稿、不解锁
+
+    catalog.edit_dataset_requested.emit(a)                  # 同一数据集的干净窗口：就地进处理
+    assert open_dialogs(window, EditDatasetDialog) == [view]
+    assert [calls[name][-1][0] for name in ('set_draft', 'set_table')] == [view, view]
+    assert calls['set_processing_visible'][-1] == (view, (True,))
+    catalog.preview_requested.emit(a)                       # 有草稿的窗口不被换走：新开
+    other = open_dialogs(window, EditDatasetDialog)[-1]
+    assert other is not view and previews[-1][0] is other
+    window.edit_dataset_requested.emit()                    # 处理 b：干净窗口显示的是 a，新开
+    third = open_dialogs(window, EditDatasetDialog)[-1]
+    assert len(open_dialogs(window, EditDatasetDialog)) == 3 and calls['set_table'][-1][0] is third
+
+    text = to_table(DatasetDraft(session, a).current)
+    count = len(previews)
+    session.rename_dataset(a, 'A.csv')                      # 只有干净窗口跟着目录刷新
+    assert [(shown[0], shown[2]) for shown in previews[count:]] == [(other, 'A.csv')]
+    session.delete_dataset(a)
+    assert [(shown[0], shown[1], shown[3]) for shown in previews[count + 1:]] == [(other, None, None)]
+    view.copy_table_requested.emit()                        # 草稿窗口照常可用：复制草稿结果
+    assert calls['set_clipboard_text'][-1] == (view, (text,))
+
+    third.table_finish_requested.emit(third.table_value())  # 锁定：表格没改，不记步骤
+    third.processing_closed.emit()                          # 历史为空、已锁定、处理区收起 → 丢掉草稿
+    assert calls['set_processing_visible'][-1] == (third, (False,)) and previews[-1][:2] == (third, b)
+    catalog.preview_requested.emit(b)                       # 又能复用（优先正显示 b 的干净窗口）
+    assert len(open_dialogs(window, EditDatasetDialog)) == 3 and previews[-1][0] is third
+    third.copy_table_requested.emit()
+    assert calls['set_clipboard_text'][-1] == (third, (to_table(session.entry(b).dataset),))
+
+
+def test_dataset_bench_drafts_edits_and_saves(workbench, tmp_path, monkeypatch):
+    """处理入口默认解锁。解锁时做处理操作、撤销、重做、保存：先把本轮改格提交（没改就放弃空编辑），再做，然后自动
+    重新解锁；提交校验不过时不做、报错交给表格（工作台文字），操作失败时弹「数据集处理失败」、已提交的改格保留、
+    照样重新解锁；有待提交改格时不重做。表单、历史说明、表格报错按工作台口径（行号从 1 数）。
+    没改格时操作失败不回填草稿（表单保留刚填的值）。新窗口拿到库登记表的投影，应用走通用表单。
+    保存按界面语言命名，登记子数据集后关窗、设为当前。"""
+    session, window = workbench
+    monkeypatch.setattr(i18n, '_language', 'en')
+    calls = spied(monkeypatch, ('set_draft', 'set_table', 'set_table_error', 'set_operations'))
+    window.open_data_requested.emit(data_file(tmp_path, 'a.csv'), 4)
+    shown = []
+    monkeypatch.setattr(window.status_strip, 'show_message', lambda text, level='info', details='': shown.append(text))
+    expected = DatasetDraft(session, 1)         # 同样的操作做在另一份草稿上，对照回填
+
+    def check_last(draft):
+        state, result = calls['set_draft'][-1][1]
+        assert state == edit_draft_state(session, draft)
+        want = edit_result_values(draft.preview())
+        assert ({k: v for k, v in result.items() if k != 'reader'}
+                == {k: v for k, v in want.items() if k != 'reader'})
+        assert result['reader'](1, 0, 1) == want['reader'](1, 0, 1)
+
+    def check_unlocked(draft):                  # 重新解锁：交出当前结果的整表
+        table = calls['set_table'][-1][1][0]
+        want = draft.begin_table_edit()
+        assert ((table.samples, table.names, table.units, table.father, table.initial)
+                == (want.samples, want.names, want.units, want.father, want.initial))
+        np.testing.assert_array_equal(table.values, want.values)
+
+    def check_failed():
+        errors = open_dialogs(window, ErrorDialog)
+        assert len(errors) == errors_before + 1
+        assert error_text(errors[-1]).startswith(ui_text('error.editdataset_failed', error=''))
+
+    window.edit_dataset_requested.emit()
+    [dialog] = open_dialogs(window, EditDatasetDialog)
+    assert calls['set_operations'] == [(dialog, (edit_operation_items(),))]
+    check_last(expected)
+    check_unlocked(expected)
+
+    # 解锁时应用：没改格 → 放弃空编辑、应用（通用表单，行号从 1 数）、重新解锁
+    rows: EditFormValues = {'kind': 'operation', 'name': 'delete_rows', 'params': {'ranges': [(1, 2)], 'samples': None}}
+    dialog.apply_requested.emit(rows)
+    expected.cancel_table_edit()
+    expected.apply(edit_step(rows))
+    check_last(expected)
+    assert calls['set_draft'][-1][1][0]['history'][0]['summary'] == edit_step_summary(expected.steps[0])
+    check_unlocked(expected)
+
+    # 没改格时应用失败：不回填草稿（表单保留刚填的值），弹窗，照样重新解锁
+    filled, tables = len(calls['set_draft']), len(calls['set_table'])
+    errors_before = len(open_dialogs(window, ErrorDialog))
+    dialog.apply_requested.emit({'kind': 'operation', 'name': 'mask_rows',
+                                 'params': {'channel': 1, 'low': 5, 'high': 1, 'keep': True, 'samples': None}})
+    check_failed()
+    assert len(calls['set_draft']) == filled and len(calls['set_table']) == tables + 1
+    expected.cancel_table_edit()
+    check_unlocked(expected)
+
+    # 有改格时应用失败：改格先提交并保留，弹窗，照样重新解锁
+    lines = to_table(expected.current).splitlines()
+    cells = lines[-1].split('\t')
+    cells[1] = '99'
+    good = '\n'.join([*lines[:-1], '\t'.join(cells)]) + '\n'
+    cells[1] = 'abc'
+    bad = '\n'.join([*lines[:-1], '\t'.join(cells)]) + '\n'
+    monkeypatch.setattr(dialog, 'table_changed', lambda: True)
+    monkeypatch.setattr(dialog, 'table_value', lambda: good)
+    errors_before = len(open_dialogs(window, ErrorDialog))
+    dialog.apply_requested.emit({'kind': 'operation', 'name': 'delete_rows',
+                                 'params': {'ranges': [(0, 1)], 'samples': None}})     # 行号从 1 起
+    check_failed()
+    expected.finish_table_edit(good)
+    check_last(expected)
+    check_unlocked(expected)
+
+    # 有改格时提交校验不过：不做，报错交给表格；有待提交改格时不重做
+    monkeypatch.setattr(dialog, 'table_value', lambda: bad)
+    filled, errors_before = len(calls['set_draft']), len(open_dialogs(window, ErrorDialog))
+    dialog.undo_requested.emit()
+    with pytest.raises(PlotlibError) as caught:
+        expected.finish_table_edit(bad)
+    assert calls['set_table_error'][-1][1] == (edit_table_error_values(caught.value),)
+    assert len(calls['set_draft']) == filled and len(open_dialogs(window, ErrorDialog)) == errors_before
+    dialog.redo_requested.emit()
+    assert len(calls['set_draft']) == filled
+
+    # 没改格时撤销、重做：放弃空编辑，做完重新解锁
+    monkeypatch.setattr(dialog, 'table_changed', lambda: False)
+    dialog.undo_requested.emit()
+    expected.cancel_table_edit()
+    expected.undo()
+    check_last(expected)
+    check_unlocked(expected)
+    dialog.redo_requested.emit()
+    expected.cancel_table_edit()
+    expected.redo()
+    check_last(expected)
+    check_unlocked(expected)
+
+    # 保存：放弃空编辑后按步骤重算登记；名字和来源说明跟界面语言；关窗、成为当前
+    dialog.save_requested.emit()
+    expected.cancel_table_edit()
+    child = session.entry(2)
+    assert child.name == ui_text('editdataset.dataset_name', name='a.csv')
+    assert isinstance(child.source, DerivedSource)
+    assert ((child.source.parent_id, child.source.description, child.source.edits)
+            == (1, ui_text('editdataset.source_description'), expected.steps))
+    np.testing.assert_array_equal(child.dataset.data, expected.current.data)
+    assert open_dialogs(window, EditDatasetDialog) == [] and window.dataset_list.current_id() == 2
+    assert shown[-1] == ui_text('status.dataset_edited', name=child.name)
+
+
+def test_dataset_bench_close_and_exit_ask_about_changes(workbench, tmp_path, monkeypatch):
+    """工作台关窗：没有草稿、或草稿和表格都没改动时不问、直接关（解锁中先放弃空编辑）；有改动时问窗口三选一：
+    「继续编辑」留着，「不保存」关掉、Session 不动，「保存」登记后关窗——表格有改动时先提交表格编辑，
+    校验不过就留在窗口、报错交给表格；表格没改动时先放弃空编辑再保存。
+    退出程序时把有改动的窗口逐个问一遍，任一个选「继续编辑」就不退出。"""
+    session, window = workbench
+    answers: list[str] = []
+    asked: list[EditDatasetDialog] = []
+    monkeypatch.setattr(EditDatasetDialog, 'confirm_close',
+                        lambda self, can_save: (asked.append(self), answers.pop(0))[1])
+    calls = spied(monkeypatch, ('set_table_error',))
+    window.open_data_requested.emit(data_file(tmp_path, 'a.csv'), 4)
+    pick: EditFormValues = {'kind': 'operation', 'name': 'pick_samples', 'params': {'samples': [2, 0]}}
+    lines = to_table(DatasetDraft(session, 1).current).splitlines()
+
+    def table_text(value):
+        cells = lines[-1].split('\t')
+        cells[1] = value
+        return '\n'.join([*lines[:-1], '\t'.join(cells)]) + '\n'
+
+    def opened(*, apply=True):
+        window.dataset_list.edit_dataset_requested.emit(1)
+        dialog = open_dialogs(window, EditDatasetDialog)[-1]
+        if apply:
+            dialog.apply_requested.emit(pick)
+        return dialog
+
+    # 没有草稿、或解锁但没改动：不问，直接关
+    window.dataset_list.preview_requested.emit(1)
+    view = open_dialogs(window, EditDatasetDialog)[-1]
+    view.close_requested.emit()
+    clean = opened(apply=False)
+    clean.close_requested.emit()
+    assert asked == [] and open_dialogs(window, EditDatasetDialog) == []
+
+    # 有改动：继续编辑留着，不保存关掉
+    dialog = opened()
+    answers[:] = ['keep', 'discard']
+    dialog.close_requested.emit()
+    assert asked == [dialog] and dialog in open_dialogs(window, EditDatasetDialog)
+    dialog.close_requested.emit()
+    assert dialog not in open_dialogs(window, EditDatasetDialog) and list(session.datasets) == [1]
+
+    # 表格有改动选保存：先提交表格编辑，校验不过留在窗口；通过后保存、关窗
+    dialog = opened(apply=False)
+    monkeypatch.setattr(dialog, 'table_changed', lambda: True)
+    monkeypatch.setattr(dialog, 'table_value', lambda: table_text('abc'))
+    answers[:] = ['save']
+    dialog.close_requested.emit()
+    assert len(calls['set_table_error']) == 1 and calls['set_table_error'][0][1][0]['field'] == 'data'
+    assert dialog in open_dialogs(window, EditDatasetDialog) and list(session.datasets) == [1]
+    monkeypatch.setattr(dialog, 'table_value', lambda: table_text('99'))
+    answers[:] = ['save']
+    dialog.close_requested.emit()
+    assert dialog not in open_dialogs(window, EditDatasetDialog) and list(session.datasets) == [1, 2]
+    saved = session.entry(2)
+    assert isinstance(saved.source, DerivedSource) and [step.kind for step in saved.source.edits or ()] == ['edit_table']
+    assert saved.dataset.data[len(lines) - 6, 0] == 99
+
+    # 表格没改动、草稿有改动选保存：先放弃空编辑再保存
+    dialog = opened()
+    answers[:] = ['save']
+    dialog.close_requested.emit()
+    assert dialog not in open_dialogs(window, EditDatasetDialog)
+    assert [step.kind for step in session.entry(3).source.edits] == ['pick_samples']    # type: ignore[union-attr]
+
+    # 退出程序：有改动的窗口逐个问，任一个继续编辑就不退出；都处理完才退出
+    first, second = opened(), opened()
+    window.dataset_list.preview_requested.emit(1)           # 两个窗口都有草稿：新开一个干净窗口，退出时不问
+    asked.clear()
+    answers[:] = ['discard', 'keep']
+    window.close()
+    assert asked == [first, second] and window.isVisible()
+    assert second in open_dialogs(window, EditDatasetDialog) and first not in open_dialogs(window, EditDatasetDialog)
+    answers[:] = ['save']
+    window.close()
+    assert not window.isVisible() and list(session.datasets) == [1, 2, 3, 4]

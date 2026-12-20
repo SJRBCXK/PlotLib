@@ -4,7 +4,7 @@
 """
 
 from cmath import isnan
-from collections.abc import Callable, Hashable, Iterable, Sequence
+from collections.abc import Hashable, Iterable, Sequence
 from numbers import Integral
 from typing import Literal
 
@@ -53,12 +53,11 @@ from plotlib_gui.theme.item_badge import BADGE_LABEL_ROLE, BadgeLabel, BadgeRowD
 from plotlib_gui.theme.qt_theme import (
     ElidedLabel, FormGrid, make_action_button, make_dialog_footer, make_label, plain_tooltip,
 )
-from plotlib_gui.view_types import ChannelItem, PreviewColumnItem, SampleItem
+from plotlib_gui.view_types import CellReader as CellReader, ChannelItem, PreviewColumnItem, SampleItem
 
 
 # Numeric data preview
 
-type CellReader = Callable[[int, int, int], float | int | complex | None]
 _ROOT_INDEX = QModelIndex()
 _SAMPLE_ID_ROLE = Qt.ItemDataRole.UserRole.value
 _SAMPLE_NAME_ROLE = _SAMPLE_ID_ROLE + 1
@@ -439,6 +438,10 @@ class _CheckFilterButton[Key: Hashable](MenuFieldButton):
 
     def selected(self) -> set[Key]:
         return {key for key, item in self._items.items() if item.checkState() == Qt.CheckState.Checked}
+
+    def selected_in_order(self) -> list[Key]:
+        """按候选的显示顺序返回选中原值，供处理表单生成参数列表。"""
+        return [key for key, item in self._items.items() if item.checkState() == Qt.CheckState.Checked]
 
     def set_selected(self, keys: Iterable[Key]):
         """按原编号设置选中项，一次批量变更只发送一次信号。"""

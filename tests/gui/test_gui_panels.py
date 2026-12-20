@@ -19,7 +19,7 @@ from PySide6.QtGui import (
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFrame, QLabel, QListWidget, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
-    QScrollArea, QStyle, QStyleOptionButton, QTableView, QTextEdit, QToolButton, QTreeWidget, QTreeWidgetItem, QWidget,
+    QScrollArea, QSplitter, QStyle, QStyleOptionButton, QTableView, QTextEdit, QToolButton, QTreeWidget, QTreeWidgetItem, QWidget,
 )
 
 from plotlib_gui import i18n
@@ -74,8 +74,10 @@ def app():
     application = QApplication.instance() or QApplication([])
     yield application
     for widget in QApplication.topLevelWidgets():
-        widget.close()
-        widget.deleteLater()
+        # 子窗口及弹出菜单由所属父窗口销毁，避免重复排入 DeferredDelete。
+        if widget.parentWidget() is None:
+            widget.close()
+            widget.deleteLater()
     application.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     application.processEvents()
 
@@ -2099,6 +2101,189 @@ def test_marked_cell_frame_draws_exposed_edges_and_square_corners_at_two_x():
     with QPainter(image) as painter:
         draw_marked_cell_frame(painter, QRect(2, 2, 24, 16), top=False, bottom=False, left=False, right=False)
     assert image.pixelColor(4, 4) == image.pixelColor(51, 35) == base
+
+
+def test_workspace_catalog_splitter_and_headers(app):
+    """目录和绘图区顶栏等高、分隔器可调宽，保留同一个 MDI 容器。"""
+    window = MainWindow()
+    window.show()
+    app.processEvents()
+    splitter = window._body_splitter
+    assert isinstance(splitter, QSplitter) and splitter.count() == 2
+    assert splitter.handleWidth() == 24 and not splitter.childrenCollapsible()
+    assert window._catalog_header.height() == window._plot_header.height() == 36
+    assert window._catalog_header.mapTo(window, QPoint()).y() == window._plot_header.mapTo(window, QPoint()).y()
+    assert window._collapse_catalog.size() == QSize(36, 36)
+    assert window._collapse_catalog.geometry().right() == window._catalog_header.rect().right()
+    initial = splitter.sizes()[0]
+    assert 300 <= initial <= 340
+    mdi = window.mdi_area
+    handle = splitter.handle(1)
+    center = handle.rect().center()
+    QTest.mousePress(handle, Qt.MouseButton.LeftButton, pos=center)
+    QTest.mouseMove(handle, center + QPoint(120, 0))
+    QTest.mouseRelease(handle, Qt.MouseButton.LeftButton, pos=handle.rect().center())
+    app.processEvents()
+    assert splitter.sizes()[0] > 360 and window.mdi_area is mdi
+    window.resize(window.minimumSize())
+    app.processEvents()
+    assert window._catalog_header.height() == window._plot_header.height()
+    assert splitter.sizes()[0] >= window._settings_panel.minimumWidth()
+    assert splitter.sizes()[1] >= window._plot_panel.minimumWidth()
+
+
+def test_workspace_catalog_tabs_and_counts(app, monkeypatch):
+    """通栏三等分页签按真实目录条目计数，英文多位数在最窄分区也完整显示。"""
+    monkeypatch.setattr(i18n, "_language", "en")
+    window = MainWindow()
+    window.show()
+    app.processEvents()
+    tabs = window.catalog_tabs
+    bar = tabs.tabBar()
+    assert [tabs.tabText(i) for i in range(3)] == ["Dataset", "Groups", "Figures"]
+
+    datasets: list[DatasetItem] = [{"id": number, "name": f"Dataset {number}", "parent": None if number == 1 else 1}
+                                   for number in range(1, 106)]
+    window.dataset_list.set_datasets(datasets)
+    window.group_list.set_schemes(1, [{"name": "A", "groups": [{"name": str(i), "num": [0]} for i in range(12)]},
+                                      {"name": "B", "groups": [{"name": "Other", "num": [0]}]}])
+    results: list[ResultItem] = [{"id": 1, "title": "Plot", "dataset": 1, "figures": [
+        {"key": "all", "title": "All pages", "window_state": "visible", "active": True},
+        *[{"key": i, "title": str(i), "window_state": "closed", "active": False} for i in range(12)],
+    ]}]
+    window.result_tree.set_results(results)
+    assert [tabs.tabText(i) for i in range(3)] == ["Dataset 105", "Groups 13", "Figures 13"]
+    for width in (window._settings_panel.minimumWidth(), 470):
+        window._body_splitter.setSizes([width, sum(window._body_splitter.sizes()) - width])
+        app.processEvents()
+        widths = [bar.tabRect(i).width() for i in range(3)]
+        assert max(widths) - min(widths) <= 1
+        assert sum(widths) == bar.width() == tabs.contentsRect().width()
+        assert bar.tabRect(0).width() >= bar.fontMetrics().horizontalAdvance(tabs.tabText(0)) + 8
+    window.group_list.set_schemes(2, [])
+    window.result_tree.set_results([])
+    window.dataset_list.set_datasets([])
+    assert [tabs.tabText(i) for i in range(3)] == ["Dataset", "Groups", "Figures"]
+
+
+def test_workspace_catalog_fold_and_group_entry(app):
+    """三个折叠入口共享状态、宽度和图窗，分组入口按需要展开目录。"""
+    window = MainWindow()
+    window.resize(1460, 800)
+    window.show()
+    app.processEvents()
+    splitter = window._body_splitter
+    action = window._actions["show_catalog"]
+    assert action.isCheckable() and action.isChecked()
+    assert not window._expand_catalog.isVisible()
+    window._collapse_catalog.click()
+    app.processEvents()
+    assert window._settings_panel.isHidden() and splitter.handle(1).isHidden()
+    assert splitter.sizes()[0] == 0 and window._plot_panel.width() == splitter.contentsRect().width()
+    assert not action.isChecked() and window._expand_catalog.isVisible()
+    dock = window._catalog_dock
+    assert dock.isVisible() and dock.width() == dock.minimumWidth() == dock.maximumWidth()
+    assert window._expand_catalog.size() == QSize(24, 36)
+    assert window._expand_catalog.mapTo(window, QPoint()).y() == window._plot_header.mapTo(window, QPoint()).y()
+    assert dock.mapTo(window, QPoint()).x() + dock.width() + 12 == window._plot_panel.mapTo(window, QPoint()).x()
+    assert dock.height() == window._plot_panel.height()
+    window._actions["manage_groups"].trigger()
+    assert not window._settings_panel.isHidden() and window.catalog_tabs.currentWidget() is window._dataset_page
+
+    window.dataset_list.set_datasets([{"id": 7, "name": "A", "parent": None}, {"id": 9, "name": "B", "parent": 7}])
+    window.dataset_list.set_current(7)
+    window.group_list.set_schemes(7, [{"name": "Reference", "groups": [{"name": "First", "num": [0]}]}])
+    window.catalog_tabs.setCurrentWidget(window.group_list)
+    window.group_list.select_scheme("Reference")
+    root = window.group_list._scheme_tree.topLevelItem(0)
+    assert root is not None
+    root.setExpanded(False)
+    subwindow = window.mdi_area.addSubWindow(QWidget())
+    subwindow.show()
+    splitter.setSizes([480, 900])
+    app.processEvents()
+    remembered = splitter.sizes()[0]
+    QTest.keyClick(window, Qt.Key.Key_B, Qt.KeyboardModifier.ControlModifier)
+    app.processEvents()
+    assert window._settings_panel.isHidden() and not action.isChecked()
+    window._expand_catalog.click()
+    app.processEvents()
+    assert abs(splitter.sizes()[0] - remembered) <= 2
+    assert window.catalog_tabs.currentWidget() is window.group_list and not root.isExpanded()
+    assert window.group_list._scheme_tree.currentItem() is root and window.dataset_list.current_id() == 7
+    assert window.mdi_area.subWindowList() == [subwindow] and subwindow.isVisible()
+    assert action.isChecked() and not window._expand_catalog.isVisible()
+    assert dock.isHidden()
+
+    window.catalog_tabs.setCurrentWidget(window.result_tree)
+    opened = []
+    window.group_list.new_group_in_scheme_requested.connect(lambda *args: opened.append(args))
+    action.trigger()
+    assert window._settings_panel.isHidden()
+    window._actions["new_group"].trigger()
+    assert not window._settings_panel.isHidden() and window.catalog_tabs.currentWidget() is window.group_list
+    assert opened == [(7, "Reference")]
+    window.dataset_list.set_current(None)
+    splitter.setSizes([820, 550])
+    action.trigger()
+    window.resize(window.minimumSize())
+    app.processEvents()
+    window._actions["new_group"].trigger()
+    app.processEvents()
+    assert window.catalog_tabs.currentWidget() is window._dataset_page and len(opened) == 1
+    assert splitter.sizes()[1] >= window._plot_panel.minimumWidth() and splitter.sizes()[0] < 820
+
+
+def test_workspace_catalog_pin_feedback(app, monkeypatch):
+    """中英文停靠列自适应标题，悬停及键盘按下均反白图钉。"""
+    widths = []
+    for language in ("zh-CN", "en"):
+        monkeypatch.setattr(i18n, "_language", language)
+        window = MainWindow()
+        window.resize(window.minimumSize())
+        window.show()
+        app.processEvents()
+        for folded in (False, True):
+            window.set_catalog_visible(not folded)
+            app.processEvents()
+            button = window._expand_catalog if folded else window._collapse_catalog
+            assert button.iconSize() == QSize(15, 15)
+            QTest.mouseMove(window._plot_header, window._plot_header.rect().center())
+            app.processEvents()
+
+            def colors():
+                image = window.grab(QRect(button.mapTo(window, QPoint()), button.size())).toImage()
+                return {image.pixelColor(x, y).name() for x in range(image.width()) for y in range(image.height())}
+
+            assert {"#475569", "#f1f5f9"} <= colors()
+            assert "#3b82f6" not in colors()
+            QTest.mouseMove(button, button.rect().center())
+            app.processEvents()
+            assert {"#1e40af", "#ffffff"} <= colors()
+            QTest.mouseMove(window._plot_header, window._plot_header.rect().center())
+            window.mdi_area.setFocus()
+            for _ in range(30):
+                QTest.keyClick(window, Qt.Key.Key_Tab)
+                if button.hasFocus():
+                    break
+            assert button.hasFocus()
+            button.setDown(True)
+            app.processEvents()
+            assert {"#1e40af", "#ffffff", "#3b82f6"} <= colors()
+            button.setDown(False)
+            QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+            app.processEvents()
+            assert window._settings_panel.isHidden() == (not folded)
+            button = window._collapse_catalog if folded else window._expand_catalog
+            QTest.mouseMove(window._plot_header, window._plot_header.rect().center())
+            app.processEvents()
+            assert "#3b82f6" not in colors()
+        widths.append(window._catalog_dock.width())
+        assert window._plot_panel.width() >= window._plot_panel.minimumWidth()
+        window.close()
+        window.deleteLater()
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert widths[0] < widths[1]
 
 
 def test_workspace_shortcuts_fit_and_share_menu_state(app):

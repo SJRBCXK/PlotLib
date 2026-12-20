@@ -579,6 +579,54 @@ def point_offsets(found: Mapping[tuple[int, int], Points], channel: int) -> dict
     return offsets
 
 
+def point_rows(found: Mapping[tuple[int, int], Points],
+               channels: int | Iterable[int] | None = None) -> dict[tuple[int, int], int | None]:
+    """
+    提取每个样品、源通道的首个点在原始数据中的零基行号，供 `~plotlib.trim_rows` 按通道裁行。
+
+    Parameters
+    ----------
+    found : mapping
+        `points` 的结果，``{(样品号, 源通道号): Points}``。
+    channels : int, iterable of int or None, default: None
+        只取这些源通道；None 取全部。
+
+    Returns
+    -------
+    dict
+        按 *found* 的迭代顺序返回 ``{(样品号, 源通道号): 行号}``，首个点以对应点结果的行数组顺序为准。
+        未检出时值为 None，作为裁切边界传给 `~plotlib.trim_rows` 后保留该通道并填充 NaN。
+        未参与检测的样品和通道组合不在字典中。
+
+    Raises
+    ------
+    ValueError
+        *channels* 里有 *found* 没有的源通道。
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from plotlib import DataSet, point_rows, points, run_operation, select
+    >>> t = np.linspace(0, 2, 201)
+    >>> data = DataSet().form_array(np.column_stack([t, (t >= 0.6) * 1.0]), ['A', 'A'], ['t (s)', 'V'], 0, 2)
+    >>> found = points(run_operation(select(data, 'V'), 'onset', x=0, algorithm='threshold'), data)
+    >>> point_rows(found)
+    {(0, 1): 60}
+    """
+    available = sorted({own for _, own in found})
+    wanted = None
+    if channels is not None:
+        if isinstance(channels, (str, bytes)) or not isinstance(channels, Iterable):
+            wanted = [channels]                                     # 一个通道号（字符串也当一个值，下面报错）
+        else:
+            wanted = list(channels)
+        for channel in wanted:
+            if not _is_index(channel) or channel not in available:
+                raise PlotlibValueError('compute.point_rows_channel', channel=channel, channels=available)
+    return {key: int(point.rows[0]) if point.rows.size else None
+            for key, point in found.items() if wanted is None or key[1] in wanted}
+
+
 def _valid_rows(source: DataSet, sample: int) -> int:
     """按样品全部原通道确定有效行数，只裁掉末尾连续的全 NaN 行。"""
     block = source.data[:, [position for position, owner in enumerate(source.sample_idx) if owner == sample]]

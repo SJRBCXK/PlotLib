@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
 
 from PySide6.QtCore import QCoreApplication, QEvent, QItemSelectionModel, QPoint, Qt
 from PySide6.QtGui import QImage
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -33,6 +34,7 @@ from plotlib_gui.main_window import MainWindow
 from plotlib_gui.panels.bar_plot_form import BarPlotForm
 from plotlib_gui.panels.collect import CollectWizard
 from plotlib_gui.panels.compute import ComputeDialog
+from plotlib_gui.panels.editdataset import EditDatasetDialog, _BoundField, _Ranges, _RegisteredOperationFields
 from plotlib_gui.panels.onset import OnsetDialog
 from plotlib_gui.panels.curve_plot_form import CurvePlotForm
 from plotlib_gui.panels.data_views import DataPreview, SampleTable
@@ -76,7 +78,13 @@ _PREVIEWS = (
     ("edit-conflict", "edit-conflict", BatchEditConflictDialog),
     ("edit-pages", "edit-pages", FigurePageDialog),
     ("appearance", "appearance", PlotStyleDialog),
-    ("data-preview", "data-preview", DataPreview),
+    ("data-preview", "data-preview", EditDatasetDialog),
+    ("edit-dataset", "edit-dataset", EditDatasetDialog),
+    ("edit-dataset-table", "edit-dataset-table", EditDatasetDialog),
+    ("dataset-workbench", "dataset-workbench", EditDatasetDialog),
+    ("dataset-workbench-edit", "dataset-workbench-edit", EditDatasetDialog),
+    ("dataset-workbench-filtered", "dataset-workbench-filtered", EditDatasetDialog),
+    ("dataset-workbench-processing", "dataset-workbench-processing", EditDatasetDialog),
     ("export", "export-png", ExportDialog),
     ("export-plotly", "export-html-batch", ExportDialog),
     ("error-details", "error-details", ErrorDialog),
@@ -172,6 +180,21 @@ def _capture_variants(window: MainWindow, state: str, capture: Callable[[str, QW
         capture("analysis-menu", menu)
         menu.close()
     elif state == "dataset":
+        splitter = window._body_splitter
+        sizes = splitter.sizes()
+        width = min(460, sum(sizes) - window._plot_panel.minimumWidth())
+        splitter.setSizes([width, sum(sizes) - width])
+        capture("dataset-catalog-wide", window)
+        QTest.mouseMove(window._collapse_catalog, window._collapse_catalog.rect().center())
+        capture("dataset-catalog-pin-hover", window)
+        QTest.mouseMove(window._plot_header, window._plot_header.rect().center())
+        window.set_catalog_visible(False)
+        capture("dataset-catalog-folded", window)
+        QTest.mouseMove(window._expand_catalog, window._expand_catalog.rect().center())
+        capture("dataset-catalog-folded-pin-hover", window)
+        QTest.mouseMove(window._plot_header, window._plot_header.rect().center())
+        window.set_catalog_visible(True)
+        splitter.setSizes(sizes)
         dataset_id = window.dataset_list.current_id()
         if dataset_id is not None:
             menu = window.dataset_list._dataset_menu(dataset_id)
@@ -223,6 +246,9 @@ def _capture_variants(window: MainWindow, state: str, capture: Callable[[str, QW
         dialog.set_groups({})
         capture("group-workbench-new-scheme", dialog)
     elif state == "results":
+        window.set_catalog_visible(False)
+        capture("results-catalog-folded", window)
+        window.set_catalog_visible(True)
         first_window, second_window = window.mdi_area.subWindowList()[:2]
         if isinstance(first_window, FigureWindow) and isinstance(second_window, FigureWindow):
             _capture_menu(first_window._context_menu(), "figure-context-menu", capture)
@@ -310,25 +336,104 @@ def _capture_variants(window: MainWindow, state: str, capture: Callable[[str, QW
             tabs.setCurrentIndex(index)
             capture(f"axis-{name}", dialog)
     elif state == "data-preview":
-        dialog = _child(window, DataPreview)
-        dialog._sample.set_selected([0, 8])
-        dialog._channel.set_selected([0, 3])
+        dialog = _child(window, EditDatasetDialog)
+        editor = dialog._editor
+        editor._sample_filter.set_selected([0, 1])
+        editor._channel_filter.set_selected([0, 2])
         capture("data-preview-filtered", dialog)
-        _capture_checklist(dialog._sample, (0, 1), "data-preview-sample-filter", capture)
-        _capture_checklist(dialog._channel, (0, 1), "data-preview-channel-filter", capture)
-        dialog._channel.set_selected([])
+        _capture_checklist(editor._sample_filter, (0, 1), "data-preview-sample-filter", capture)
+        _capture_checklist(editor._channel_filter, (0, 1), "data-preview-channel-filter", capture)
+        editor._channel_filter.set_selected([])
         capture("data-preview-empty-selection", dialog)
-        units = ("s", "V", "A", "Hz", "N", "W", "Ω", "Pa", "")
-        dialog.set_columns([
-            {"sample": 0, "sample_name": "Run 0", "channel": channel, "unit": unit, "title": unit}
-            for channel, unit in enumerate(units)
-        ])
-        dialog.set_selected_samples([0])
-        header = dialog._table.horizontalHeader()
-        width = dialog._table.viewport().width() // len(units)
-        for channel in range(len(units)):
-            header.resizeSection(channel, width)
+        editor._sample_filter.set_selected([0, 1])
+        editor._channel_filter.set_selected([0, 1, 2])
+        header = editor.table.horizontalHeader()
+        for column in range(6):
+            header.resizeSection(column, header.minimumSectionSize())
         capture("data-preview-channel-badges", dialog)
+    elif state == "edit-dataset":
+        dialog = _child(window, EditDatasetDialog)
+        confirmation = dialog._close_confirmation(True)
+        confirmation.show()
+        capture("edit-dataset-close-confirmation", confirmation)
+        confirmation.close()
+        confirmation.deleteLater()
+    elif state in ("dataset-workbench", "dataset-workbench-edit"):
+        dialog = _child(window, EditDatasetDialog)
+        editor = dialog._editor
+        table = editor.table
+        model = table.model()
+        assert model is not None
+        editor._show_sources.setChecked(True)
+        table.select_data_columns(0, 1)
+        capture(f"{state}-column-selection", dialog)
+        editor._channel_filter.set_selected([0, 2])
+        table.setCurrentIndex(model.index(5, 0))
+        table._navigate_data(Qt.Key.Key_Down, True)
+        table._navigate_data(Qt.Key.Key_Right, True)
+        capture(f"{state}-excel-expansion", dialog)
+    elif state == "edit-dataset-table":
+        dialog = _child(window, EditDatasetDialog)
+        editor = dialog._editor
+        model = editor.model
+        assert model is not None
+        editor.select_context(editing=False)
+        editor._show_sources.setChecked(True)
+        capture("edit-dataset-table-sources", dialog)
+        editor._show_sources.setChecked(False)
+        editor._sample_filter.set_selected([1])
+        editor.select_context(editing=True)
+        capture("edit-dataset-table-filtered", dialog)
+        editor._sample_filter.set_selected([0, 1])
+        index = model.index(5, 1)
+        editor.table.setCurrentIndex(index)
+        point = editor.table.visualRect(index).center()
+        menu = editor._cell_menu(point)
+        menu.popup(editor.table.viewport().mapToGlobal(point))
+        capture("edit-dataset-table-context-menu", menu)
+        menu.close()
+        menu.deleteLater()
+        header = editor.table.horizontalHeader()
+        point = QPoint(header.sectionViewportPosition(1) + 8, header.height() // 2)
+        menu = editor._header_menu(1, point)
+        menu.popup(header.viewport().mapToGlobal(point))
+        capture("edit-dataset-table-column-menu", menu)
+        menu.close()
+        menu.deleteLater()
+        editor.table.setCurrentIndex(index)
+        model.setData(index, "invalid")
+        dialog._finish.click()
+        capture("edit-dataset-table-error", dialog)
+    elif state == "dataset-workbench-processing":
+        dialog = _child(window, EditDatasetDialog)
+        editor = dialog._editor
+        sizes = dialog._body.sizes()
+        dialog._body.setSizes([max(0, sizes[0] - 40), sizes[1] + 40])
+        capture("dataset-workbench-processing-split", dialog)
+        dialog._body.setSizes(sizes)
+        editor.select_context(editing=False)
+        editor._sample_filter.set_selected([1])
+        capture("dataset-workbench-processing-filtered", dialog)
+        editor._sample_filter.set_selected([0, 1])
+        editor.select_context(editing=True)
+        fields = dialog._fields
+        assert isinstance(fields, _RegisteredOperationFields)
+        start = fields._fields["start"]
+        end = fields._fields["end"]
+        assert isinstance(start, _BoundField) and isinstance(end, _BoundField)
+        start.mode.set_value("row")
+        end.mode.set_value("length")
+        capture("dataset-workbench-processing-expanded", dialog)
+        dialog._operation.set_value("delete_rows")
+        fields = dialog._fields
+        assert isinstance(fields, _RegisteredOperationFields)
+        ranges = fields._fields["ranges"]
+        assert isinstance(ranges, _Ranges)
+        ranges._add()
+        capture("dataset-workbench-processing-ranges", dialog)
+        for operation in ("mask_rows", "sort_rows", "drop_empty_rows", "split_channels", "join_samples", "join_columns"):
+            dialog._operation.set_value(operation)
+            capture(f"dataset-workbench-{operation.replace('_', '-')}", dialog)
     elif state == "compute-operation":
         dialog = _child(window, ComputeDialog)
         _capture_checklist(dialog._result_channel, (1,), "compute-result-channel-filter", capture)
@@ -437,7 +542,11 @@ def _capture_reorder(capture: Callable[[str, QWidget], None], *, compact: bool):
 def _close_preview_window(app: QApplication, window: MainWindow):
     for dialog in reversed(window.findChildren(QDialog)):
         if dialog.isVisible():
-            dialog.reject()
+            if isinstance(dialog, EditDatasetDialog):
+                # 画廊仅使用隔离示例，关闭时直接丢弃本次截图的草稿。
+                dialog.close_confirmed()
+            else:
+                dialog.reject()
     window.close()
     window.deleteLater()
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
@@ -529,9 +638,11 @@ def _render_previews(app: QApplication, output: Path, *, compact: bool, scale: i
                 minimum = widget.minimumSizeHint().expandedTo(widget.minimumSize())
                 widget.resize(minimum.width(), max(minimum.height(), 480))
             elif compact and state in ("compute-formula", "compute-formula-rows", "compute-error", "compute-filter",
-                                       "compute-gaps", "compute-slice", "compute-resample", "onset"):
+                                       "compute-gaps", "compute-slice", "compute-resample", "onset", "data-preview", "edit-dataset", "edit-dataset-table",
+                                       "dataset-workbench", "dataset-workbench-edit", "dataset-workbench-filtered",
+                                       "dataset-workbench-processing"):
                 widget.resize(widget.minimumSize())
-            elif compact and state in ("appearance", "data-preview", "derive", "collect", "error-details", "group-workbench",
+            elif compact and state in ("appearance", "derive", "collect", "error-details", "group-workbench",
                                        "edit-batch", "edit-bar-batch", "edit-figure", "edit-bar-figure",
                                        "compute-operation", "compute-checklist"):
                 widget.resize(widget.minimumSizeHint().expandedTo(widget.minimumSize()))

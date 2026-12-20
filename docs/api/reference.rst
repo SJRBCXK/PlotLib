@@ -118,6 +118,7 @@ API 参考
    points
    Points
    point_offsets
+   point_rows
    operators.slice_x
    operators.resample
    reduce_groups
@@ -127,6 +128,45 @@ API 参考
    operations
    register_operation
    OperationSpec
+
+数据集编辑与表格互通
+--------------------
+
+编辑函数返回新的数据集，保留原列的来源索引。按行裁切、删行、筛选与排序、选择及拆分样品与通道、修改标题和样品名称可连续组合。
+拼接函数支持追加样品或按样品号对齐通道。使用 :func:`edit_operations` 查看登记的处理操作及参数，
+并通过 :func:`register_edit` 登记自定义操作。
+使用 :func:`to_table` 和 :func:`from_table` 往返制表符文本，程序中的可编辑表格可使用 :class:`TableData`。
+行区间、列来源和数值转换规则见 :doc:`data`。
+
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   trim_rows
+   delete_rows
+   delete_channels
+   pick_channels
+   pick_samples
+   insert_index
+   set_units
+   rename_samples
+   mask_rows
+   sort_rows
+   drop_empty_rows
+   split_channels
+   join_samples
+   join_columns
+   EditParameter
+   EditSpec
+   register_edit
+   edit_operations
+   TableData
+   to_table_data
+   from_table_data
+   to_table
+   from_table
+   format_cell
+   parse_cell
 
 公式
 ----

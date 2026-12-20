@@ -45,8 +45,12 @@ Examples
 from .dataset import DataSet
 from .dataloader import Dataloader, NoFileSelected
 from .compute import (OperationSpec, Points, ResultColumns, group_views, interior_gaps, merge, merge_groups, norm,
-                      operations, point_offsets, points, reduce_groups, register_operation, resampled_channels,
+                      operations, point_offsets, point_rows, points, reduce_groups, register_operation, resampled_channels,
                       run_operation, sample_views)
+from .editdataset import (EditParameter, EditSpec, TableData, delete_channels, delete_rows, drop_empty_rows,
+                          edit_operations, format_cell, from_table, from_table_data, insert_index, join_columns,
+                          join_samples, mask_rows, parse_cell, pick_channels, pick_samples, register_edit,
+                          rename_samples, set_units, sort_rows, split_channels, to_table, to_table_data, trim_rows)
 from .formula import Formula, FormulaError, formula_functions, parse_formula, run_formula
 from .selection import Selection, select
 from .plotter import DataPlotter
@@ -80,6 +84,7 @@ __all__ = [
     'points',
     'Points',
     'point_offsets',
+    'point_rows',
     'norm',
     'reduce_groups',
     'run_operation',
@@ -88,6 +93,32 @@ __all__ = [
     'register_operation',
     'operations',
     'OperationSpec',
+    # 数据集处理（纯编辑）
+    'trim_rows',
+    'delete_rows',
+    'delete_channels',
+    'pick_channels',
+    'pick_samples',
+    'insert_index',
+    'set_units',
+    'rename_samples',
+    'mask_rows',
+    'sort_rows',
+    'drop_empty_rows',
+    'split_channels',
+    'join_samples',
+    'join_columns',
+    'register_edit',
+    'edit_operations',
+    'EditSpec',
+    'EditParameter',
+    'to_table',
+    'from_table',
+    'to_table_data',
+    'from_table_data',
+    'TableData',
+    'format_cell',
+    'parse_cell',
     'run_formula',
     'parse_formula',
     'Formula',

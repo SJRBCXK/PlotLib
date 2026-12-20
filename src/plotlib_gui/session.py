@@ -28,6 +28,7 @@ from plotlib.dataloader import Dataloader
 from plotlib.compute import (onset_details, operations, point_offsets, points, resampled_channels, run_operation,
                              sample_views)
 from plotlib.dataset import DataSet
+from plotlib.editdataset import pick_samples
 from plotlib.errors import PlotlibRuntimeError, PlotlibValueError, PlotlibWarning
 from plotlib.figure_editor import FigureEditor, FigurePatch
 from plotlib.formula import run_formula
@@ -36,6 +37,7 @@ from plotlib.operators import UniformGrid, uniform_grid
 from plotlib.plot_spec import FigureRef
 from plotlib.selection import Selection
 
+from .editdataset import EditStep, EditTable, anchored
 from .errors import DesktopKeyError, DesktopTypeError, DesktopValueError
 from .records import (Batch, BatchProposal, BatchRecipe, ComputePreview, DatasetEntry, DerivedSource, EditIssue,
                       FigureEditOutcome, FileSource, OnsetPreview, PageMismatch)
@@ -179,13 +181,7 @@ class Session:
         if not samples:
             raise DesktopValueError('error.session.reorder_empty')
         samples = _checked_samples(parent_id, dataset, samples)
-        positions = dataset.column_positions
-        channels = sorted(set(dataset.channel_idx))
-        picked = [(new, positions[(sample, channel)])
-                  for new, sample in enumerate(samples) for channel in channels if (sample, channel) in positions]
-        derived = DataSet().columns_to_dataset([dataset.column[col] for _, col in picked], extended=False)
-        derived.sample_idx = [new for new, _ in picked]      # 平行列表直接改写，再统一检查
-        derived.update_attributes()
+        derived = pick_samples(anchored(dataset), samples)      # 套壳后父列就是父数据集里的列位置
         derived_groups = Group(derived, _renumbered_groups(groups or {}, samples))     # 库在这里校验分组
         dataset_id = self._next_dataset_id
         entry = DatasetEntry(id=dataset_id,
@@ -316,6 +312,63 @@ class Session:
                              schemes={},                               # 不继承分组方案（D03 定稿）
                              source=DerivedSource(parent_id=request.dataset_id, description=description,
                                                   compute=request))
+        # ② 再提交
+        self.datasets[dataset_id] = entry
+        self._next_dataset_id += 1
+        # ③ 再通知
+        self._notify('datasets', dataset_id)
+        return dataset_id
+
+    def add_edited_dataset(self, base_id: int, base: DataSet, steps: Sequence[EditStep], *, name: str | None = None,
+                           description: str = '数据集处理') -> int:
+        """
+        把数据集处理草稿保存成派生数据集：按步骤从底数据集重算一遍再登记，返回编号。
+
+        草稿（`~plotlib_gui.editdataset.DatasetDraft`）只是中间态，不进会话；保存这一刻步骤作为来源传进来。
+        底数据集之后被删掉也能保存，来源里仍记它的编号。子数据集不继承分组方案。
+
+        Parameters
+        ----------
+        base_id : int
+            底数据集的编号，记为父编号。
+        base : DataSet
+            草稿的底数据集（``DatasetDraft.base``，``father_idx`` 已指向底数据集的列）。
+        steps : sequence of EditStep
+            已应用的步骤（``DatasetDraft.steps_to_save()``），引用都已换成快照。
+        name : str or None, optional
+            显示名称；省略时为底数据集名称（已删时为「#编号」）加「（说明）」。
+        description : str, default '数据集处理'
+            来源说明，桌面接线层传入当前语言的文案。
+
+        Returns
+        -------
+        int
+            登记后的编号。
+
+        Raises
+        ------
+        ValueError
+            没有步骤（``error.editdataset.unchanged``）；步骤里还有没换成快照的点结果引用（``error.editdataset.unresolved``）
+            或只留了形状的表格编辑（``error.editdataset.not_replayable``）；库报错。
+
+        Notes
+        -----
+        先算好再登记，失败时会话保持原状、不通知、不占编号。来源的 ``edits`` 里，整表的表格编辑只留形状。
+        """
+        # ① 先算好：重算一遍，库和步骤在这一步报错，Session 都还没动
+        if not steps:
+            raise DesktopValueError('error.editdataset.unchanged')
+        dataset = base
+        for step in steps:
+            dataset = step.apply(dataset)
+        if name is None:
+            parent = self.datasets.get(base_id)
+            name = f'{parent.name if parent is not None else f"#{base_id}"}（{description}）'
+        dataset_id = self._next_dataset_id
+        edits = tuple(replace(step, table=None) if isinstance(step, EditTable) and step.table is not None else step
+                      for step in steps)
+        entry = DatasetEntry(id=dataset_id, name=name, dataset=dataset, schemes={},
+                             source=DerivedSource(parent_id=base_id, description=description, edits=edits))
         # ② 再提交
         self.datasets[dataset_id] = entry
         self._next_dataset_id += 1

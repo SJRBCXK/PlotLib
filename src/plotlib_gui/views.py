@@ -15,30 +15,38 @@ from dataclasses import is_dataclass
 from pathlib import Path
 from typing import Any, Literal, cast
 
+import numpy as np
+
 from plotlib.compute import operations, points
 from plotlib.dataset import DataSet
+from plotlib.editdataset import EditParameter, edit_operations
 from plotlib.errors import PlotlibError
 from plotlib.formula import FormulaError, parse_formula
 from plotlib.group import Group, GroupBuilder
 from plotlib.plan import channel_unit, sample_name
 from plotlib.plot_spec import AxisStyle, FigureRef
 
+from .editdataset import (DatasetDraft, DatasetSnapshot, EditOperation, EditStep, EditTable, FromDataset, RowBound,
+                          RowsFromPoints, RowsSnapshot)
 from .errors import DesktopError
-from .forms import bar_values, curve_values, figure_ref_values
+from .forms import bar_values, curve_values, edit_param_value, figure_ref_values
 from .i18n import ui_count, ui_text
-from .records import Batch, ComputePreview, DatasetEntry, DerivedSource, EditIssue, FileSource, OnsetPreview
+from .records import Batch, ComputePreview, DatasetEntry, DerivedSource, EditIssue, EditPreview, FileSource, OnsetPreview
 from .requests import (BarRequest, ComputeRequest, FormulaRowsStep, FormulaStep, OperationStep, PerSampleValues,
                        PlotRequest)
 from .session import Session
 from .view_types import (AxisRangeMode, BatchEditDataValues, BatchEditViewValues, ChannelItem, ComputeGapChannelItem,
-                         ComputeGapItem, ComputeMode, ComputeNonfiniteItem, ComputeOperationItem, ComputeParameterItem,
+                         ComputeGapItem, ComputeMode, ComputeNonfiniteItem, ComputeX, ComputeOperationItem, ComputeParameterItem,
                          ComputePreviewColumnItem, ComputePreviewValues, ComputeResampledItem, DatasetItem,
                          FormulaCheckValues, FormulaDiagnosticValues,
                          FormulaMissingChannelsItem,
-                         DatasetOption, EditAxisKey, EditIssueTarget, EditIssueValues, FigureEditViewValues, FigureKey,
+                         DatasetOption, EditAxisKey, EditDraftState, EditIssueTarget, EditIssueValues,
+                         EditOperationItem, EditParameterItem,
+                         EditPointCoverage, EditPointSourceItem, EditResultValues, EditTableErrorValues,
+                         FigureEditViewValues, FigureKey,
                          GroupConfigValues, GroupItem, GroupOptions, GroupPlanner, GroupSchemeItem,
                          OnsetDiagnosisErrorValues, OnsetDiagnosisValues, PointSourceItem, PreviewColumnItem,
-                         ResultFigureItem, ResultItem, SampleItem, WindowState)
+                         ResultFigureItem, ResultItem, SampleItem, WindowState, WorkbenchTableValues)
 
 type WindowKey = tuple[int, FigureKey]      # (批次编号, 图的键)；Plotly 的「全部页」键为 None
 
@@ -114,12 +122,22 @@ def dataset_items(session: Session) -> list[DatasetItem]:
 
 
 def _source_detail(session: Session, entry: DatasetEntry) -> str:
-    """悬停的来源：导入的是文件路径；派生的逐行写来源和怎么来的（计算得到的列出设置，见 `_compute_lines`）。"""
+    """
+    悬停的来源：导入的是文件路径；派生的逐行写来源和怎么来的。
+
+    计算得到的列出设置（见 `_compute_lines`），数据集处理保存的列出各步的说明（见 `edit_step_summary`，
+    和数据集工作台一样行号从 1 数）。
+    """
     source = entry.source
     if isinstance(source, FileSource):
         return source.path
     lines = [ui_text('provenance.source', name=_source_folder(session, entry))]
-    lines += [source.description] if source.compute is None else _compute_lines(session, entry, source.compute)
+    if source.edits is not None:                                # 数据集处理：说明加逐步的处理说明
+        lines += [source.description] + [edit_step_summary(step) for step in source.edits]
+    elif source.compute is None:
+        lines.append(source.description)
+    else:
+        lines += _compute_lines(session, entry, source.compute)
     return '\n'.join(lines)
 
 
@@ -743,3 +761,334 @@ def edit_issue_values(issue: EditIssue) -> EditIssueValues:
     if issue.index is not None:
         values['queue_index'] = issue.index
     return values
+
+
+# ============================================================================
+# 数据集工作台（L62 / D40）
+# ============================================================================
+
+def edit_operation_items() -> list[EditOperationItem]:
+    """
+    按登记顺序将库处理操作投影成工作台的表单描述。
+
+    每个参数包含名称、类型、是否接受 None 及显式登记的约束，包括可选值、下限、顺序、候选来源和排除关系。
+    函数签名存在默认值时提供 ``default``，按 `~plotlib_gui.forms.edit_param_value` 转换为界面值，None 原样保留。
+    返回值包含当前进程通过 `plotlib.register_edit` 新增的操作，前端使用同一套字段生成逻辑。
+    """
+    items: list[EditOperationItem] = []
+    for spec in edit_operations().values():
+        parameters: list[EditParameterItem] = []
+        for parameter in spec.parameters:
+            item: EditParameterItem = {'name': parameter.name, 'type': parameter.type, 'optional': parameter.optional}
+            if parameter.name in spec.defaults:
+                default = spec.defaults[parameter.name]
+                item['default'] = None if default is None else edit_param_value(parameter.type, default)
+            if parameter.choices:
+                item['choices'] = list(parameter.choices)
+            if parameter.minimum is not None:
+                item['minimum'] = parameter.minimum
+            if parameter.none_means is not None:
+                item['none_means'] = parameter.none_means
+            if parameter.ordered:
+                item['ordered'] = True
+            if parameter.source is not None:
+                item['source'] = parameter.source
+            if parameter.exclude is not None:
+                item['exclude'] = parameter.exclude
+            parameters.append(item)
+        items.append({'name': spec.name, 'parameters': parameters})
+    return items
+
+
+def edit_draft_state(session: Session, draft: DatasetDraft) -> EditDraftState:
+    """
+    数据集处理草稿的状态：底数据集、锁定与能否撤销重做、当前结果的样品和通道、能用的点结果、拼接的候选数据集、
+    历史和位置。
+
+    点结果只在 ``draft.points_usable`` 时列出：底数据集的派生数据集里，库的 `plotlib.points` 能对上当前结果的，
+    每项带源通道和各样品参与检测的通道（含没检出的）。不可用时列表为空，``points_reason`` 给出原因。
+    拼接的候选（``datasets``）是底数据集以外的已登记数据集，写法同 `dataset_options`。
+    历史包含可重做的步骤，说明见 `edit_step_summary`；``history_index`` 是已应用的步数。
+    """
+    current = draft.current
+    usable = draft.points_usable
+    return {'base': {'id': draft.base_id, 'name': draft.base_name}, 'locked': draft.locked, 'dirty': draft.dirty,
+            'can_undo': draft.can_undo, 'can_redo': draft.can_redo,
+            'samples': sample_items(current), 'channels': channel_items(current),
+            'point_sources': _edit_point_sources(session, draft.base_id, current) if usable else [],
+            'points_reason': None if usable else ui_text('editdataset.points_changed'),
+            'datasets': [option for option in dataset_options(session) if option['id'] != draft.base_id],
+            'history': [{'kind': step.kind, 'summary': edit_step_summary(step)}  # type: ignore[typeddict-item]
+                        for step in draft.history],
+            'history_index': draft.position}
+
+
+def _edit_point_sources(session: Session, base_id: int, current: DataSet) -> list[EditPointSourceItem]:
+    """底数据集的点结果里能对上 *current* 的，按编号；底数据集删了也照找（看派生记录的父编号）。"""
+    names = {option['id']: option['name'] for option in dataset_options(session)}
+    items: list[EditPointSourceItem] = []
+    for entry in session.datasets.values():
+        if not (isinstance(entry.source, DerivedSource) and entry.source.parent_id == base_id):
+            continue
+        try:
+            found = points(entry.dataset, current)
+        except PlotlibError:                                    # 不是点结果，或对不上当前结果
+            continue
+        if not found:
+            continue
+        coverage: dict[int, list[int]] = {}
+        for sample, channel in found:
+            coverage.setdefault(sample, []).append(channel)
+        items.append({'id': entry.id, 'name': names[entry.id], 'channels': sorted({c for _, c in found}),
+                      'coverage': [EditPointCoverage(sample=sample, channels=sorted(channels))
+                                   for sample, channels in coverage.items()]})
+    return items
+
+
+def workbench_table_values(dataset: DataSet) -> WorkbenchTableValues:
+    """
+    已登记数据集给数据集工作台的只读表格：全部列、和列等序的实际列名、父列和原始列（内部编码，
+    非负是列位置、-1 是没有来源）、总行数、按需取数（同 `edit_result_values`：末尾补齐的格子为 None）。
+    """
+    return _table_values(dataset)
+
+
+def _table_values(dataset: DataSet) -> WorkbenchTableValues:
+    """工作台表格的共用部分；列、来源和取数回调来自同一份数据集。"""
+    positions = dict(dataset.column_positions)
+    data = dataset.data
+    limits = []
+    for column in range(data.shape[1]):
+        filled = np.flatnonzero(~np.isnan(data[:, column]))
+        limits.append(int(filled[-1]) + 1 if filled.size else 0)
+
+    def reader(row: int, sample: int, channel: int) -> float | int | complex | None:
+        position = positions.get((sample, channel))
+        if position is None or not 0 <= row < limits[position]:
+            return None
+        return data[row, position].item()
+
+    return {'columns': preview_column_items(dataset), 'column_names': list(dataset.names),
+            'father': [int(i) for i in dataset.father_idx], 'initial': [int(i) for i in dataset.initial_idx],
+            'row_count': int(data.shape[0]), 'reader': reader}
+
+
+def edit_result_values(preview: EditPreview) -> EditResultValues:
+    """
+    草稿结果给结果视图：全部列、总行数、按需取数，以及最近一步裁行的明细（别的步骤为空、``x`` 为 None）。
+    ``column_names`` 是和 ``columns`` 同序的实际列名（``dataset.names``），供按名字筛选；``father``、``initial``
+    是各列的来源（父列指向草稿的底数据集，见 `workbench_table_values`）。
+
+    取数 ``reader(行, 样品号, 通道号)``：超出这一列有效行数（末尾补齐的 NaN）、没有这一列时为 None，
+    列中间的 NaN 和无穷原样给出。列和取数回调来自同一份结果。
+
+    ``range_labels`` 是工作台显示的各列裁切区间（和 ``starts`` 同键），按界面口径从 1 数、两头都含：
+    「第 a～b 行」，只有一行时「第 a 行」，裁空时「（空）」，没检出时「未检出」。
+    """
+    labels: dict[tuple[int, int], str] = {}
+    ends = dict(preview.ends)
+    for key, start in preview.starts:
+        end = ends.get(key)
+        if start is None or end is None:
+            labels[key] = ui_text('editdataset.undetected')
+        elif end <= start:
+            labels[key] = ui_text('editdataset.empty_text')
+        elif end - start == 1:
+            labels[key] = ui_text('editdataset.bound_row', row=end)
+        else:
+            labels[key] = ui_text('editdataset.range_rows', start=start + 1, end=end)
+    return {**_table_values(preview.dataset),
+            'sample_rows': dict(preview.sample_rows), 'starts': dict(preview.starts), 'ends': dict(preview.ends),
+            'undetected': list(preview.undetected), 'x': cast(ComputeX, preview.x), 'range_labels': labels}
+
+
+def edit_table_error_values(error: PlotlibError | DesktopError) -> EditTableErrorValues:
+    """
+    表格提交失败的报错给表格定位：库的报错参数按报错键换成统一的（field, row, column）。
+
+    数据格不是数、一行比表头宽 → ``('data', 行, 列)``；数据行标签格不空 → ``('label', 行, None)``；
+    样品号 → ``('sample', None, 列)``；来源、名字、标题 → ``(那一行, None, 列)``；同一通道标题对不上 →
+    ``('unit', None, 列)``；表头整体写错等没法定位的都为 None。行列从 0 数，列不算标签列。
+
+    能定位的报错文字由界面按界面口径重新生成（行号、列号从 1 数，行名用表格里的称呼），定位坐标照旧从 0 数；
+    没法定位的报错用库的原文。
+    """
+    values = error.values
+    field: str | None = None
+    row = column = None
+    if error.key in ('editdataset.table_cell', 'editdataset.table_width'):
+        field, row, column = 'data', values['row'], values['column']
+    elif error.key == 'editdataset.table_row_label':
+        field, row = 'label', values['row']
+    elif error.key == 'editdataset.table_sample':
+        field, column = 'sample', values['column']
+    elif error.key in ('editdataset.table_lineage', 'editdataset.table_text'):
+        field, column = str(values['field']), values['column']
+    elif error.key == 'dataset.unit_mismatch':
+        field, column = 'unit', values['column']
+    message = _table_error_text(error)
+    return {'key': error.key, 'message': str(error) if message is None else message, 'field': field,
+            'row': cast(int | None, row), 'column': cast(int | None, column)}
+
+
+_TABLE_ERROR_TEXTS = {      # 库的表格报错键 → 界面的文案键（行号、列号从 1 数）
+    'editdataset.table_cell': 'editdataset.error_cell',
+    'editdataset.table_width': 'editdataset.error_width',
+    'editdataset.table_row_label': 'editdataset.error_row_label',
+    'editdataset.table_sample': 'editdataset.error_sample',
+    'editdataset.table_lineage': 'editdataset.error_lineage',
+    'editdataset.table_text': 'editdataset.error_text',
+    'dataset.unit_mismatch': 'editdataset.error_unit_mismatch',
+}
+_TABLE_ROW_NAMES = {'sample': 'editdataset.header_sample', 'name': 'editdataset.header_name',
+                    'unit': 'editdataset.header_unit', 'father': 'editdataset.header_father',
+                    'initial': 'editdataset.header_initial'}
+
+
+def _table_error_text(error: PlotlibError | DesktopError) -> str | None:
+    """能定位的表格报错按界面口径重写；行、列加 1，``field`` 换成表格里的行名。不认识的键为 None。"""
+    key = _TABLE_ERROR_TEXTS.get(error.key)
+    if key is None:
+        return None
+    values = dict(error.values)
+    for name in ('row', 'column'):
+        position = values.get(name)
+        if isinstance(position, int):
+            values[name] = position + 1
+    if 'field' in values:
+        row_name = _TABLE_ROW_NAMES.get(str(values['field']))
+        values['field'] = values['field'] if row_name is None else ui_text(row_name)
+    return ui_text(key, **values)
+
+
+def edit_step_summary(step: EditStep) -> str:
+    """
+    一步数据集处理的说明（当前界面语言），草稿历史和目录悬停共用。
+
+    处理操作按登记名取文案模板 ``editdataset.summary_<登记名>``，参数按类型写成文字（见 `_param_text`）：
+    行号按界面口径（起点第 s + 1 行，终点第 e 行，删第 a + 1～b 行），通道写 ``cN``，没写的取库函数的默认值。
+    几项内置操作的模板要拼条件或分情况，由 `_SUMMARY_COMPOSERS` 组句；没有模板的（脚本登记的）写成
+    「登记名：参数 = 值，…」，只列写了的参数。
+    """
+    if isinstance(step, EditTable):
+        if step.cells is not None and step.rows is not None:
+            return ui_text('editdataset.summary_edit_cells', count=len(step.cells), rows=step.rows)
+        rows, columns = step.shape if step.shape is not None else (0, 0)
+        return ui_text('editdataset.summary_edit_table', rows=rows, columns=columns)
+    texts = {parameter.name: _param_text(parameter, step.value(parameter.name)) for parameter in step.spec.parameters}
+    compose = _SUMMARY_COMPOSERS.get(step.name)
+    if compose is not None:
+        return compose(step, texts)
+    try:
+        return ui_text(f'editdataset.summary_{step.name}', **texts)
+    except KeyError:                                # 没有模板（或模板用了别的占位符）：通用写法
+        return ui_text('editdataset.summary_operation', name=step.name,
+                       params=_joined(f'{key} = {texts[key]}' for key, _ in step.params))
+
+
+def _param_text(parameter: EditParameter, value: Any) -> str:
+    """一个参数写成说明里的文字，按参数类型；None 按类型写「不限」「全部样品」「不加」等。"""
+    kind = parameter.type
+    if value is None:
+        if kind == 'samples':
+            return ui_text('editdataset.all_samples')
+        if kind == 'channels':
+            return ui_text('editdataset.all_channels' if parameter.exclude is not None else 'editdataset.every_channel')
+        if kind == 'x':
+            return ui_text('editdataset.x_none')
+        if kind == 'text':
+            return ui_text('editdataset.value_unchanged')
+        return ui_text('editdataset.bound_unbounded')
+    if kind == 'x':
+        return ui_text('compute.x_index') if value == 'index' else f'c{value}'
+    if kind == 'choice':                            # 选项优先用本地化文字（脚本登记的操作也能命中）
+        return _choice_text(parameter.name, value)
+    if isinstance(value, str):
+        return value if value or kind != 'text' else ui_text('editdataset.empty_text')
+    if kind == 'channel':
+        return f'c{value}'
+    if kind == 'channels':
+        return _joined(f'c{channel}' for channel in value)
+    if kind in ('samples', 'texts'):
+        return _joined(map(str, value))
+    if kind == 'bool':
+        return ui_text('editdataset.value_yes' if value else 'editdataset.value_no')
+    if kind == 'channel_texts':
+        return _joined(f'c{channel} → {text}' for channel, text in value)
+    if kind == 'sample_texts':
+        return _joined(f'{sample} → {text}' for sample, text in value)
+    if kind == 'row_start':
+        return _bound_text(value, shift=1)
+    if kind == 'row_end':
+        return _bound_text(value)
+    if kind == 'row_ranges':
+        return _joined(str(start + 1) if end - start == 1 else f'{start + 1}～{end}'
+                       for start, end in value if end > start)
+    if isinstance(value, (FromDataset, DatasetSnapshot)):
+        return f'#{value.dataset_id}'
+    return str(value)
+
+
+def _choice_text(parameter: str, value: object) -> str:
+    """选项的显示文字：``editdataset.choice_<参数>_<值>``，没有这个键时写原值。"""
+    try:
+        return ui_text(f'editdataset.choice_{parameter}_{value}')
+    except KeyError:
+        return str(value)
+
+
+def _trim_summary(step: EditOperation, texts: dict[str, str]) -> str:
+    length = step.value('length')
+    end = texts['end'] if length is None else ui_text('editdataset.bound_length', length=length)
+    return ui_text('editdataset.summary_trim_rows', channels=texts['channels'], start=texts['start'], end=end,
+                   x=texts['x'])
+
+
+def _delete_rows_summary(step: EditOperation, texts: dict[str, str]) -> str:
+    if step.value('samples') is None:
+        return ui_text('editdataset.summary_delete_rows', ranges=texts['ranges'])
+    return ui_text('editdataset.summary_delete_rows_samples', ranges=texts['ranges'], samples=texts['samples'])
+
+
+def _delete_channels_summary(step: EditOperation, texts: dict[str, str]) -> str:
+    conditions = [ui_text(f'editdataset.cond_{name}', values=texts[name])
+                  for name in ('samples', 'channels', 'units', 'names') if step.value(name) is not None]
+    return ui_text('editdataset.summary_delete_channels', conditions=_joined(conditions))
+
+
+def _mask_rows_summary(step: EditOperation, texts: dict[str, str]) -> str:
+    key = 'editdataset.summary_mask_rows_keep' if step.value('keep') else 'editdataset.summary_mask_rows_drop'
+    return ui_text(key, channel=texts['channel'], low=texts['low'], high=texts['high'], samples=texts['samples'])
+
+
+def _sort_rows_summary(step: EditOperation, texts: dict[str, str]) -> str:
+    order = ui_text('editdataset.order_descending' if step.value('descending') else 'editdataset.order_ascending')
+    return ui_text('editdataset.summary_sort_rows', channel=texts['channel'], order=order, samples=texts['samples'])
+
+
+_SUMMARY_COMPOSERS: dict[str, Callable[[EditOperation, dict[str, str]], str]] = {
+    'trim_rows': _trim_summary,
+    'delete_rows': _delete_rows_summary,
+    'delete_channels': _delete_channels_summary,
+    'set_units': lambda step, texts: ui_text('editdataset.summary_set_units', changes=texts['units']),
+    'rename_samples': lambda step, texts: ui_text('editdataset.summary_rename_samples', changes=texts['names']),
+    'mask_rows': _mask_rows_summary,
+    'sort_rows': _sort_rows_summary,
+    'drop_empty_rows': lambda step, texts: ui_text('editdataset.summary_drop_empty_rows',
+                                                   how=_choice_text('how', step.value('how')),
+                                                   channels=texts['channels'], samples=texts['samples']),
+}
+
+
+def _bound_text(bound: RowBound, *, shift: int = 0) -> str:
+    """裁行边界的说明：不限、第几行（加上 *shift*）、点结果（显示来源编号）或按通道的行号快照。"""
+    source = bound.source if isinstance(bound, RowsSnapshot) else bound
+    if isinstance(source, RowsFromPoints):
+        if source.channel is None:
+            return ui_text('editdataset.bound_points', dataset=source.dataset_id)
+        return ui_text('editdataset.bound_points_channel', dataset=source.dataset_id, channel=source.channel)
+    if isinstance(bound, RowsSnapshot):
+        return ui_text('editdataset.bound_rows')
+    if not isinstance(bound, int):
+        return ui_text('editdataset.bound_unbounded')
+    return ui_text('editdataset.bound_row', row=bound + shift)

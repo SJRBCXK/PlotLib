@@ -415,6 +415,198 @@ X 的有效值须严格单调，可递增或递减，也可不等距。下例先
    ((0, 0, 1),)
    compute.interior_gaps ((0, 0, 1),)
 
+.. _edit-dataset:
+
+裁切与编辑数据集
+----------------
+
+:func:`~plotlib.trim_rows` 按各样品、通道的行位置保留数据，行号从 0 开始。区间左闭右开，
+例如 ``start=2, end=5`` 保留第 2、3、4 行。也可以指定 ``length`` 从起点截取固定长度。
+默认在各样品的通道 0 生成从零开始的序号列。传入原 X 通道号可按其等距步长生成从零开始的物理 X，
+``x=None`` 省略新列。未选择的通道保留原有数据。
+
+下面模拟两个信号在不同的行达到起始点，分别从第 1 行和第 2 行裁切并向上对齐。
+较短的列以 NaN 补齐。实际检测后可通过 :func:`~plotlib.points` 和 :func:`~plotlib.point_rows` 获取行号字典。
+
+.. testcode:: edit-dataset
+
+   import numpy as np
+   from plotlib import DataSet, trim_rows, pick_channels, to_table, from_table
+
+   raw = DataSet().form_array(
+       np.array([[10., 100.], [11., 101.], [12., 102.], [13., 103.]]),
+       ['A', 'A'], ['V', 'F'], 0, 2,
+   )
+   aligned = trim_rows(raw, start={(0, 0): 1, (0, 1): 2})
+   print(aligned.units)
+   print(aligned.data.tolist())
+   print(aligned.father_idx)
+   selected = pick_channels(aligned, [0, 2])
+   print(selected.units)
+
+.. testoutput:: edit-dataset
+
+   ['index', 'V', 'F']
+   [[0.0, 11.0, 102.0], [1.0, 12.0, 103.0], [2.0, 13.0, nan]]
+   [-1, 0, 1]
+   ['index', 'F']
+
+边界参数整体为 ``None`` 时表示该端不限。行号字典的值为 ``None`` 表示该通道参与检测但没有检出点，
+裁切结果保留这一列并置为空；字典没有所需通道的键时会报错。
+其余编辑操作也返回独立的新数据集。:func:`~plotlib.delete_rows` 删除样品整行，
+:func:`~plotlib.delete_channels` 删除符合全部给定条件的列，:func:`~plotlib.pick_samples` 按选定顺序重编样品号。
+若要修改元数据，使用 :func:`~plotlib.set_units` 或 :func:`~plotlib.rename_samples`；也可通过
+:func:`~plotlib.insert_index` 插入序号列，用 :func:`~plotlib.join_samples` 拼接多份数据集。
+保留列的 ``father_idx``、``initial_idx`` 沿用输入数据集的值，合成列记为 -1。
+
+下面演示从检测结果中取得实际行号。使用 ``length`` 限制裁出的行数，输出序号从 0 开始。
+
+.. testcode:: edit-dataset
+
+   from plotlib import point_rows, points, run_operation, select
+
+   t = np.linspace(0, 2, 201)
+   signal = DataSet().form_array(
+       np.column_stack([t, (t >= 0.6) * 1.0]), ['A', 'A'], ['t (s)', 'V'], 0, 2,
+   )
+   found = points(run_operation(select(signal, 'V'), 'onset', x=0, algorithm='threshold'), signal)
+   starts = point_rows(found)
+   print(starts)
+   cut = trim_rows(signal, start=starts, length=3, channels=[1], x=0)
+   print(cut.data[:, 1].tolist())
+   print(np.allclose(cut.data[:, 0], [0., 0.01, 0.02]))
+
+.. testoutput:: edit-dataset
+
+   {(0, 1): 60}
+   [1.0, 1.0, 1.0]
+   True
+
+按数值筛行与排序
+~~~~~~~~~~~~~~~~
+
+:func:`~plotlib.mask_rows` 根据每个样品指定通道的数值保留或删除整行，两个边界均包含，至少指定一端。
+指定通道上的 NaN 视为范围外。:func:`~plotlib.sort_rows` 按指定通道对样品的所有列共同排序，
+相同值保持原顺序，NaN 始终排在末尾。:func:`~plotlib.drop_empty_rows` 清理有效数据区内的缺测行，
+``how='all'`` 删除所检查通道全部缺测的行，``how='any'`` 删除其中任意一个通道缺测的行。
+这些操作保留列及来源，独立处理每个样品。短样品仍按需要补齐 NaN；末尾补齐的空行不参与筛选和排序。
+通过 ``samples`` 可限定处理的样品号。
+
+.. testcode:: edit-dataset
+
+   from plotlib import mask_rows, sort_rows, drop_empty_rows
+
+   unordered = DataSet().form_array(
+       np.array([[2., 7.], [0., 5.], [np.nan, np.nan], [1., 50.]]),
+       ['A', 'A'], ['t (s)', 'V'], 0, 2,
+   )
+   cleaned = drop_empty_rows(unordered)
+   filtered = mask_rows(cleaned, 1, high=10.)
+   ordered = sort_rows(filtered, 0)
+   print(ordered.data.tolist())
+
+.. testoutput:: edit-dataset
+
+   [[0.0, 5.0], [2.0, 7.0]]
+
+拆分与拼接
+~~~~~~~~~~
+
+多条信号共享 X 时，:func:`~plotlib.split_channels` 将每个样品拆成若干独立的 (X, Y) 样品，
+新通道分别编号 0 和 1。输入的 Y 通道标题不一致时须显式指定 ``y_unit``；样品名称仍包含原 Y 标题。
+:func:`~plotlib.join_samples` 依照输入数据集顺序追加样品并重编样品号，
+:func:`~plotlib.join_columns` 则要求各输入的样品号集合一致，以样品号对齐通道。
+后者保留第一份数据集的样品顺序和名称，通道依输入顺序追加；行从 0 对齐，短列末尾补齐 NaN。
+库函数沿用各输入的来源索引；桌面程序拼接时将来自其他数据集的列来源记为 -1，以当前草稿的底数据集为参照。
+
+.. testcode:: edit-dataset
+
+   from plotlib import split_channels, join_columns, join_samples
+
+   curves = DataSet().form_array(
+       np.array([[0., 5., 7.], [1., 6., 8.]]), ['A'] * 3,
+       ['t (s)', 'V1', 'V2'], 0, 3,
+   )
+   pairs = split_channels(curves, 0, y_unit='V')
+   print(pairs.sample_idx, pairs.channel_idx, pairs.names)
+   print(pairs.data.tolist())
+   time = pick_channels(curves, [0])
+   voltage = pick_channels(curves, [1, 2])
+   print(join_columns([time, voltage]).units)
+   print(join_samples([time, time]).sample_idx)
+
+.. testoutput:: edit-dataset
+
+   [0, 0, 1, 1] [0, 1, 0, 1] ['A · V1', 'A · V1', 'A · V2', 'A · V2']
+   [[0.0, 5.0, 0.0, 7.0], [1.0, 6.0, 1.0, 8.0]]
+   ['t (s)', 'V1', 'V2']
+   [0, 1]
+
+登记自定义处理操作
+~~~~~~~~~~~~~~~~~~
+
+:func:`~plotlib.edit_operations` 返回按登记顺序排列的只读映射。每项 :class:`~plotlib.EditSpec`
+含实际函数、参数描述、从函数签名取得的默认值及处理后的行和编号保持条件。
+:func:`~plotlib.register_edit` 接收以数据集为首个位置参数、其他参数可按关键字传递的函数。
+每个参数用 :class:`~plotlib.EditParameter` 描述，按界面显示顺序排列。
+桌面工作台在同一 Python 进程中读取登记表，并按参数类型生成控件；函数本身仍负责检查实际输入和返回新数据集。
+``keeps_rows`` 与 ``keeps_ids`` 均为真时，工作台可继续引用原数据集的点结果，因此须按操作实际行为填写。
+
+下面登记一个保留不超过给定阈值的整行处理函数，并通过登记表调用。
+
+.. testcode:: edit-dataset
+
+   from plotlib import EditParameter, edit_operations, register_edit
+
+   def keep_below(dataset, channel, high=10.0):
+       return mask_rows(dataset, channel, high=high)
+
+   register_edit(
+       'keep_below', keep_below,
+       parameters=[EditParameter('channel', 'channel'), EditParameter('high', 'number')],
+       keeps_rows=False, keeps_ids=True,
+   )
+   spec = edit_operations()['keep_below']
+   print(dict(spec.defaults))
+   print(spec.function(cleaned, channel=1).data.tolist())
+
+.. testoutput:: edit-dataset
+
+   {'high': 10.0}
+   [[2.0, 7.0], [0.0, 5.0]]
+
+表格编辑与剪贴板
+~~~~~~~~~~~~~~~~
+
+:func:`~plotlib.to_table` 输出含 ``sample``、``name``、``unit`` 元数据行的制表符文本，默认附带
+``father``、``initial`` 来源行，可与外部表格交换。修改数值和元数据之后用 :func:`~plotlib.from_table` 转回并校验。
+空格对应 NaN，科学记数法及正负无穷均可读回，复数用单个文本格表示（例如 ``1.5+2j``）。
+末尾全空的数据行统一去掉；从 Excel 复制的数字精度以剪贴板实际提供的文本为准。
+
+.. testcode:: edit-dataset
+
+   from plotlib import to_table_data, format_cell, parse_cell, from_table_data
+
+   restored = from_table(to_table(selected))
+   print(restored.units, restored.father_idx)
+   table = to_table_data(restored)
+   table.values[0, 1] = parse_cell('1.25e2')
+   print(format_cell(from_table_data(table).data[0, 1]))
+
+.. testoutput:: edit-dataset
+
+   ['index', 'F'] [-1, 1]
+   125.0
+
+程序内直接使用 :func:`~plotlib.to_table_data` 获得独立的数值副本及列元数据，避免整表文本转换。
+单个单元格的文本输入和输出分别使用 :func:`~plotlib.parse_cell` 和 :func:`~plotlib.format_cell`。
+最后由 :func:`~plotlib.from_table_data` 校验并构造数据集。表头与数值列数须对应，
+同一通道在不同样品中的标题也须满足数据集的校验规则。
+
+文本和结构化表格均保留样品号、列顺序以及零基来源位置，通道号由样品内的列顺序确定，来源缺失用 -1 表示。
+表头列数可以为零，数值区可以为零行。若需要将工作表与外部剪贴板往返，使用上述转换接口，保留元数据顺序和原始数值精度。
+桌面程序用一基行列号显示位置，详细交互见 :doc:`desktop`。
+
 用公式生成通道
 --------------
 

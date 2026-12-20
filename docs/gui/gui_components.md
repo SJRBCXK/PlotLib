@@ -109,20 +109,21 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 
 - **菜单**：
   - 文件：打开工程…（`*.plb`）、保存工程、工程另存为…、导出当前图…、退出（工程和导出在 G4 之后接通）；
-  - 数据：导入数据…（打开 3.2 的导入对话框）、数据预览（第二批，3.16）；
+  - 数据：导入数据…（打开 3.2 的导入对话框）、数据预览与数据集处理…（3.23）；
   - 分组：管理分组、新建分组；
   - 分析：「计算数据…」打开内置计算页，「公式计算…」打开公式页（3.21），「起始点检测…」打开专页（3.22）。入口使用当前数据集；
   - 绘图：折线图…、散点图…、柱状图…：各打开对应的绘图设置窗口（3.6、3.13），折线图和散点图打开的是同一个曲线图设置，只是新图层的默认画法不同；
     设置窗口里的「绘制」按钮才真正提交；
-  - 视图：层叠窗口、平铺窗口、关闭全部窗口。层叠按绘图区可用大小排布可见图窗，优先露出标题栏，保留最小化停靠区和活动图窗。后排图窗可点击标题栏激活。
+  - 视图：显示目录（Ctrl+B）、层叠窗口、平铺窗口、关闭全部窗口。层叠按绘图区可用大小排布可见图窗，优先露出标题栏，保留最小化停靠区和活动图窗。后排图窗可点击标题栏激活。
 - **快捷栏**：依次提供导入数据、数据预览、新建分组、归一化、平滑、公式、折线图、散点图和柱状图。新建分组与归一化之间、公式与折线图之间各有一条分隔线。归一化和平滑打开内置计算页并预选算子，「公式…」与分析菜单中的「公式计算…」共用动作。分析动作随当前数据集启停。快捷栏与目录页签等高，主窗口为当前语言和字号留足单行宽度。
-- **左栏**：「数据集 / 组 / 图形」三个页签都是目录。数据集页按来源层级列出**数据集名称**（3.2），组页显示选中数据集上的分组（3.4），
+- **左栏**：目录顶栏与绘图区顶栏等高 36 px，浅灰底和细分隔线。数据集、组、图形三枚页签通栏均分，非零时显示数据集总数（含派生项）、当前数据集实际分组总数、图形子项总数（含 Plotly 全部页、隐藏和关闭项）；零项仅显示名称。数据集页按来源层级列出**数据集名称**（3.2），组页显示选中数据集上的分组（3.4），
   图形页显示绘图结果（3.9）。**支持多个数据集并存**（用户 11-27 定）：导入的数据和以后处理产生的子数据集都是独立的数据集，导入不会替换已有的。
-- **中央**：`QMdiArea`，装图窗（3.8）。
+- **主体分区**：目录和绘图区使用水平 `QSplitter`，手柄宽 24 px、目录初始宽约 320 px。目录顶栏右端的 36×36 px 竖直图钉、视图菜单「显示目录」和 Ctrl+B 同步收起目录。收起时显示左侧独立定宽停靠列，顶部目录盒为 2 px 深色框，内高 36 px，右端为 24×36 px 水平图钉，下方 #E5EBF3 蓝灰无框预留功能区延伸至底边；绘图区与停靠列相隔 12 px。图钉悬停、按下为主蓝底白图标，键盘焦点保留细蓝框。展开恢复最近宽度及原目录页签、选区和树展开状态。折叠时管理分组和新建分组自动展开对应页。三页去重复外框，空态与组摘要及按钮保留 8 px 留白。
+- **中央**：`QMdiArea`，装图窗（3.8），目录折叠及调宽始终保留同一容器和既有图窗。
 - **状态栏**：见 3.10。
 - **信号**：每个菜单项一个，如 `open_project_requested(path)`、`save_project_requested(path | None)`、`export_requested`。
   需要选文件的操作，由主窗口弹出文件对话框，选好后带上路径发出；取消就不发。
-- **方法**：窗口标题用 Qt 的 `setWindowTitle(str)` 设置。`set_action_enabled(name, bool)` 控制菜单及对应快捷按钮的可用状态，参数仍由库校验。
+- **方法**：窗口标题用 Qt 的 `setWindowTitle(str)` 设置。`set_action_enabled(name, bool)` 控制菜单及对应快捷按钮的可用状态，参数仍由库校验。`set_catalog_visible(visible)` 供窗口内部动作及预览统一控制目录可见性，目录回填接口保持现有契约。
 
 #### 3.2 导入对话框 `ImportDialog` 和数据集目录 `DataSetList`
 
@@ -285,11 +286,13 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 
 <a id="data-preview-filter-checklist"></a>
 
-#### 3.16 数据预览 `DataPreview`（「数据 → 数据预览」）
+#### 3.16 内部数值预览 `DataPreview`
+
+主程序的「数据 → 数据预览」、数据集双击、样品及分组查看数值均进入 D40 统一数据集工作台（见第 3.23 节及 D40 接口）。`DataPreview` 仍用于编组和重排窗口内部查看数值。
 
 预览窗口绑定打开时选中的数据集。样品和通道可分别勾选，表格实时显示同时符合两项筛选的列，保留原列顺序。表头上行是样品名，下行依次显示实际通道号的 `cN` 徽标和单位，无单位时只显示徽标。缩列时保留完整通道号，样品名与单位向右省略，悬停可查完整信息。相邻样品由竖线分隔。数值用等宽数字右对齐，缺失值用 `—`，悬停可查数值全文。
 
-数据预览和 3.21 的计算结果共用筛选逻辑、数值表格和表头，各自布置筛选控件、空态和状态栏。
+内部数值预览和 3.21 的计算结果共用筛选逻辑、数值表格和表头，各自布置筛选控件、空态和状态栏。D40 工作台使用自身的共用读写工作表及同一编号徽标。
 
 样品和通道筛选与计算窗口共用勾选列表。单击正文选中行，`Ctrl`、`Shift` 和方向键可组合选区，双击正文切换该行勾选。点左侧复选框可更新该行或当前多选。用正文、复选框或方向键定位行后，按住 `Shift` 点击复选框可从该行批量更新区间。空格切换所选行的勾选，右键提供勾选、取消勾选和仅勾选所选。顶栏的全选、清除勾选和反选作用于整个列表。样品号和 `cN` 在行首用等宽徽标表示，悬停和收起后的摘要仍提供完整文案。
 
@@ -367,6 +370,17 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 - 在显示范围输入框上滚动鼠标滚轮，每格按当前跨度的 5% 对齐到平均点距，最少移动一个点距。按住 `Shift` 每格移动一个点距。两端停在数据边界或彼此相距一个点距处，序号模式回填整数。
 - 自动聚焦和「聚焦起点」使用同一显示范围。起点前后尽量取 1:2，靠近记录边界时两侧联动缩短。起点恰在首末点时，在可用的一侧尽量保留至少四个平均点距。
 - 「批量预览」按左栏选择生成每样品每通道的三个结果，列头和筛选项依次显示「原始行号」「起点 X」「起点 Y」。同时计算多个通道时，结果筛选项和表头提示还显示源通道号。结果来自同一个原始有效点，原始行号从 0 开始，跳过的非有限行也计入。按序号计算时起点 X 与原始行号相同。未检出时三列均为 NaN，并列出涉及的样品。计算设置变动后要重新预览才能创建子数据集；切换诊断对象和结果表筛选只影响查看。
+
+#### 3.23 统一数据集工作台 `EditDatasetDialog`（D40）
+
+- 数据集双击、数据预览及样品、分组查看数值打开全宽锁定工作表。主菜单及目录的「数据集处理…」展开左侧处理表单和草稿历史，并默认解锁。处理方式与处理记录共用单个直角外框，内部使用细分隔线。与编组工作台一致的水平分隔器宽 24 px，可拖动调整左侧与工作表的宽度，收起再展开时恢复原分区。干净窗口由接线复用，解锁或展开处理区时按需建立草稿。
+- 八个单源操作提供起止位置及 X、删行区间、删列条件、样品和通道保留与顺序、插入序号位置以及名称和标题修改。裁切详情可查看实际源行区间和未检出项。界面数据行号和物理列号从 1 开始，行区间两端均含。
+- 读写共用两层上下文工具栏、完整原值栏、工作表及状态条。上层左侧「筛选」「编辑」互斥切页，筛选后保留可见列／总列数；右侧常驻「编辑数据集」「解锁／锁定」及整表复制、粘贴，窄表收进「整表」菜单。下层筛选页显示样品、通道与来源开关，编辑页显示局部撤销重做及行列菜单。只读打开默认筛选页，解锁及处理入口进入编辑页。点击「编辑数据集」展开处理区成功后，若工作表锁定则联动解锁，已经解锁时保留当前本地编辑；收起仅改变处理区可见状态。连续处理保留用户手动选择。表头用物理列号与通道徽标，三行元数据分别显示样品号、样品名、通道标题；两行来源默认折叠且只读，新列来源记 -1。锁定和解锁时均可筛选，显示样式见 D40 接口说明。
+- 单元格、行头和列头的右键菜单复用工具栏及键盘命令。局部复制、剪切、粘贴及清空映射到可见物理格，整行增删作用于整表，整表复制包含全部元数据与原始来源编码。空表可插入行列或粘贴恢复，双击列边界按有限样本调整宽度。
+- 水平列头单击、拖动、Shift+点击选中可见列的完整数据区，右键未选中的列头也采用数据区选取（零行表格保留结构操作），表头按完整数据列选中状态应用主蓝底、白字及反白通道徽标。工作表左上角和表格焦点 Ctrl+A 全选可见数据区，当前格输入栏 Ctrl+A 仍全选文字。锁定态可直接复制纯数值；解锁态的剪切、清空不触及元数据。
+- 数据区 Ctrl+方向键跳至连续非空块边缘或下一个非空格，Ctrl+Shift+方向键从固定锚点扩选，接续普通 Shift+方向键微调仍沿用该锚点，Ctrl+Home/End 跳至首末数据格并支持 Shift 扩选。导航跳过隐藏列，向上不进入元数据，目标自动滚入视野。只读 None 或 NaN 算空，解锁时同时将空白文本算空；数值 0、无穷和未完成的非数字输入为非空。
+- 底部状态条显示选区、当前可见范围及校验错误。本地错误自动定位到物理格并展开对应来源行或隐藏列，外部 TSV 错误显示剪贴板坐标。显示精度与编辑、剪贴板和提交使用的原值分开。
+- 标题右侧显示当前数据集和编辑状态。解锁时可执行处理、草稿历史撤销及保存，由接线完成整表校验、自动提交和重新解锁。底部按放弃本轮修改（仅解锁态）、关闭、保存为子数据集排列，关闭确认由接线管理。复合处理字段标签固定与首行输入中线对齐。画廊支持 `dataset-workbench`、`dataset-workbench-edit`、`dataset-workbench-filtered`、`dataset-workbench-processing`，并包含来源展开、右键菜单和错误状态。
 
 ### 以后（现在不画）
 
@@ -568,6 +582,59 @@ C2 目录接线已完成。批量窗口键 `ResultWindowKey` 为 `(batch_id, fig
 - `set_source(dataset, samples, channels, selected_samples=...)` 绑定来源，与 `ComputeDialog` 的签名一致。页内切换批量样品时，`scope_changed(int, object)` 发送数据集编号及样品号列表或 `None`，接线同步调用 `set_channels(channels)` 回填该范围的共同通道。空范围的面板自行清空通道。
 - `diagnosis_requested(object)` 发送 `ComputeFormValues`，`step.name` 为 `onset`，只给当前一个样品和一个 Y 通道，`x` 可为原通道号或 `'index'`。`set_diagnosis(values, diagnosis)` 或 `set_diagnosis_error(values, error)` 回填原请求和结果。页面对照当前诊断请求，未检出作为正常结果显示。
 - `preview_requested`、`create_requested`、`set_preview(values, preview)`、`set_busy(bool)`、`set_dataset_name(name)` 与计算窗口一致。批量试算和创建使用所选范围，诊断对象只影响图；两种请求的算法和参数取自同一份草稿。
+
+<a id="d39-数据集处理窗口载荷"></a>
+<a id="d40-统一数据集工作台载荷与接口p0-已登记"></a>
+
+### 统一数据集工作台载荷与接口
+
+`EditDatasetDialog` 统一处理锁定预览、表格编辑和草稿处理，接线按需创建 `DatasetDraft`。窗口内部共用 `EditTablePanel`，通过 `ContextToolbar` 切换筛选和编辑页，左侧处理区可开合及拖动调宽。D39 专用预览与双套编辑、表单模式已清理；历史接口原文见 [旧窗口归档](gui_log/2026-12-20.md#d39-legacy-contract-archive)。现行载荷如下。
+
+| 类型 | 方向 | 字段与行为 |
+| --- | --- | --- |
+| `WorkbenchTableValues` | 视图投影 → 面板 | `columns: list[PreviewColumnItem]`、`column_names: list[str]`、`father: list[int]`、`initial: list[int]`、`row_count: int`、`reader: CellReader`。前四个列表等长且按物理列等序，实际列名取原始名称；来源是零基位置或 -1，界面显示非负值加 1。 |
+| `EditResultValues` | 视图投影 → 面板 | 继承 `WorkbenchTableValues`，加 `sample_rows: dict[int, int]`、裁切前（样品号、通道号）映射 `starts`、`ends`（内部半开区间端点，None 为未检出）、`undetected`、`x`，及与 `starts` 同键的本地化 `range_labels`。 |
+| `EditFormValues` | 面板 → 接线 | 是 `OperationEditValues` 的类型别名，统一提交登记名及参数。草稿已由窗口绑定，载荷不另带数据集编号。选取顺序原样传递，由接线转换为冻结步骤。 |
+| `EditOperationItem` | 视图投影 → 面板 | `name: str`、`parameters: list[EditParameterItem]`，操作及参数顺序来自登记表。 |
+| `EditParameterItem` | 视图投影 → 面板 | `name`、`type: EditParameterType`、`optional: bool`；可省 `default: EditParameterValue`、`choices: list[EditScalarValue]`、`minimum: int \| float`、`none_means`（`all` 或 `omit`）、`ordered: bool`、`source`（`units` 或 `names`）、`exclude: str`（另一参数名）。 |
+| `OperationEditValues` | 面板 → 接线 | `kind='operation'`、`name: str`、`params: dict[str, EditParameterValue]`。参数值可为标量、编号或文本列表、一基闭区间列表、编号到文本的映射或 `EditRowBound`，数据集参数传编号。 |
+| `EditRowBound` | 表单 ↔ 接线 | `kind='unbounded'` 表示不限；`kind='row'` 带一基正整数 `row`；`kind='points'` 带点结果 `dataset`、`channel`（None 为各用自己的点）；`kind='snapshot'` 带 `values: dict[tuple[int, int], int \| None]` 及可省 `source`，键为（样品号、通道号）。字典值 None 表示已检测但未检出，缺键为未参与检测。 |
+| `EditDraftState` | 视图投影 → 面板 | `base: DatasetOption`、`locked`、`dirty`、`can_undo`、`can_redo`；`samples: list[SampleItem]`、`channels: list[ChannelItem]` 是当前结果候选；`datasets: list[DatasetOption]` 是除底数据集外的已登记数据集（无候选时为 `[]`）。`point_sources: list[EditPointSourceItem]`、`points_reason: str \| None` 表示点结果候选及不可用原因。`history: list[EditHistoryItem]` 包括可重做的步骤（每项 `kind: str` 为实际登记名或 `edit_table`、本地化 `summary`），`history_index` 为已应用步数。 |
+| `EditPointSourceItem` | 草稿状态的点结果候选 | 继承 `PointSourceItem`，加 `coverage: list[EditPointCoverage]`，每项为 `sample` 和源 `channels`，覆盖已参与检测的范围，包括未检出的通道。 |
+| `CellReader` | 视图投影 → 数值表 | `Callable[[int, int, int], float \| int \| complex \| None]`，按零基行位置、样品号、通道号取值。定义迁至 `view_types.py`，`panels.data_views` 保留原导入路径。 |
+| `EditTableErrorValues` | 接线 → 表格编辑器 | `key`、本地化 `message`、`field: str \| None`、`row: int \| None`、`column: int \| None`。`field` 为元数据标签或 `'data'`，`row` 为数据区零基行号，`column` 为零基列位置（不计标签列）。不能定位的字段填 None。 |
+
+工作台表单使用一基闭区间。起点第 `r` 行转换为 `r - 1`，终点（含）第 `r` 行转换为 `r`，删行闭区间 `(a, b)` 转为 `[a - 1, b)`。按通道非空快照行号同样转换，未检出 `None` 保留；终点引用检出行 `k` 时冻结为 `k + 1`。`forms.edit_step` 将界面参数转换为冻结步骤，`forms.edit_param_value` 将库参数投影为界面值。库内冻结步骤仍采用零基半开区间，错误定位及 TSV 编码保留物理零基位置。
+
+表格局部操作映射可见物理格，整行增删作用于全表并提示隐藏列。结构撤销重做恢复列标识、有效选区和列宽。修改元数据时保持原可见列，用户主动切换筛选再匹配。表格校验失败保留编辑文本、撤销历史，并定位隐藏列或来源行。校验通过后，单纯数据格变化保存差量编辑，结构或表头变化保存整表，等价表格不生成新步骤。
+
+| 工作台接口 | 方向 | 约定 |
+| --- | --- | --- |
+| `MainWindow.edit_dataset_requested()`、`DataSetList.edit_dataset_requested(int)` | 界面 → 接线 | 菜单及右键处理入口；按当前或指定数据集进入默认解锁工作台并展开处理区。 |
+| `processing_requested()` | 面板 → 接线 | 请求展开处理区域；无草稿时按当前绑定数据集创建，并回填草稿、显示处理区域。前端确认展开后，若工作表锁定，发送 `table_edit_requested()`。 |
+| `processing_closed()` | 面板 → 接线 | 请求收起处理区域；仅历史为空、已退出表格编辑期且回到只读全宽视图时回收草稿。 |
+| `copy_table_requested()` | 面板 → 接线 | 只读表格请求完整 TSV。接线从与当前显示一致的原数据或草稿结果按需调用 `to_table`，含全部元数据及原始来源编码。解锁编辑期由表格以完整本地原值复制，包含尚未提交的修改。 |
+| `set_preview(dataset_id, title, values, *, selected_samples=None, selected_channels=None)` | 接线 → 面板 | `dataset_id: int \| None`、`title: str`、`values: WorkbenchTableValues \| None`，None 数据集时清空。预选参数为 `list[int] \| None`；None 不主动覆盖既有筛选，新数据集默认全选，空列表明确不选。有指定预选时按给定样品号及通道号选择。仅无草稿的窗口可被复用，回填时屏蔽交互信号。 |
+| `set_processing_visible(visible: bool)` | 接线 → 面板 | 回填处理区域展开或收起状态，程序性更新不发出请求信号。 |
+| `set_clipboard_text(text: str)` | 接线 → 面板 | 把完整 TSV 写入系统剪贴板；对应复制整表成功反馈，提示来源值使用原始编码。 |
+| `set_draft(state, result)` | 接线 → 面板 | `state: EditDraftState`、`result: EditResultValues`。同步绑定草稿及结果投影；编辑期整表由 `set_table` 提供，保留有效筛选及选区。 |
+| `table_edit_requested()`、`table_finish_requested(object)`、`table_cancel_requested()`、`set_table(table)` | 双向 | 分别对应界面解锁、锁定提交、放弃本轮修改，以及进入编辑时回填完整 `TableData`。校验失败仍解锁并定位，隐藏来源行或列按需显示。 |
+| `apply_requested(object)`、`undo_requested()`、`redo_requested()`、`save_requested()` | 面板 → 接线 | 解锁时处理及草稿历史撤销先提交待修改值、校验通过再执行；空编辑先取消，成功后按原编辑状态自动重新解锁。保存成功关窗，失败留窗。草稿重做有未提交有效改动时禁用，避免提前截断原重做历史。表格局部撤销重做独立。 |
+| `table_changed()`、`table_value()`、`set_table_error(error)`、`set_busy(bool)`、`confirm_close(can_save)`、`close_requested()`、`close_confirmed()` | 双向 | 三选一关闭语义；取值前提交待输入值，失败保留编辑器和草稿；整表错误定位始终使用零基物理坐标。 |
+
+#### D42 登记式处理表单
+
+参数类型由库登记：
+
+- `channel`、`dataset` 为单选编号，`channels`、`samples` 为多选编号；`ordered` 为真使用有序勾选。 `none_means='all'` 全选传 None、清空无效；`none_means='omit'` 清空传 None、全选传实际列表。 `exclude` 指向另一参数，若为物理通道则从选中值排除。
+- `number`、`integer` 为数字，`bool` 为勾选，`choice` 为登记值选项，`text` 为字符串；缺省 `default` 表示未指定默认值，显式 None 保留其语义；可省数字或文本留空传 None，数值必须完整且满足登记下限，可省布尔使用半选表示 None。
+- `row_start`、`row_end` 复用边界控件，`length` 与 `row_end` 成对合并为终点的长度模式，二者均传回；`row_ranges` 为一基闭区间，`x` 接受序号、物理通道或 None。
+- `texts` 从当前结果的原始标题或列名中筛选；`channel_texts`、`sample_texts` 提交实际修改的编号到文本映射，空字符串是合法原值。
+- 操作名称取 `editdataset.op_{name}`，标签优先 `editdataset.param_{name}_{parameter}` 再取 `editdataset.param_{parameter}`，选项依次尝试操作专用和 `editdataset.choice_{parameter}_{value}`。未登记文案的扩展操作使用登记名或原选项值。
+
+回填方法 `set_operations(items: Sequence[EditOperationItem])` 由接线提供按登记顺序的操作，不发送应用请求；P2 已接入真实后端投影；列表为空时禁用应用，刷新保留仍可用的当前操作；草稿无其他数据集候选时，必填 dataset 参数的操作项置灰，候选恢复时重新启用，原选择失效则切换至首个可用操作。历史显示使用后端摘要。处理表单仅发送登记式载荷，整表编辑使用 `table_finish_requested` 直接提交 `TableData` 或 TSV 文本。详见 [D42 计划](gui_plan.md#d42-detail) 与 [后端确认](../collab/threads/2026-12-20.md#l63-backend-confirm)。
+
+参见 [D40 计划](gui_plan.md#d40-detail) 与 [清理安排](../collab/threads/2026-12-20.md#d40-compat-cleanup-plan)。
 
 ## 5. 界面文案与多语言
 

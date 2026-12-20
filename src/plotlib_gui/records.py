@@ -1,6 +1,6 @@
-"""定义会话中的数据集条目、绘图配方和批次结果。
+"""定义会话中的数据集条目、派生来源、数据集处理结果和绘图批次记录。
 
-配方保存重画所需的输入，渲染对象与后端实例由绘图批次持有。
+派生来源记录创建数据集的操作及必要的摘要，绘图配方保存重画所需的输入，渲染对象与后端实例由绘图批次持有。
 """
 
 from dataclasses import dataclass, field
@@ -16,6 +16,8 @@ if TYPE_CHECKING:
     from plotlib.operators import OnsetDetails
     from plotlib.backends.matplotlib_backend import MatplotlibFigures
     from plotlib.backends.plotly_backend import PlotlyFigures, PlotlyPages
+
+    from .editdataset import EditStep
 
 from .requests import ComputeRequest, PlotRequest
 
@@ -38,11 +40,13 @@ class DerivedSource:
 
     父条目删除后，派生数据仍由自己的条目持有。目录用保留的父编号提示来源。
     ``compute`` 是算出这个数据集的计算设置（重排得到的为 None）；数据算完就固定，打开工程时不按它重算。
+    ``edits`` 是数据集处理保存时的步骤（别的派生为 None）；整表的表格编辑只留形状，只供显示，不能凭它重建数据。
     """
 
     parent_id: int
     description: str        # 如「重排」「计算：归一化」「公式：c1 / max(c1)」
     compute: ComputeRequest | None = None
+    edits: tuple[EditStep, ...] | None = None
 
 
 type DatasetSource = FileSource | DerivedSource
@@ -63,6 +67,43 @@ class DatasetEntry:
     dataset: DataSet
     schemes: dict[str, Group]
     source: DatasetSource
+
+
+@dataclass(frozen=True)
+class EditPreview:
+    """
+    数据集处理草稿的当前结果（`~plotlib_gui.editdataset.DatasetDraft` 的各个动作返回它），不登记进 Session。
+
+    Attributes
+    ----------
+    dataset : DataSet
+        草稿当前的结果。
+    locked : bool
+        是否正在表格编辑（草稿锁定）。
+    position : int
+        已应用的步数，0 是底数据集。
+    history : tuple of EditStep
+        全部步骤，按时间排列，包含可重做的部分。
+    sample_rows : tuple of (int, int)
+        ``(样品号, 有效行数)``：结果里各样品去掉末尾全 NaN 行后的行数，按样品在结果里的顺序。
+    starts, ends : tuple of ((int, int), int or None)
+        最近一步是裁行时，各（样品, 通道）实际裁到的起止行（裁前编号，半开区间；终点不设限时是该列的有效行数，
+        超出时截到有效行数）；没检出为 None。别的步骤为空。
+    undetected : tuple of (int, int)
+        最近一步裁行里没检出的（样品, 通道）。
+    x : int, 'index' or None
+        最近一步裁行的 X 写法；别的步骤为 None。
+    """
+
+    dataset: DataSet
+    locked: bool
+    position: int
+    history: tuple[EditStep, ...]
+    sample_rows: tuple[tuple[int, int], ...]
+    starts: tuple[tuple[tuple[int, int], int | None], ...] = ()
+    ends: tuple[tuple[tuple[int, int], int | None], ...] = ()
+    undetected: tuple[tuple[int, int], ...] = ()
+    x: int | str | None = None
 
 
 @dataclass(frozen=True)

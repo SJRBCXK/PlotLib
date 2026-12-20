@@ -1,4 +1,9 @@
-"""从仓库根目录运行 ``python -m gui_preview.gallery`` 预览组件。"""
+"""从仓库根目录运行 ``python -m gui_preview.gallery`` 预览组件。
+
+主窗口示例包含数据集、分组及图形目录，并提供目录宽度和收起状态的真实布局。
+数据集工作台示例通过会话及真实接线建立预览、编辑和登记式处理表单，便于复查实际交互。
+绘图占位组件用于检查界面布局和图窗外框，避免预览依赖真实实验文件和网页渲染。
+"""
 
 import argparse
 import sys
@@ -19,8 +24,8 @@ from plotlib_gui.main_window import MainWindow
 from plotlib_gui.panels.bar_plot_form import BarPlotForm
 from plotlib_gui.panels.collect import CollectWizard
 from plotlib_gui.panels.compute import ComputeDialog
+from plotlib_gui.panels.editdataset import EditDatasetDialog
 from plotlib_gui.panels.curve_plot_form import CurvePlotForm, default_layer
-from plotlib_gui.panels.data_views import DataPreview
 from plotlib_gui.panels.edit_dialogs import BatchEditConflictDialog, FigurePageDialog
 from plotlib_gui.panels.feedback import ErrorDialog
 from plotlib_gui.panels.figure_edit import FigureEditDialog
@@ -129,8 +134,8 @@ def populate_dataset_preview(window: MainWindow):
 
 
 def populate_data_preview(window: MainWindow, *, show_on_start: bool = True):
-    """使用按需生成的示例列演示数值预览、缺失值与样品筛选。"""
-    dialog: DataPreview | None = None
+    """为目录模拟状态提供按需取值的工作台预览。"""
+    dialog: EditDatasetDialog | None = None
 
     def read_demo(row: int, sample: int, channel: int) -> float | int | None:
         if (row + sample + channel) % 17 == 6:
@@ -144,9 +149,9 @@ def populate_data_preview(window: MainWindow, *, show_on_start: bool = True):
     def open_preview(dataset_id: int, selected: list[int] | None = None):
         nonlocal dialog
         if dialog is None:
-            dialog = DataPreview(window)
+            dialog = EditDatasetDialog(window)
+            dialog.close_requested.connect(dialog.close_confirmed)
         dataset = next(entry for entry in _DEMO_DATASETS if entry["id"] == dataset_id)
-        dialog.set_dataset(dataset_id, dataset["name"])
         samples = {sample["id"]: sample["name"] for sample in _demo_sample_items(dataset_id)}
         columns: list[PreviewColumnItem] = [
             {
@@ -155,9 +160,15 @@ def populate_data_preview(window: MainWindow, *, show_on_start: bool = True):
             }
             for sample, name in samples.items() for channel in _DEMO_CHANNELS[dataset_id]
         ]
-        dialog.set_columns(columns)
-        dialog.set_source(50_000 if dataset_id == 1 else 8_000, read_demo)
-        dialog.set_selected_samples(samples if selected is None else selected)
+        origins = list(range(len(columns)))
+        dialog.set_preview(dataset_id, dataset["name"], {
+            "columns": columns, "column_names": [samples[column["sample"]] for column in columns],
+            "father": origins, "initial": origins, "row_count": 50_000 if dataset_id == 1 else 8_000,
+            "reader": read_demo,
+        }, selected_samples=list(samples) if selected is None else selected)
+        # 目录模拟数据仅提供只读投影，完整编辑交互由真实接线的工作台状态展示。
+        dialog._edit.setEnabled(False)
+        dialog._processing.setEnabled(False)
         dialog.show()
         dialog.raise_()
         dialog.activateWindow()
@@ -650,6 +661,36 @@ def _preview_collection(window: MainWindow):
     dialog.open()
 
 
+def _preview_edit_dataset(window: MainWindow, *, editing: bool = False,
+                          filtered: bool = False, processing: bool = False):
+    """由主程序真实接线打开工作台，预览使用隔离的示例数据集。"""
+    dataset = DataSet()
+    time = np.arange(60, dtype=float) / 10
+    for sample, name in ((0, "Reference"), (1, "Treated")):
+        values = np.column_stack((time, np.sin(time) + sample, np.cos(time) * (sample + 1)))
+        dataset.expandata(DataSet().form_array(values, [name] * 3, ["Time (s)", "Voltage (V)", "Current (mA)"], sample, 3))
+    session = Session()
+    session.datasets[0] = DatasetEntry(0, "piezo.csv", dataset, {}, FileSource("piezo.csv", 4))
+    if processing:
+        companion = DataSet()
+        for sample, name in ((0, "Reference"), (1, "Treated")):
+            values = np.column_stack((time, np.sin(time * 2) + sample, np.cos(time * 2) * (sample + 1)))
+            companion.expandata(DataSet().form_array(values, [name] * 3, ["Time (s)", "Voltage (V)", "Current (mA)"], sample, 3))
+        session.datasets[1] = DatasetEntry(1, "reference.csv", companion, {}, FileSource("reference.csv", 3))
+    Wiring(session, window)
+    window.dataset_list.set_current(0)
+    if processing:
+        window.edit_dataset_requested.emit()
+    elif filtered:
+        window.dataset_list.samples_preview_requested.emit(0, [1])
+    else:
+        window.data_preview_requested.emit()
+    dialog = window.findChild(EditDatasetDialog)
+    assert dialog is not None
+    if editing and not processing:
+        dialog._edit.click()
+
+
 def _compute_preview_window(
     window: MainWindow, session: Session, dataset_id: int, samples: list[int] | None = None,
 ) -> ComputeDialog:
@@ -939,6 +980,13 @@ def build_preview(state: str) -> MainWindow:
         QTimer.singleShot(0, lambda: _preview_collection(window))
         return window
 
+    if state in ("data-preview", "edit-dataset", "edit-dataset-table", "dataset-workbench", "dataset-workbench-edit",
+                 "dataset-workbench-filtered", "dataset-workbench-processing"):
+        QTimer.singleShot(0, lambda: _preview_edit_dataset(
+            window, editing=state in ("edit-dataset-table", "dataset-workbench-edit", "dataset-workbench-filtered"),
+            filtered=state == "dataset-workbench-filtered", processing=state in ("edit-dataset", "dataset-workbench-processing")))
+        return window
+
     if state == "onset":
         QTimer.singleShot(0, lambda: _preview_onset(window))
     if state in ("analysis-shortcuts", "compute-operation", "compute-filter", "compute-gaps", "compute-slice", "compute-resample",
@@ -959,11 +1007,6 @@ def build_preview(state: str) -> MainWindow:
                     child = samples.child(index)
                     if child is not None:
                         child.setSelected(True)
-        return window
-
-    if state == "data-preview":
-        populate_dataset_preview(window)
-        populate_data_preview(window)
         return window
 
     if state in ("groups", "group-workbench"):
@@ -1031,6 +1074,8 @@ def main():
             "export", "export-plotly", "error-details", "reorder", "derive", "collect",
             "analysis-shortcuts", "compute-operation", "compute-formula", "compute-formula-rows", "compute-error",
             "compute-checklist", "compute-filter", "compute-gaps", "compute-slice", "compute-resample", "onset",
+            "edit-dataset", "edit-dataset-table", "dataset-workbench", "dataset-workbench-edit",
+            "dataset-workbench-filtered", "dataset-workbench-processing",
         ),
         default="empty",
     )

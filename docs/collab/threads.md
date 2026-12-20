@@ -33,6 +33,11 @@
 
 | 主题号 | 说明 | 结束 | 首帖 | 末帖 |
 | --- | --- | --- | --- | --- |
+| `2026-12-19-dataset-workbench` | D40 统一数据集工作台及实机精修通过第三方和用户验收，D39 兼容外壳与前后端过渡接口已清理，注释与 API 同步 | 12-20 | [前端提议](threads/2026-12-19.md#dataset-workbench-proposal) | [前端结项](threads/2026-12-20.md#d40-cleanup-api-closeout) · [后端清理交付](threads/2026-12-20.md#d40-backend-cleanup-delivery) |
+| `2026-12-20-processing-layer-phase2` | 数据集处理第二期 L63 与工作台登记式迁移 D42：14 个操作进登记表，按参数类型接入；第三方全栈复验、用户实机验收通过，前后端旧表单已清理 | 12-20 | [首帖](threads/2026-12-20.md#l63-proposal) | [后端结项](threads/2026-12-20.md#l63-closeout) |
+| `2026-12-20-catalog-sidebar-redesign` | D41 等高目录栏、三等分页签、可折叠侧栏及图钉、预留区精修通过第三方及用户验收 | 12-20 | [需求方案](threads/2026-12-20.md#catalog-sidebar-redesign-spec) | [前端结项](threads/2026-12-20.md#d41-closed) |
+| `2026-12-20-table-selection-navigation` | D43 工作表列选择及 Excel 快捷导航通过第三方和用户确认 | 12-20 | [需求方案](threads/2026-12-20.md#workbench-table-selection-excel-nav) | [前端结项](threads/2026-12-20.md#d43-frontend-closeout) |
+| `2026-12-19-crop-align` | 数据集处理层（L62 / D39，项目阶段）：和计算并列的一层，草稿 → 保存；起因是各通道按自己的起点裁切再拼成一个数据集；P0～P3 与表格编辑精修通过[第三方复验](threads/2026-12-19.md#l62-p3-table-ux-accepted)，随 D40 用户实机验收，第二期拆为 L63 | 12-20 | [P0 设计](threads/2026-12-19.md#processing-layer-p0) · [用户决定](threads/2026-12-19.md#processing-layer-p0-decisions) · [第三方 P0 审查](threads/2026-12-19.md#processing-layer-p0-third-party-review) | [后端结项](threads/2026-12-20.md#l62-closeout) |
 | `2026-12-18-derived-provenance` | D38 派生数据集的计算来源与目录悬停通过第三方和用户验收，源码注释与 API 已同步 | 12-18 | [后端提议](threads/2026-12-18.md#derived-provenance-proposal) | [文档收尾](threads/2026-12-18.md#d38-frontend-closeout) |
 | `2026-12-10-x-by-index` | L53 序号计算与 D37 单列数据入口通过第三方复验，用户确认收尾 | 12-10 | [第三方提议](threads/2026-12-10.md#x-by-index-proposal) | [结项](threads/2026-12-10.md#d36-d37-docs-closeout) |
 | `2026-12-08-formula-sequence` | 公式按序列执行（L48a）：分行公式完全用 Python 语法、单独的输出栏、逐通道套用 `y`、语法树简化为一次编译，前端 D35 分行编辑区；不做循环分支和插件，混排内置计算拆出为 L49 | 12-08 | [12-08 后端提议](threads/2026-12-08.md#formula-sequence-proposal) | [L48 结项](threads/2026-12-08.md#l48-closed) |
@@ -81,6 +86,8 @@
 | 2026-12-15 | [`threads/2026-12-15.md`](threads/2026-12-15.md) | 路线 B 排期同步，L57 起始点输出真实数据点交付 |
 | 2026-12-17 | [`threads/2026-12-17.md`](threads/2026-12-17.md) | L58、L59 联调，L54、L60、L61 第二轮定稿，L60 缺测提示两端交付，L61 重采样定稿，L54 库交付 |
 | 2026-12-18 | [`threads/2026-12-18.md`](threads/2026-12-18.md) | L54 裁剪交付，L58～L60、L54 最终复验，L61 重采样库、表单及预览联调，D38 派生来源验收与文档收尾 |
+| 2026-12-19 | [`threads/2026-12-19.md`](threads/2026-12-19.md) | L62 数据集处理层的讨论与规划定稿；P1～P3 交付与复验；D40 数据集工作台的讨论、定稿、P0～P2 交付及后端第一步 |
+| 2026-12-20 | [`threads/2026-12-20.md`](threads/2026-12-20.md) | D40 数据集工作台 P3 接线、P_end 视觉交付、第三方全栈复验与实机精修交付 |
 
 [language-start]: threads/2026-12-03.md#2026-12-03--库的语言支持--后端--通知共同文件与新公开接口
 [language-d29]: threads/2026-12-04.md#2026-12-04--桌面语言支持-d29--前端--交付

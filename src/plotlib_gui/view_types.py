@@ -3,7 +3,7 @@
 类型描述数据集、分组、结果目录与表单设置。信号仍传递普通 Python 数据，字段省略的语义由相应字典约定。
 """
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Literal, NotRequired, Protocol, TypedDict
 
 type ColorValue = str | list[int] | tuple[int, int, int]
@@ -109,6 +109,9 @@ class PreviewColumnItem(TypedDict):
     unit: NotRequired[str]
     channel_label: NotRequired[str]  # 面板可指定显示标签，单位和通道号仍按原值读取。
     channel_source: NotRequired[str]  # 筛选项和提示中的源通道说明。
+
+
+type CellReader = Callable[[int, int, int], float | int | complex | None]  # 行位置、样品号、通道号。
 
 
 class OffsetFromPoints(TypedDict):
@@ -271,6 +274,163 @@ class ComputePreviewValues(TypedDict):
     resampled: NotRequired[list[ComputeResampledItem]]  # 兼容尚未提供重采样统计的预览。
     gaps: NotRequired[list[ComputeGapItem]]  # 兼容尚未提供输入缺测统计的预览。
     offsets: NotRequired[list[ComputeOffsetItem]]  # 裁行时回填；None 偏移表示该样品保留零行。
+
+
+class EditUnboundedRows(TypedDict):
+    """这一端没有裁切边界。"""
+
+    kind: Literal["unbounded"]
+
+
+class EditFixedRow(TypedDict):
+    """所有选中通道使用同一个行号。
+
+    工作台表单使用从 1 开始的行号，由表单转换函数换算为内部边界。
+    """
+
+    kind: Literal["row"]
+    row: int
+
+
+class EditRowsFromPoints(TypedDict):
+    """引用点结果；channel 为 None 时使用各通道自己的点。"""
+
+    kind: Literal["points"]
+    dataset: int
+    channel: int | None
+
+
+class EditRowsSnapshot(TypedDict):
+    """按通道给定或从历史回填的表单行号，来源引用用于显示。
+
+    工作台中的非空行号均为一基、起止均含，与内部冻结快照区分。
+    """
+
+    kind: Literal["snapshot"]
+    values: dict[tuple[int, int], int | None]  # (样品号, 通道号) → 行号；None 为未检出。
+    source: NotRequired[EditRowsFromPoints]
+
+
+type EditRowBound = EditUnboundedRows | EditFixedRow | EditRowsFromPoints | EditRowsSnapshot
+
+
+type EditParameterType = Literal["channel", "channels", "samples", "number", "integer", "bool", "choice", "text",
+                                 "texts", "channel_texts", "sample_texts", "row_start", "row_end", "row_ranges",
+                                 "length", "x", "dataset"]
+type EditScalarValue = str | int | float | bool | None
+type EditParameterValue = (EditScalarValue | list[int] | list[str] | list[tuple[int, int]]
+                           | dict[int, str] | EditRowBound)
+
+
+class EditParameterItem(TypedDict):
+    """处理参数的界面投影，按登记类型创建控件并取回原值。"""
+
+    name: str
+    type: EditParameterType
+    optional: bool  # 参数是否接受 None；缺省 default 表示函数未指定默认值。
+    default: NotRequired[EditParameterValue]
+    choices: NotRequired[list[EditScalarValue]]
+    minimum: NotRequired[int | float]
+    none_means: NotRequired[Literal["all", "omit"]]
+    ordered: NotRequired[bool]
+    source: NotRequired[Literal["units", "names"]]
+    exclude: NotRequired[str]  # 另一参数名，其选中的实际通道号应从当前多选中排除。
+
+
+class EditOperationItem(TypedDict):
+    """登记的处理能力，参数按界面显示顺序排列。"""
+
+    name: str
+    parameters: list[EditParameterItem]
+
+
+class OperationEditValues(TypedDict):
+    """通用处理表单，行号为一基闭区间，数据集引用使用登记编号。"""
+
+    kind: Literal["operation"]
+    name: str
+    params: dict[str, EditParameterValue]
+
+
+# 工作台处理只提交登记式参数，表格编辑由独立信号直接提交 TableData 或 TSV。
+type EditFormValues = OperationEditValues
+type EditStepKind = str  # 实际登记名，或 edit_table；允许脚本扩展的操作。
+type EditCloseChoice = Literal["save", "discard", "keep"]
+
+
+class EditPointCoverage(TypedDict):
+    """某个样品在点结果中参与过检测的源通道。"""
+
+    sample: int
+    channels: list[int]  # 包括参与检测但未检出的通道。
+
+
+class EditPointSourceItem(PointSourceItem):
+    """点结果候选及实际检测范围，供逐通道裁切选择。"""
+
+    coverage: list[EditPointCoverage]
+
+
+class EditHistoryItem(TypedDict):
+    """草稿的一步操作摘要，不携带整表数值。"""
+
+    kind: EditStepKind
+    summary: str  # 接线按当前语言生成的步骤摘要。
+
+
+class EditDraftState(TypedDict):
+    """当前草稿的底数据集、状态、表单候选和历史位置。操作描述通过独立登记表提供。"""
+
+    base: DatasetOption
+    locked: bool  # 草稿处于表格编辑期，对应界面解锁。
+    dirty: bool
+    can_undo: bool
+    can_redo: bool
+    samples: list[SampleItem]
+    channels: list[ChannelItem]
+    point_sources: list[EditPointSourceItem]
+    datasets: list[DatasetOption]  # 拼接候选，除底数据集外的已登记数据集。
+    points_reason: str | None  # 起始点候选不可用的本地化原因。
+    history: list[EditHistoryItem]  # 按时间排列，包含可重做的步骤。
+    history_index: int  # 已应用的步数，0 表示初始状态。
+
+
+class WorkbenchTableValues(TypedDict):
+    """数据集工作台只读结果的完整轻量投影。
+
+    ``columns``、``column_names``、``father`` 和 ``initial`` 等序等长；
+    来源列位置使用原始零基编码，-1 表示无来源。reader 的行索引仍从 0 开始。
+    """
+
+    columns: list[PreviewColumnItem]
+    column_names: list[str]  # 与 columns 等序的原始列名，用于精确名称筛选。
+    row_count: int
+    reader: CellReader
+    father: list[int]
+    initial: list[int]
+
+
+class EditResultValues(WorkbenchTableValues):
+    """同一份草稿结果的完整工作表投影与最近一步裁切明细。"""
+
+    sample_rows: dict[int, int]  # 当前结果中各样品的有效行数。
+    starts: dict[tuple[int, int], int | None]  # 键为裁切前的样品及通道号，值为零基起始行，None 为未检出。
+    ends: dict[tuple[int, int], int | None]  # 半开区间终点；未检出为 None。
+    undetected: list[tuple[int, int]]  # 参加裁切但未检出的源样品、通道。
+    x: ComputeX  # 最近一步裁切的 X 方式，没有裁切时为 None。
+    range_labels: dict[tuple[int, int], str]  # 与 starts 同键的一基闭区间显示文本（含未检出）。
+
+
+
+
+class EditTableErrorValues(TypedDict):
+    """表格提交失败的本地化提示和可定位位置。"""
+
+    key: str
+    message: str
+    field: str | None  # 元数据标签或 data，不能定位时为 None。
+    row: int | None  # 数据区零基行号；元数据标签行无此坐标。
+    column: int | None  # 零基列位置，不计标签列。
 
 
 class OnsetDiagnosisValues(TypedDict):

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QDir, QEvent, QObject, QRect, Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QPainter, QPalette, QPixmap, QResizeEvent, QWindow
-from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QPushButton, QSizePolicy, QWidget
+from PySide6.QtWidgets import QButtonGroup, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QPushButton, QSizePolicy, QStackedWidget, QToolButton, QVBoxLayout, QWidget
 
 THEME_DIR = Path(__file__).resolve().parent
 FONT_DIR = THEME_DIR / "fonts"
@@ -276,6 +276,55 @@ def make_label(text, role):
     return label
 
 
+class ContextToolbar(QWidget):
+    """上层固定页签及常驻操作，下层在同一位置切换上下文控件。"""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        header = QFrame()
+        header.setObjectName("contextToolbarHeader")
+        row = QHBoxLayout(header)
+        row.setContentsMargins(4, 0, 4, 0)
+        row.setSpacing(4)
+        self._tabs = QHBoxLayout()
+        self._tabs.setSpacing(0)
+        self.action_layout = QHBoxLayout()
+        self.action_layout.setSpacing(4)
+        row.addLayout(self._tabs)
+        row.addStretch(1)
+        row.addLayout(self.action_layout)
+        self.stack = QStackedWidget()
+        self.stack.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self._group = QButtonGroup(self)
+        self._group.idClicked.connect(self.stack.setCurrentIndex)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(header)
+        layout.addWidget(self.stack)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+
+    def add_page(self, title: str, page: QWidget) -> QToolButton:
+        """登记上下文页及其互斥页签，返回按钮以便更新状态摘要。"""
+        index = self.stack.addWidget(page)
+        button = QToolButton()
+        button.setProperty("role", "contextTab")
+        button.setText(title)
+        button.setCheckable(True)
+        self._group.addButton(button, index)
+        self._tabs.addWidget(button)
+        if index == 0:
+            self.select(index)
+        return button
+
+    def select(self, index: int):
+        """程序性切页，同步可见页与选中态。"""
+        button = self._group.button(index)
+        if button is not None:
+            button.setChecked(True)
+            self.stack.setCurrentIndex(index)
+
+
 class FormGrid(QGridLayout):
     """让两列表单的标签与输入控件对齐底边，控件列可横向伸缩。"""
 
@@ -289,8 +338,9 @@ class FormGrid(QGridLayout):
         self.setColumnStretch(1, 1)
         self._next_row = 0
 
-    def add_row(self, label: str | QLabel | None, field: QWidget | QLayout, *, stretch_field: bool = True):
-        """添加一行，可将条件显示的控件独立放在输入列。"""
+    def add_row(self, label: str | QLabel | None, field: QWidget | QLayout, *, stretch_field: bool = True,
+                label_anchor: QWidget | None = None):
+        """添加一行；复合字段可指定首行控件，使标签随首行高度对齐。"""
         row = self._next_row
         self._next_row += 1
         bottom = Qt.AlignmentFlag.AlignBottom
@@ -300,7 +350,13 @@ class FormGrid(QGridLayout):
             label.setProperty("role", "label")
             if isinstance(field, QWidget):
                 label.setBuddy(field)
-            self.addWidget(label, row, 0, Qt.AlignmentFlag.AlignLeft | bottom)
+            alignment = bottom
+            if label_anchor is not None:
+                label_anchor.ensurePolished()
+                label.setMinimumHeight(label_anchor.sizeHint().height())
+                label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+                alignment = Qt.AlignmentFlag.AlignTop
+            self.addWidget(label, row, 0, Qt.AlignmentFlag.AlignLeft | alignment)
         if isinstance(field, QLayout):
             self.addLayout(field, row, 1)
         else:

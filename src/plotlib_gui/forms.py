@@ -36,18 +36,21 @@ from dataclasses import fields, replace
 from types import UnionType
 from typing import Any, Literal, TypeAliasType, Union, cast, get_args, get_origin, get_type_hints
 
+from plotlib.editdataset import edit_operations
 from plotlib.figure_editor import (AppearanceChanges, BarChanges, CurveChanges, FigureChanges, FigurePatch,
                                    MemberChanges)
 from plotlib.plot_spec import (AxisStyle, BarStyle, ColorbarStyle, CurveKind, FigureRef, FrameStyle, Layer,
                                LegendStyle, LineStyle, ScatterMap, ScatterStyle, TickStyle)
 
+from .editdataset import (DatasetSnapshot, EditOperation, EditStep, FromDataset, RowBound, RowsFromPoints, RowsSnapshot,
+                          edit_operation)
 from .errors import DesktopValueError
 from .requests import (BarRequest, ComputeRequest, CurveRequest, FormulaRowsStep, FormulaStep, OperationStep,
                        PerSampleValues, PlotAppearanceSettings, PointOffsets)
 from .view_types import (AppearanceValues, AxisValues, BarFormValues, BarSeriesStyleEntry, BarStyleValues,
                          ColorbarValues, ComputeFormValues, ComputeParameterValue, CurveFormValues, FormulaComputeValues,
                          FormulaRowsComputeValues, OperationComputeValues, FigureEditPatchValues, FigureKindValue, FigureRefValues,
-                         LayerValues, ScatterMapValues)
+                         LayerValues, ScatterMapValues, EditFormValues, EditRowBound, EditRowsSnapshot)
 
 # 表单不开放的字段：设置里有值时转不回表单（界面按样品和分组配色，不给单条线指定颜色）
 _EXCLUDED: dict[type, frozenset[str]] = {LineStyle: frozenset({'color'})}
@@ -354,6 +357,122 @@ def _form_param(value: Any) -> ComputeParameterValue:
 # ============================================================================
 # 首次打开的初值
 # ============================================================================
+
+def edit_step(values: EditFormValues) -> EditStep:
+    """
+    将登记式处理表单转换为草稿中的 `EditOperation`。
+
+    ``values`` 包含 ``operation`` 类型、登记名和界面参数，按登记参数类型转换，见 `operation_step`。
+    其他类型会触发 ``error.form.option_invalid``。整表提交通过 ``DatasetDraft.finish_table_edit`` 独立处理。
+    """
+    if values['kind'] != 'operation':
+        raise DesktopValueError('error.form.option_invalid', field='EditFormValues.kind', value=values['kind'],
+                                choices="'operation'")
+    return operation_step(values['name'], values['params'])
+
+
+def operation_step(name: str, params: Mapping[str, Any]) -> EditOperation:
+    """
+    将登记式处理参数转换为库函数使用的坐标及冻结引用。
+
+    表单里的行号采用一基闭区间。``row_start`` 的第 r 行转换为 r - 1，``row_end`` 的
+    第 r 行换成半开终点 r，``row_ranges`` 的第 a～b 行换成 ``(a - 1, b)``，按通道给定的行号同样换算（None 不变）。
+    边界写 ``unbounded`` 是 None，``points`` 换成 `RowsFromPoints`（终点含点所在的行，``offset=1``），``snapshot``
+    换成 `RowsSnapshot`；``dataset`` 类型的数据集编号换成 `FromDataset`。行号不是从 1 起的整数
+    （``error.form.row_number``）、删行范围写错或倒过来（``error.form.row_range``）在这里报错；不认识的登记名或
+    参数名报 ``error.form.option_invalid``；别的参数原样交给库在应用时检查。
+    """
+    spec = edit_operations().get(name)
+    if spec is None:
+        raise DesktopValueError('error.form.option_invalid', field='EditOperation.name', value=name,
+                                choices=', '.join(edit_operations()))
+    types = {parameter.name: parameter.type for parameter in spec.parameters}
+    return edit_operation(name, **{key: _edit_library_param(types.get(key), value) for key, value in params.items()})
+
+
+def _edit_library_param(kind: str | None, value: Any) -> Any:
+    """一个表单参数 → 库的写法：只有行号类型要换算（见 `operation_step`），别的原样。"""
+    if kind == 'row_start':
+        return _edit_bound(value, end=False)
+    if kind == 'row_end':
+        return _edit_bound(value, end=True)
+    if kind == 'row_ranges':
+        return tuple(_library_range(item) for item in value)
+    return value
+
+
+def edit_param_value(kind: str, value: Any) -> Any:
+    """
+    将库参数值转换为表单值，用于登记表默认值投影及参数回填。
+
+    与 `operation_step` 的输入转换对应：行号恢复为一基闭区间，冻结的序列和映射还原为列表或字典，
+    拼接的数据集引用还原为会话编号。
+    """
+    if kind == 'row_start':
+        return _edit_bound_values(value, end=False)
+    if kind == 'row_end':
+        return _edit_bound_values(value, end=True)
+    if kind == 'row_ranges':
+        return [(start + 1, end) for start, end in value]
+    if kind in ('channel_texts', 'sample_texts'):
+        return dict(value)
+    if isinstance(value, (FromDataset, DatasetSnapshot)):
+        return value.dataset_id
+    if isinstance(value, tuple):
+        return list(value)
+    return value
+
+
+def _edit_bound(values: EditRowBound, *, end: bool) -> RowBound:
+    """裁行边界的表单值 → 步骤里的写法，按界面口径换算；*end* 区分起点、终点（见 `edit_step`）。"""
+    if values['kind'] == 'unbounded':
+        return None
+    offset = 1 if end else 0                        # 终点含点所在的行
+    if values['kind'] == 'row':
+        return _library_row(values['row'], end=end)
+    if values['kind'] == 'points':
+        return RowsFromPoints(dataset_id=values['dataset'], channel=values['channel'], offset=offset)
+    if values['kind'] != 'snapshot':
+        raise DesktopValueError('error.form.option_invalid', field='EditRowBound.kind', value=values['kind'],
+                                choices="'unbounded', 'row', 'points', 'snapshot'")
+    source = values.get('source')
+    rows = values['values'].items()
+    return RowsSnapshot(values=tuple((key, None if row is None else _library_row(row, end=end)) for key, row in rows),
+                        source=None if source is None else RowsFromPoints(source['dataset'], source['channel'],
+                                                                          offset=offset))
+
+
+def _edit_bound_values(bound: RowBound, *, end: bool) -> EditRowBound:
+    """`_edit_bound` 的反方向：换回界面口径，点结果引用的 ``offset`` 不进表单。"""
+    if bound is None:
+        return {'kind': 'unbounded'}
+    if isinstance(bound, RowsFromPoints):
+        return {'kind': 'points', 'dataset': bound.dataset_id, 'channel': bound.channel}
+    shift = 0 if end else 1                         # 起点换回从 1 数；半开终点就是两头都含的界面终点
+    if isinstance(bound, RowsSnapshot):
+        snapshot: EditRowsSnapshot = {'kind': 'snapshot',
+                                      'values': {key: None if row is None else row + shift for key, row in bound.values}}
+        if bound.source is not None:
+            snapshot['source'] = {'kind': 'points', 'dataset': bound.source.dataset_id, 'channel': bound.source.channel}
+        return snapshot
+    return {'kind': 'row', 'row': bound + shift}
+
+
+def _library_row(row: object, *, end: bool) -> int:
+    """表单的一个行号（从 1 数、两头都含）→ 库的写法：起点 r - 1，半开终点 r。"""
+    if not isinstance(row, int) or isinstance(row, bool) or row < 1:
+        raise DesktopValueError('error.form.row_number', value=row)
+    return row if end else row - 1
+
+
+def _library_range(item: object) -> tuple[int, int]:
+    """表单的删行范围（第 a～b 行，从 1 数、两头都含）→ 库的半开区间 ``(a - 1, b)``。"""
+    if (not isinstance(item, (tuple, list)) or len(item) != 2
+            or not all(isinstance(row, int) and not isinstance(row, bool) and row >= 1 for row in item)
+            or item[0] > item[1]):
+        raise DesktopValueError('error.form.row_range', value=item)
+    return item[0] - 1, item[1]
+
 
 def initial_curve_values(dataset_id: int | None, channels: Sequence[int], kind: CurveKind) -> CurveFormValues:
     """

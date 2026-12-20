@@ -21,7 +21,7 @@ from conftest import raises_key
 from plotlib import compute
 from plotlib.compute import (Reduction, ResultColumns, baseline, butterworth, derivative, group_views,
                              interior_gaps, merge, merge_groups, norm, integrate, normalize, operations,
-                             point_offsets, points, reduce_columns,
+                             point_offsets, point_rows, points, reduce_columns,
                              reduce_groups,
                              reduce_values, register_operation, resampled_channels, run_operation, sample_views,
                              scale, smooth, zero)
@@ -1209,6 +1209,38 @@ def test_point_offsets_takes_each_sample_first_point(registry):
     assert np.isnan(none[0]) and none[1] == float(found[(1, 1)].x[0])
     with raises_key(PlotlibValueError, 'compute.point_offsets_channel', channel=3, channels=[1, 2]):
         point_offsets(found, 3)
+
+
+def test_point_rows_takes_each_channel_first_row(registry):
+    """point_rows：从 points 的结果取各（样品, 源通道）第一个点在源数据里的行号，未检出为 None；
+    channels 只取这些源通道（一个整数或几个），结果里没有的通道报错。拿去给 trim_rows 当各通道的起始行。"""
+    source = lineage_dataset()
+    sel = select(source, 'y(V)', 'z(V)')
+    found = points(run_operation(sel, 'onset', x=0, algorithm='threshold'), source)
+    rows = point_rows(found)
+    assert rows == {key: int(point.rows[0]) for key, point in found.items()}
+    assert list(rows) == [(0, 1), (0, 2), (1, 1), (1, 2)] and all(type(row) is int for row in rows.values())
+    assert rows[(0, 1)] != rows[(1, 1)]                                 # 两个样品的起点不同
+    assert point_rows(found, 2) == {(0, 2): rows[(0, 2)], (1, 2): rows[(1, 2)]}
+    assert point_rows(found, [2, 1]) == rows
+
+    def extremes(values, *, x):                                      # 每列两个点：最大在前、最小在后
+        out = np.full((2, values.shape[1] * 3), np.nan)
+        for column in range(values.shape[1]):
+            for k, row in enumerate((np.nanargmax(values[:, column]), np.nanargmin(values[:, column]))):
+                out[k, 3 * column:3 * column + 3] = (row, x[row], values[row, column])
+        return out
+    register_operation('extremes', extremes, needs_x=True, mode='extract', units=('index', '{x}', '{y}'),
+                       parts=('index', 'x', 'y'))
+    two = points(run_operation(sel, 'extremes', x=0), source)
+    assert point_rows(two, 1)[(1, 1)] == int(two[(1, 1)].rows[0])
+    flat = lineage_dataset()
+    flat.data[:, flat.column_positions[(0, 1)]] = 1.0                 # 样品 0 的 y 是常数：起始点未检出
+    none = point_rows(points(run_operation(select(flat, 'y(V)'), 'onset', x=0, algorithm='threshold'), flat))
+    assert none == {(0, 1): None, (1, 1): rows[(1, 1)]}
+    for wrong in ([1, 3], [True], [1.0], '1'):                          # bool、小数、字符串都不算通道号
+        with raises_key(PlotlibValueError, 'compute.point_rows_channel', channels=[1, 2]):
+            point_rows(found, wrong)  # type: ignore[arg-type]
 
 
 def test_resample_linear_interpolates_onto_grid():

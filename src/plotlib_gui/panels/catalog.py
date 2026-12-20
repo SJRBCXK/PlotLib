@@ -291,8 +291,10 @@ class DataSetList(QWidget):
     样品展开时生成行。样品动作提交所属数据集编号及按目录顺序去重的实际样品号。
     """
     current_changed = Signal(object)  # int or None
+    count_changed = Signal(int)
     preview_requested = Signal(int)
     reorder_requested = Signal(int)
+    edit_dataset_requested = Signal(int)
     manage_groups_requested = Signal(int)
     create_group_requested = Signal(int)
     compute_requested = Signal(int)
@@ -325,6 +327,8 @@ class DataSetList(QWidget):
 
         self._empty = make_label(ui_text("catalog.no_datasets"), "empty")
         self._empty.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self._empty.setContentsMargins(8, 8, 8, 8)
+        self._empty.setWordWrap(True)
         self._content = QStackedWidget()
         self._content.addWidget(self._empty)
         self._content.addWidget(self._tree)
@@ -396,6 +400,7 @@ class DataSetList(QWidget):
 
         self._content.setCurrentWidget(self._tree if self._items else self._empty)
         self._last_current = self.current_id()
+        self.count_changed.emit(len(self._items))
 
     @staticmethod
     def _row_key(item: QTreeWidgetItem) -> _DatasetRowKey:
@@ -530,6 +535,8 @@ class DataSetList(QWidget):
     def _dataset_menu(self, dataset_id: int) -> QMenu:
         menu = QMenu(self)
         menu.addAction(ui_text("common.data_preview"), lambda: self.preview_requested.emit(dataset_id))
+        edit = menu.addAction(ui_text("editdataset.action"), lambda: self.edit_dataset_requested.emit(dataset_id))
+        edit.setEnabled(_connected(self, self.edit_dataset_requested))
         menu.addAction(ui_text("derive.action"), lambda: self.reorder_requested.emit(dataset_id))
         menu.addAction(ui_text("catalog.manage_groups"),
                        lambda: self._request_group_action(dataset_id, self.manage_groups_requested))
@@ -714,6 +721,7 @@ class GroupList(QWidget):
     方案及分组动作都携带数据集编号。需要目标方案的组动作另带方案名，允许不同方案内使用同一组名。
     """
     add_scheme_requested = Signal(int)
+    count_changed = Signal(int)
     edit_scheme_requested = Signal(int, str)
     rename_scheme_requested = Signal(int, str, str)
     copy_scheme_requested = Signal(int, str)
@@ -746,6 +754,8 @@ class GroupList(QWidget):
         self._scheme_tree.itemSelectionChanged.connect(self._refresh_summary)
         self._empty = make_label("", "empty")
         self._empty.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self._empty.setContentsMargins(8, 8, 8, 8)
+        self._empty.setWordWrap(True)
         self._content = QStackedWidget()
         self._content.addWidget(self._empty)
         self._content.addWidget(self._scheme_tree)
@@ -797,12 +807,17 @@ class GroupList(QWidget):
         self._new_scheme.setProperty("variant", "neutral")
         self._new_scheme.clicked.connect(self._add_scheme)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 12, 16, 16)
-        layout.setSpacing(8)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
         layout.addWidget(self._content, 1)
-        layout.addWidget(self._summary)
-        layout.addWidget(self._new)
-        layout.addWidget(self._new_scheme)
+        self._controls = QWidget()
+        controls = QVBoxLayout(self._controls)
+        controls.setContentsMargins(8, 8, 8, 8)
+        controls.setSpacing(8)
+        controls.addWidget(self._summary)
+        controls.addWidget(self._new)
+        controls.addWidget(self._new_scheme)
+        layout.addWidget(self._controls)
 
         self.set_schemes(None, [])
 
@@ -842,7 +857,9 @@ class GroupList(QWidget):
         self._content.setCurrentWidget(tree if self._scheme_rows else self._empty)
         self._new.setVisible(dataset_id is not None)
         self._new_scheme.setVisible(dataset_id is not None)
+        self._controls.setVisible(dataset_id is not None)
         self._refresh_summary()
+        self.count_changed.emit(len(self._scheme_groups))
 
     @staticmethod
     def _group_display(group: GroupItem) -> list[tuple[int, object]]:
@@ -1139,6 +1156,7 @@ def _window_indicator(active: bool | None, *, hidden: bool = False) -> QIcon:
 class ResultTree(QWidget):
     """显示绘图批次和图形，并提供对应的目录操作。"""
     open_requested = Signal(int, object)
+    count_changed = Signal(int)
     open_many_requested = Signal(list)
     hide_requested = Signal(int, object)
     hide_many_requested = Signal(list)
@@ -1177,11 +1195,13 @@ class ResultTree(QWidget):
 
         self._empty = make_label(ui_text("result.empty"), "empty")
         self._empty.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self._empty.setContentsMargins(8, 8, 8, 8)
+        self._empty.setWordWrap(True)
         self._content = QStackedWidget()
         self._content.addWidget(self._empty)
         self._content.addWidget(self._tree)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 12, 16, 16)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self._content)
 
     def set_editing_enabled(self, enabled: bool):
@@ -1227,6 +1247,7 @@ class ResultTree(QWidget):
 
             self._tree.restore_selection(self._rows, selected, current)
         self._content.setCurrentWidget(self._tree if batches else self._empty)
+        self.count_changed.emit(sum(len(batch["figures"]) for batch in batches))
 
     def set_window_states(
         self, states: Mapping[tuple[int, FigureKey], WindowState], active: tuple[int, FigureKey] | None,

@@ -5,8 +5,8 @@
 
 from collections.abc import Callable
 
-from PySide6.QtCore import QEvent, QObject, QTimer, Qt, Signal, Slot
-from PySide6.QtGui import QAction, QKeySequence, QResizeEvent
+from PySide6.QtCore import QEvent, QObject, QSize, QTimer, Qt, Signal, Slot
+from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPaintEvent, QPainter
 from PySide6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
@@ -14,8 +14,14 @@ from PySide6.QtWidgets import (
     QMdiArea,
     QMdiSubWindow,
     QMenu,
+    QSplitter,
+    QStyle,
+    QStyleOptionToolButton,
+    QStylePainter,
+    QTabBar,
     QTabWidget,
     QToolBar,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -25,9 +31,60 @@ from plotlib_gui.panels.catalog import DataSetList, GroupList, ResultTree
 from plotlib_gui.panels.feedback import ErrorDialog, StatusStrip
 from plotlib_gui.panels.figure_window import FigureWindow, ZOOM_SHORTCUTS, ZOOM_STEP, cascade_subwindows
 from plotlib_gui.panels.file_dialogs import ImportDialog
-from plotlib_gui.theme.qt_theme import apply_theme, make_label, make_panel
+from plotlib_gui.theme.qt_theme import apply_theme, make_label, make_panel, render_hidpi_icon
 
 _WORKSPACE_HORIZONTAL_MARGIN = 16
+
+
+class _CatalogTabBar(QTabBar):
+    """三个目录页签通栏均分，最窄宽度仍能容纳最长文案。"""
+
+    def __init__(self, parent: QWidget):
+        super().__init__(parent)
+        self.setExpanding(True)
+        self.setUsesScrollButtons(False)
+        self.setElideMode(Qt.TextElideMode.ElideNone)
+
+    def tabSizeHint(self, index: int) -> QSize:
+        """使用三枚页签中最长的自然宽度，确保均分时完整显示计数。"""
+        native_hint = super().tabSizeHint
+        hint = native_hint(index)
+        if self.count():
+            hint.setWidth(max(native_hint(i).width() for i in range(self.count())))
+        return hint
+
+    def minimumTabSizeHint(self, index: int) -> QSize:
+        """最小宽度仍容纳完整页签文字。"""
+        return self.tabSizeHint(index)
+
+    def minimumSizeHint(self) -> QSize:
+        """计算全部页签所需的总宽度与共用高度。"""
+        hints = [self.tabSizeHint(i) for i in range(self.count())]
+        return QSize(sum(hint.width() for hint in hints), max((hint.height() for hint in hints), default=0))
+
+    def sizeHint(self) -> QSize:
+        """在满足文案最小宽度的基础上填满目录栏。"""
+        hint = self.minimumSizeHint()
+        parent = self.parentWidget()
+        if parent is not None:
+            hint.setWidth(max(hint.width(), parent.contentsRect().width()))
+        return hint
+
+
+class _CatalogPinButton(QToolButton):
+    """仅显示键盘焦点，按住图钉时使用反白图标。"""
+
+    def paintEvent(self, event: QPaintEvent):
+        option = QStyleOptionToolButton()
+        self.initStyleOption(option)
+        # Qt 在切换目录时可能自动移交焦点；鼠标操作后不显示焦点描边。
+        if not option.state & QStyle.StateFlag.State_KeyboardFocusChange:
+            option.state &= ~QStyle.StateFlag.State_HasFocus
+        if self.isDown():
+            option.state |= QStyle.StateFlag.State_MouseOver
+        painter = QStylePainter(self)
+        with painter:
+            painter.drawComplexControl(QStyle.ComplexControl.CC_ToolButton, option)
 
 
 class MainWindow(QMainWindow):
@@ -39,6 +96,7 @@ class MainWindow(QMainWindow):
     collect_requested = Signal()
     open_data_requested = Signal(str, int)
     data_preview_requested = Signal()
+    edit_dataset_requested = Signal()
     compute_requested = Signal(str)
     compute_operation_requested = Signal(str)
     onset_requested = Signal()
@@ -50,7 +108,7 @@ class MainWindow(QMainWindow):
         self.setMinimumHeight(620)
 
         self._actions: dict[str, QAction] = {}
-        self._compact_workspace = False
+        self._catalog_width = 320
         self.mdi_area = QMdiArea()
         self.mdi_area.setObjectName("plotMdiArea")
         self.mdi_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
@@ -68,6 +126,9 @@ class MainWindow(QMainWindow):
         self.build_workspace()
         self.dataset_list.manage_groups_requested.connect(self._show_groups)
         self.dataset_list.create_group_requested.connect(self._start_group_creation)
+        self.dataset_list.count_changed.connect(lambda count: self._set_catalog_count(0, count))
+        self.group_list.count_changed.connect(lambda count: self._set_catalog_count(1, count))
+        self.result_tree.count_changed.connect(lambda count: self._set_catalog_count(2, count))
         self.setStatusBar(self.status_strip)
         self.setWindowTitle("PlotLib")
         apply_theme(self)
@@ -75,6 +136,7 @@ class MainWindow(QMainWindow):
         self._fit_toolbar()
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        """字体、样式或屏幕倍率变化后重新计算目录与快捷栏尺寸。"""
         if watched is self.catalog_tabs.tabBar() and event.type() in (
             QEvent.Type.FontChange, QEvent.Type.StyleChange, QEvent.Type.DevicePixelRatioChange,
         ):
@@ -87,16 +149,59 @@ class MainWindow(QMainWindow):
         tab_bar.ensurePolished()
         self.quick_toolbar.ensurePolished()
         self.quick_toolbar.setFixedHeight(max(tab_bar.sizeHint().height(), self.quick_toolbar.minimumSizeHint().height()))
-        self.setMinimumWidth(max(860, self.quick_toolbar.sizeHint().width() + 2 * _WORKSPACE_HORIZONTAL_MARGIN))
+        self._settings_panel.setMinimumWidth(max(276, tab_bar.minimumSizeHint().width() + 4))
+        self._catalog_dock.ensurePolished()
+        self._catalog_dock.setFixedWidth(self._catalog_dock.sizeHint().width())
+        body_width = self._plot_panel.minimumWidth()
+        if not self._settings_panel.isHidden():
+            body_width += self._settings_panel.minimumWidth() + self._body_splitter.handleWidth()
+        else:
+            body_width += self._catalog_dock.width() + self._body_layout.spacing()
+        self.setMinimumWidth(max(860, self.quick_toolbar.sizeHint().width() + 2 * _WORKSPACE_HORIZONTAL_MARGIN,
+                                 body_width + 2 * _WORKSPACE_HORIZONTAL_MARGIN))
+
+    def _set_catalog_count(self, index: int, count: int):
+        """更新目录页签数量，零项仅显示页签名称。"""
+        name = self._catalog_tab_names[index]
+        text = ui_text("workspace.catalog_tab_count", name=name, count=count) if count else name
+        if self.catalog_tabs.tabText(index) != text:
+            self.catalog_tabs.setTabText(index, text)
+            self._fit_toolbar()
 
     def set_action_enabled(self, name: str, enabled: bool):
         """同时更新菜单及其共用快捷按钮的可用状态。"""
         self._actions[name].setEnabled(enabled)
 
+    def set_catalog_visible(self, visible: bool):
+        """控制完整目录的展开状态，同步图钉和视图菜单。
+
+        展开时恢复最近的分隔宽度，并根据当前窗口与两区的最小宽度夹紧。
+        收起时显示独立停靠列，保留目录选区、树状态及原 MDI 图窗实例。
+        """
+        if visible == (not self._settings_panel.isHidden()):
+            return
+        splitter = self._body_splitter
+        if not visible:
+            width = splitter.sizes()[0]
+            if width > 0:
+                self._catalog_width = width
+        self._settings_panel.setVisible(visible)
+        self._catalog_dock.setVisible(not visible)
+        self._actions["show_catalog"].setChecked(visible)
+        self._fit_toolbar()
+        self._body_layout.activate()
+        if visible:
+            available = splitter.contentsRect().width() - splitter.handleWidth()
+            left_minimum = max(self._settings_panel.minimumWidth(), self._settings_panel.minimumSizeHint().width())
+            right_minimum = max(self._plot_panel.minimumWidth(), self._plot_panel.minimumSizeHint().width())
+            width = max(left_minimum, min(self._catalog_width, available - right_minimum))
+            splitter.setSizes([width, max(right_minimum, available - width)])
+
     def _show_groups(self, dataset_id: int | None = None):
         """从主菜单进入组目录，或先定位到数据集页供选择。"""
+        self.set_catalog_visible(True)
         selected = self.dataset_list.current_id()
-        if selected is None and dataset_id is None:
+        if selected is None:
             self.catalog_tabs.setCurrentWidget(self._dataset_page)
         elif selected is not None and (dataset_id is None or dataset_id == selected):
             self.catalog_tabs.setCurrentWidget(self.group_list)
@@ -108,10 +213,15 @@ class MainWindow(QMainWindow):
 
     def _start_group_creation(self, dataset_id: int | None = None):
         """直接为当前或右键指定的数据集打开编组工作台。"""
+        was_hidden = self._settings_panel.isHidden()
+        if was_hidden:
+            self.set_catalog_visible(True)
         selected = self.dataset_list.current_id()
         if selected is None:
             self.catalog_tabs.setCurrentWidget(self._dataset_page)
         elif dataset_id is None or dataset_id == selected:
+            if was_hidden:
+                self.catalog_tabs.setCurrentWidget(self.group_list)
             self.group_list.start_new_group(selected)
 
     def build_menu_bar(self):
@@ -140,6 +250,7 @@ class MainWindow(QMainWindow):
             data_menu, "collect", ui_text("collect.action"), self.collect_requested.emit, enabled=True,
         )
         self._add_action(data_menu, "data_preview", ui_text("common.data_preview"), self.data_preview_requested.emit)
+        self._add_action(data_menu, "edit_dataset", ui_text("editdataset.action"), self.edit_dataset_requested.emit)
 
         group_menu = menu_bar.addMenu(ui_text("workspace.menu.groups"))
         self._add_action(group_menu, "manage_groups", ui_text("catalog.manage_groups"), self._show_groups, enabled=True)
@@ -167,6 +278,14 @@ class MainWindow(QMainWindow):
         )
 
         view_menu = menu_bar.addMenu(ui_text("workspace.menu.view"))
+        show_catalog = self._add_action(view_menu, "show_catalog", ui_text("workspace.show_catalog"),
+                                        lambda: self.set_catalog_visible(self._actions["show_catalog"].isChecked()), enabled=True)
+        show_catalog.setCheckable(True)
+        show_catalog.setChecked(True)
+        show_catalog.setShortcut(QKeySequence("Ctrl+B"))
+        show_catalog.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
+        self.addAction(show_catalog)
+        view_menu.addSeparator()
         self._add_action(view_menu, "cascade_windows", ui_text("workspace.cascade_windows"),
                          lambda: cascade_subwindows(self.mdi_area))
         self._add_action(view_menu, "tile_windows", ui_text("workspace.tile_windows"), self.mdi_area.tileSubWindows)
@@ -258,49 +377,88 @@ class MainWindow(QMainWindow):
         self.quick_toolbar.addActions([self._actions[name] for name in ("plot_line", "plot_scatter", "plot_bar")])
         workspace_layout.addWidget(self.quick_toolbar)
 
-        body = QHBoxLayout()
-        body.setSpacing(16)
-        workspace_layout.addLayout(body, 1)
+        body = QWidget()
+        self._body_layout = body_layout = QHBoxLayout(body)
+        body_layout.setContentsMargins(0, 0, 0, 0)
+        body_layout.setSpacing(12)
+        self._catalog_dock = self._build_catalog_dock()
+        self._catalog_dock.hide()
+        body_layout.addWidget(self._catalog_dock)
+        self._body_splitter = splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setObjectName("workspaceSplitter")
+        splitter.setChildrenCollapsible(False)
+        splitter.setHandleWidth(24)
+        body_layout.addWidget(splitter, 1)
+        workspace_layout.addWidget(body, 1)
+        self._settings_panel = self.build_settings_panel()
+        self._plot_panel = self.build_plot_panel()
+        splitter.addWidget(self._settings_panel)
+        splitter.addWidget(self._plot_panel)
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes([320, max(320, self.width() - 320 - splitter.handleWidth() - 2 * _WORKSPACE_HORIZONTAL_MARGIN)])
 
-        body.addWidget(self.build_settings_panel(), 3)
-        body.addWidget(self.build_plot_panel(), 9)
-
-    def resizeEvent(self, event: QResizeEvent):
-        """在窗口较矮时缩小目录标题周围的留白。"""
-        super().resizeEvent(event)
-        compact = event.size().height() < 720
-        if compact == self._compact_workspace:
-            return
-        self._compact_workspace = compact
-        catalog_padding = 8 if compact else 16
-        self._catalog_heading.setContentsMargins(16, catalog_padding, 16, catalog_padding)
+    @staticmethod
+    def _workspace_header(name: str, title: str):
+        """共用目录区与绘图区的紧凑顶栏尺寸及标题。"""
+        header = make_panel(name)
+        header.setFixedHeight(36)
+        layout = QHBoxLayout(header)
+        layout.setContentsMargins(12, 0, 12, 0)
+        layout.setSpacing(8)
+        heading = make_label(title, "workspaceHeading")
+        layout.addWidget(heading)
+        layout.addStretch(1)
+        return header, layout
 
     def build_settings_panel(self):
         """构造包含数据集、组和图形目录的左栏。"""
         settings = make_panel("settingsPanel")
         settings.setMinimumWidth(276)
-        settings.setMaximumWidth(360)
         settings_layout = QVBoxLayout(settings)
         settings_layout.setContentsMargins(0, 0, 0, 0)
         settings_layout.setSpacing(0)
-        self._catalog_heading = make_label(ui_text("workspace.catalog"), "heading")
-        self._catalog_heading.setContentsMargins(16, 16, 16, 16)
-        settings_layout.addWidget(self._catalog_heading)
+        self._catalog_header, self._catalog_header_layout = self._workspace_header("catalogHeader", ui_text("workspace.catalog"))
+        self._catalog_header_layout.setContentsMargins(12, 0, 0, 0)
+        self._collapse_catalog = self._catalog_button("workspace.collapse_catalog_hint", False)
+        self._catalog_header_layout.addWidget(self._collapse_catalog)
+        settings_layout.addWidget(self._catalog_header)
 
         self.catalog_tabs = tabs = QTabWidget()
         tabs.setObjectName("settingsTabs")
+        tabs.setTabBar(_CatalogTabBar(tabs))
+        self._catalog_tab_names = (ui_text("common.dataset"), ui_text("workspace.groups_tab"), ui_text("workspace.figures_tab"))
         self._dataset_page = self.build_dataset_page()
-        tabs.addTab(self._dataset_page, ui_text("common.dataset"))
+        tabs.addTab(self._dataset_page, self._catalog_tab_names[0])
         self.group_list.setObjectName("groupPage")
         self.group_list.setProperty("role", "catalogPage")
-        tabs.addTab(self.group_list, ui_text("workspace.groups_tab"))
+        tabs.addTab(self.group_list, self._catalog_tab_names[1])
 
         self.result_tree.setObjectName("resultPage")
         self.result_tree.setProperty("role", "catalogPage")
-        tabs.addTab(self.result_tree, ui_text("workspace.figures_tab"))
+        tabs.addTab(self.result_tree, self._catalog_tab_names[2])
 
         settings_layout.addWidget(tabs, 1)
         return settings
+
+    def _build_catalog_dock(self) -> QWidget:
+        """收起目录时保留定宽停靠列，只有顶部标题盒带轮廓。"""
+        dock = make_panel("catalogDock")
+        layout = QVBoxLayout(dock)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        box = make_panel("catalogDockBox")
+        box_layout = QVBoxLayout(box)
+        box_layout.setContentsMargins(0, 0, 0, 0)
+        header, header_layout = self._workspace_header("catalogDockHeader", ui_text("workspace.catalog"))
+        header_layout.setContentsMargins(12, 0, 0, 0)
+        header_layout.setSpacing(16)
+        self._expand_catalog = self._catalog_button("workspace.expand_catalog_hint", True)
+        header_layout.addWidget(self._expand_catalog)
+        box_layout.addWidget(header)
+        layout.addWidget(box)
+        layout.addStretch(1)
+        return dock
 
     def build_dataset_page(self):
         """为数据集树提供独立的目录页和边距。"""
@@ -308,21 +466,46 @@ class MainWindow(QMainWindow):
         page.setObjectName("datasetPage")
         page.setProperty("role", "catalogPage")
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(16, 12, 16, 16)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.dataset_list)
         return page
 
     def build_plot_panel(self):
         """构造带标题和 MDI 子窗口容器的绘图区。"""
         panel = make_panel("plotPanel")
+        panel.setMinimumWidth(320)
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
-        header = make_panel("plotHeader")
-        header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(16, 8, 16, 8)
-        header_layout.addWidget(make_label(ui_text("workspace.plot_area"), "heading"))
-        layout.addWidget(header)
+        self._plot_header, self._plot_header_layout = self._workspace_header("plotHeader", ui_text("workspace.plot_area"))
+        layout.addWidget(self._plot_header)
         layout.addWidget(self.mdi_area, 1)
         return panel
+
+    def _catalog_button(self, hint_key: str, visible: bool) -> QToolButton:
+        """绘制竖直固定与水平未固定的直角图钉。"""
+        def draw(painter: QPainter, mode: QIcon.Mode):
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+            color = QColor("#ffffff" if mode == QIcon.Mode.Active else "#475569")
+            rectangles = (
+                ((1, 7, 5, 1), (6, 2, 2, 11), (8, 5, 4, 1), (8, 9, 4, 1), (12, 4, 2, 7))
+                if visible else
+                ((4, 1, 7, 2), (5, 3, 1, 4), (9, 3, 1, 4), (2, 7, 11, 2), (7, 9, 1, 5))
+            )
+            for x, y, width, height in rectangles:
+                painter.fillRect(x, y, width, height, color)
+
+        button = _CatalogPinButton()
+        button.setProperty("role", "catalogToggle")
+        button.setAutoRaise(True)
+        button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        button.setFixedSize(24 if visible else 36, 36)
+        button.setIcon(render_hidpi_icon(15, 15, draw, modes=(QIcon.Mode.Normal, QIcon.Mode.Active)))
+        button.setIconSize(QSize(15, 15))
+        button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        hint = ui_text(hint_key)
+        button.setToolTip(hint)
+        button.setAccessibleName(hint)
+        button.clicked.connect(lambda: self.set_catalog_visible(visible))
+        return button

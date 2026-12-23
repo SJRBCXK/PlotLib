@@ -1,6 +1,7 @@
-"""接线各块共用的部分：基类 `WiringPart`、错误提示，以及给窗口和图窗准备名字、数值的函数。
+"""接线协调器共用的基类、错误反馈和显示数据辅助函数。
 
-各块只从这里取共用的东西，彼此不导入。
+`WiringPart` 提供共享的会话与主窗口引用，以及目录状态、操作反馈的更新方法。
+数值预览读取、分组方案名称、图窗标题和编辑章节等公共规则集中在本模块，供各协调器及应用层使用。
 """
 
 import traceback
@@ -79,6 +80,7 @@ class WiringPart(QObject):
             window.set_action_enabled(name, entry is not None)
 
     def _report_success(self, message: str) -> None:
+        """将已完成操作的摘要显示在状态栏。"""
         self._window.status_strip.show_message(message, 'success')
 
     def _report_failure(self, message_key: str, exc: Exception) -> None:
@@ -88,7 +90,17 @@ class WiringPart(QObject):
 
 
 def report_error(window: MainWindow, message: str, trace: str) -> None:
-    """在状态栏和错误弹窗中共用错误摘要和调用栈，供稍后查看同一份详情。"""
+    """在状态栏和错误弹窗中显示同一份错误详情。
+
+    Parameters
+    ----------
+    window : MainWindow
+        用于显示反馈的主窗口。
+    message : str
+        当前语言的错误摘要。
+    trace : str
+        已格式化的异常调用栈，随摘要一并保留，供稍后查看或复制。
+    """
     full_text = f"{message}\n\n{trace}"
     window.status_strip.show_message(message, 'error', full_text)
     dialog = ErrorDialog(window)
@@ -109,7 +121,22 @@ def scheme_name(n: int) -> str:
 
 
 def preview_source(dataset: DataSet) -> tuple[list[PreviewColumnItem], int, CellReader]:
-    """数值预览要的列、总行数和按格读值的函数；表格滚到哪一格才读哪一格。数值预览和重排对话框共用。"""
+    """准备按格读取的只读数值预览来源，供编组和重排窗口使用。
+
+    Parameters
+    ----------
+    dataset : DataSet
+        已登记的数据集。
+
+    Returns
+    -------
+    columns : list of PreviewColumnItem
+        按物理列顺序排列的预览列元数据。
+    row_count : int
+        数据矩阵的总行数。
+    read : callable
+        接收零基行号、实际样品号及实际通道号，按需返回对应单元格的数值。
+    """
     data = dataset.data
     positions = dataset.column_positions
 

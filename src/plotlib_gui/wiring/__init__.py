@@ -1,7 +1,8 @@
 """连接 Qt 面板、会话动作和绘图窗口。
 
-面板操作经接线转成会话动作，状态变化再转换为面板可读的显示数据。`Wiring` 是总装：创建各块、按话题刷新面板、
-管退出流程。各块按业务分文件，都是 `~plotlib_gui.wiring.common.WiringPart`：
+面板操作经接线转成会话动作，状态变化再转换为面板可读的显示数据。`Wiring` 为每个主窗口建立一组协调器、
+统一连接 Session 的通知，并管理目录刷新和退出流程。各协调器继承 `~plotlib_gui.wiring.common.WiringPart`，
+由总装持有，负责各自的面板信号和窗口状态：
 
 - ``datasets``：导入、删除、收集、重排；
 - ``editdataset``：数据集工作台；
@@ -10,8 +11,8 @@
 - ``plotting``：绘图表单、图窗开关、删除批次；
 - ``figure_edit``：批次和单图编辑。
 
-动作失败需报告业务操作的结果。面板在刷新时出错，仍可从错误详情查看原因。
-窗体忙碌、当前选择和临时对话框由界面管理。
+跨协调器的操作由总装注入回调，公用辅助函数位于 ``common``。业务动作失败由协调器报告，
+Session 已发出通知后的界面刷新异常则交给应用层错误钩子。当前选择、忙碌状态及临时对话框属于界面状态。
 """
 
 from PySide6.QtCore import QEvent, QObject, Signal
@@ -34,10 +35,17 @@ _PLOT_ACTIONS = ('plot_line', 'plot_scatter', 'plot_bar')   # 有数据集就能
 
 
 class SessionBridge(QObject):
-    """Session 名册上的唯一听众：把 ``listener(话题, 编号)`` 转发成对应话题的 Qt 信号。
+    """将 Session 的话题通知转换为 Qt 信号。
 
-    面板的刷新函数 ``connect`` 这些信号，于是「某个槽出错不影响其他槽」「接收者销毁后自动断开」都交给 Qt。
-    Session 没有退订：桥要和 Session 活得一样久（程序里两者都活到退出）。
+    每套接线只建立一个桥。信号载荷是数据集或批次编号，``None`` 表示整类变化，接收方从 Session 读取最新记录。
+    刷新槽的执行顺序由 `Wiring` 的连接顺序确定。Session 的订阅没有退订接口，因此桥与所属会话配套使用。
+
+    Parameters
+    ----------
+    session : Session
+        提供业务通知的会话。
+    parent : QObject or None, optional
+        Qt 父对象。正式程序由所属的 `Wiring` 提供。
     """
 
     datasets_changed = Signal(object)   # 数据集编号
@@ -60,10 +68,25 @@ class SessionBridge(QObject):
 
 
 class Wiring(WiringPart):
-    """把一个主窗口接到一个 Session 上。挂在主窗口下，随窗口一起销毁，连到它的信号也随之断开。
+    """为一个主窗口和会话组装桌面程序的接线层。
+
+    协调器与图窗管理器均为本对象的子对象，随主窗口一起销毁。业务信号由所属协调器处理，
+    统一的通知桥负责目录和相关窗口的刷新。主窗口关闭前协调草稿确认，确认通过后释放图窗与对话框。
+
+    Parameters
+    ----------
+    session : Session
+        当前主窗口使用的业务会话。
+    window : MainWindow
+        待连接的主窗口，也是本对象的 Qt 父对象。
 
     Examples
     --------
+    >>> from plotlib_gui.app import create_application
+    >>> from plotlib_gui.main_window import MainWindow
+    >>> from plotlib_gui.session import Session
+    >>> from plotlib_gui.wiring import Wiring
+    >>> app = create_application()
     >>> session = Session()
     >>> window = MainWindow()
     >>> Wiring(session, window)
@@ -74,6 +97,7 @@ class Wiring(WiringPart):
         self._figures = FigureWindows(window.mdi_area, parent=self)
         self._datasets = DatasetWiring(session, window, self)
         self._benches = EditDatasetWiring(session, window, self)
+        # 跨域动作通过回调连接，协调器之间无须相互导入。
         self._groups = GroupWiring(session, window, self, open_view=self._benches.open_view)
         self._analysis = AnalysisWiring(session, window, self)
         self._plots = PlotWiring(session, window, self, figures=self._figures)
@@ -81,7 +105,7 @@ class Wiring(WiringPart):
                                        show_figures=self._plots.show_figures)
         self._open_compute = self._analysis.open_compute        # 画廊直接打开计算窗口用
 
-        # 读方向：Session 的通知 → 面板。每个面板一个槽，一个面板刷新出错不耽误其他面板
+        # 连接顺序决定目录、表单和窗口的刷新先后，刷新异常由 Qt 交给应用层错误钩子。
         bridge = SessionBridge(session, self)
         bridge.datasets_changed.connect(self._refresh_dataset_list)
         bridge.datasets_changed.connect(self._plots.refresh_datasets)
@@ -122,6 +146,7 @@ class Wiring(WiringPart):
             self._show_dataset(dataset_id)
 
     def _refresh_results(self, _batch_id: int | None = None) -> None:
+        """根据最新批次和图窗状态重建结果目录。"""
         figures = self._figures
         self._window.result_tree.set_results(result_items(self._session, figures.states(), figures.active()))
 

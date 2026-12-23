@@ -1,4 +1,8 @@
-"""批次编辑和单图编辑。"""
+"""批次编辑、单图编辑和独立 Plotly 页的接线。
+
+按批次编号及真实图引用复用编辑窗口，向 Session 提交修改、撤销和恢复请求。
+提交成功后的批次通知触发编辑窗口回填与已有图窗换图，跨域打开图窗的操作通过注入的回调执行。
+"""
 
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -127,6 +131,7 @@ class FigureEditWiring(WiringPart):
         bring_up(form)
 
     def _apply_batch(self, form: PlotForm, values: BatchEditSubmitValues) -> None:
+        """转换批次编辑表单并提交候选方案，由公共动作流程处理冲突确认。"""
         def propose() -> BatchProposal:
             match values:
                 case {'kind': 'bar'}:
@@ -137,6 +142,7 @@ class FigureEditWiring(WiringPart):
         self._run_batch_action(form, values['batch_id'], propose)
 
     def _batch_history(self, form: PlotForm, which: str, target: BatchEditTargetValues) -> None:
+        """按目标批次版本发起设置撤销或恢复。"""
         session = self._session
         action = session.propose_batch_undo if which == 'undo' else session.propose_batch_restore
         self._run_batch_action(form, target['batch_id'], lambda: action(target['batch_id'], target['revision']))
@@ -205,6 +211,7 @@ class FigureEditWiring(WiringPart):
             dialog.select_section(section)
 
     def _apply_figure(self, dialog: FigureEditDialog, values: FigureEditSubmitValues) -> None:
+        """将表单修改转为单图补丁，按真实图引用和批次版本提交。"""
         batch = self._session.batches.get(values['batch_id'])
         request = batch.recipe.request if batch is not None else None
         kinds = {layer.id: layer.kind for layer in getattr(request, 'layers', ()) if layer.id is not None}
@@ -213,6 +220,7 @@ class FigureEditWiring(WiringPart):
             values['batch_id'], values['revision'], ref, figure_patch(values['patch'], kinds)))
 
     def _figure_history(self, dialog: FigureEditDialog, which: str, target: FigureEditTargetValues) -> None:
+        """撤销或恢复目标单图的修改，沿用版本校验和图窗刷新流程。"""
         ref = figure_ref(target['ref'])
         action = self._session.undo_figure if which == 'undo' else self._session.restore_figure
         self._run_figure_action(dialog, ref, lambda: action(target['batch_id'], target['revision'], ref))

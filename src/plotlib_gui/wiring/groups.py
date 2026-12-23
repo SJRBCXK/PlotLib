@@ -1,4 +1,8 @@
-"""分组方案的增删改，以及全局唯一的编组工作台。"""
+"""分组方案与编组工作台的接线。
+
+每个主窗口复用一个编组工作台，按数据集和方案绑定有序配置草稿。
+分组的登记和修改由 Session 执行，数值预览通过总装注入的 ``open_view`` 回调进入数据集工作台。
+"""
 
 import copy
 from collections.abc import Callable
@@ -129,6 +133,7 @@ class GroupWiring(WiringPart):
             self._workbench.reject()
 
     def _forget_workbench(self, _result: int = 0) -> None:
+        """编组工作台关闭后清除其窗口与绑定记录。"""
         self._workbench = None
         self._workbench_id = None
         self._workbench_scheme = None

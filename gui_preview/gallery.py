@@ -77,9 +77,9 @@ _DEMO_CHANNELS: dict[int, list[ChannelItem]] = {
 }
 _DEMO_PLOT_TRACE = (
     'Traceback (most recent call last):\n'
-    '  File "G:/PlotLib/src/plotlib_gui/wiring.py", line 214, in _plot_curve\n'
-    '    session.plot(request)\n'
-    '    ~~~~~~~~~~~~^^^^^^^^^\n'
+    '  File "G:/PlotLib/src/plotlib_gui/wiring/plotting.py", line 155, in _plot\n'
+    '    batch_id = self._session.plot(request)\n'
+    '               ~~~~~~~~~~~~~~~~~~^^^^^^^^^\n'
     '  File "G:/PlotLib/src/plotlib/plan.py", line 182, in resolve_channel\n'
     '    raise ValueError("No numeric values in channel 2")\n'
     'ValueError: No numeric values in channel 2'

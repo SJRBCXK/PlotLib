@@ -1,4 +1,8 @@
-"""数据集工作台：查看数值、表格编辑和数据集处理共用一个窗口。"""
+"""数据集工作台的窗口绑定、草稿操作、保存与关闭确认。
+
+冻结步骤、表格快照和撤销重做由 `~plotlib_gui.editdataset.DatasetDraft` 管理，面板通过普通载荷显示工作表。
+只有保存成功时才向 Session 登记派生数据集。
+"""
 
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -62,9 +66,21 @@ class EditDatasetWiring(WiringPart):
         window.dataset_list.edit_dataset_requested.connect(self._open_edit)
 
     def open_view(self, dataset_id: int | None, samples: list[int] | None = None) -> EditDatasetDialog | None:
-        """查看数值的入口（目录双击、「数据预览」、样品和组的查看数值）：锁定的只读工作台，预选 *samples*。
+        """打开只读数据集工作台，供目录、样品及分组的查看数值入口共用。
 
-        复用一个干净窗口（优先正显示这个数据集的），没有就新开；数据集不在（目录过期）时不打开。
+        优先复用正在显示目标数据集的干净窗口，其次复用其他干净窗口，没有可复用窗口时新建。
+
+        Parameters
+        ----------
+        dataset_id : int or None
+            已登记数据集的编号。无选中项或编号失效时不打开。
+        samples : list of int or None, optional
+            预选的实际样品号，省略时预览全部样品。
+
+        Returns
+        -------
+        EditDatasetDialog or None
+            已显示的只读工作台，无有效数据集时返回 ``None``。
         """
         if dataset_id is None or dataset_id not in self._session.datasets:
             return None

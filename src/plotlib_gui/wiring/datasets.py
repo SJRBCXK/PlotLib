@@ -1,4 +1,8 @@
-"""数据集的导入、删除，以及准备数据的两个窗口：收集原始文件、重排与派生。"""
+"""数据集导入、删除、原始文件收集及样品重排与派生的接线。
+
+目录和向导发出目标编号或文件参数，由本模块调用预处理包及 Session。
+数据集登记成功后更新目录选择，后续目录和关联窗口的刷新由总装的会话通知协调。
+"""
 
 from functools import partial
 
@@ -43,6 +47,7 @@ class DatasetWiring(WiringPart):
                 dialog.set_dataset(dataset_id, entry.name)
 
     def _load(self, path: str, columns_per_sample: int) -> None:
+        """导入指定文件，成功后选中新数据集并显示操作摘要。"""
         try:
             dataset_id = self._session.load(path, columns_per_sample)
         except Exception as exc:    # 读文件可能报各种错（找不到、格式、列数），都算导入失败
@@ -144,6 +149,7 @@ class DatasetWiring(WiringPart):
         self._report_success(ui_text('status.collected', name=self._session.entry(dataset_id).name))
 
     def _save_collect_config(self, path: str, values: CollectValues) -> None:
+        """将收集向导当前填写的参数保存为可重复载入的配置。"""
         config = CollectConfig(file_type=values['file_type'], channels=list(values['channels']),
                                skip_lines=values['skip_lines'])
         try:

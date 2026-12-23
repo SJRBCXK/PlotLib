@@ -1,4 +1,8 @@
-"""计算窗口和起始点专页。"""
+"""计算窗口和起始点专页的接线。
+
+按数据集和样品范围提供操作候选，转换公式与算子请求，并将试算、诊断及正式计算的结果回填面板。
+预览由 Session 的只读接口提供，只有正式计算成功才登记子数据集。
+"""
 
 from functools import partial
 from typing import Literal
@@ -62,10 +66,23 @@ class AnalysisWiring(WiringPart):
     def open_compute(self, dataset_id: int, samples: list[int] | None = None, *,
                       mode: Literal['operation', 'formula'] = 'operation', operation: str | None = None,
                       ) -> ComputeDialog:
-        """打开计算窗口，绑定父数据集和样品范围（None 为全部样品，否则按目录顺序），返回这个窗口。
+        """打开绑定父数据集及样品范围的计算窗口。
 
-        计算清单和可选通道由这里按范围准备好交给窗口，面板不直接调库。回填后切到 *mode* 页签；
-        给了 *operation*（计算登记名）时在内置计算页预选它，没登记的名字由窗口忽略。
+        Parameters
+        ----------
+        dataset_id : int
+            已登记的父数据集编号。
+        samples : list of int or None, optional
+            目录顺序中的实际样品号。省略时使用全部样品。
+        mode : {'operation', 'formula'}, default: 'operation'
+            打开时显示的计算页签。
+        operation : str or None, optional
+            内置计算页预选的登记方法名。未登记的名称由面板忽略。
+
+        Returns
+        -------
+        ComputeDialog
+            已初始化并显示的计算窗口。
         """
         entry = self._session.entry(dataset_id)
         dataset = entry.dataset

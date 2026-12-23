@@ -37,8 +37,8 @@
 桌面程序的数据流
 ----------------
 
-``src/plotlib_gui/`` 通过与脚本相同的库接口绘图。启动入口 ``__main__`` 组装窗口、
-会话和接线，组件通过信号提交用户操作。组件数据与文案的维护入口见
+``src/plotlib_gui/`` 通过与脚本相同的库接口绘图。启动入口 ``__main__`` 解析语言与 Qt 参数，
+由 ``app.run`` 建立应用、窗口、会话和接线，组件通过信号提交用户操作。组件数据与文案的维护入口见
 `桌面程序组件文档 <https://github.com/SJRBCXK/PlotLib/blob/main/docs/gui/gui_components.md>`__。
 
 .. list-table::
@@ -49,8 +49,12 @@
      - 职责
    * - ``main_window``、``panels``
      - 组织布局、保持表单草稿并发出 Qt 信号。
-   * - ``wiring``、``figure_windows``
-     - 把界面动作交给会话，更新目录、反馈和桌面图窗。
+   * - ``app``
+     - 准备进程、创建或复用 Qt 应用、同步三套语言、配置字体和样式、安装进程级错误钩子。
+   * - ``wiring``
+     - 每个主窗口的接线总装与六个业务协调器。统一接收 Session 通知，按既定顺序刷新目录和窗口，管理退出确认。
+   * - ``figure_windows``
+     - 管理 MDI 图窗、窗口标识和画布挂载，关闭时释放页面或还原独立图形画布。
    * - ``web_pages``
      - 通过 ``plotlib://`` 向内嵌浏览器提供内存中的 Plotly 页面。页面在图窗关闭时释放，Plotly.js 由进程共用。
    * - ``session``、``requests``、``records``
@@ -61,6 +65,66 @@
      - 转换界面值、绘图请求和显示数据。``translate.draw_request`` 返回结果容器和可选的 Plotly 翻页结果。
    * - ``i18n``、``theme``
      - 加载语言、Qt 样式、字体和图标资源。
+
+应用初始化与接线分工
+~~~~~~~~~~~~~~~~~~~~
+
+一个进程使用一个 ``QApplication``。``app.prepare_process()`` 在创建应用前准备 Matplotlib Agg 后端及 WebEngine 协议，
+可重复调用。``app.create_application(argv=None, *, language=...)`` 返回配置好的应用对象，已有应用时复用实例。
+主程序、开发预览与 GUI 测试共用该入口，样式与字体按应用初始化一次，语言可随入口参数切换。
+
+以下是开发独立主窗口时的组装方式。预览调用同一应用入口后可自行创建示例面板，或控制截图流程。
+
+.. code-block:: python
+
+   from plotlib_gui.app import create_application, install_error_hook
+   from plotlib_gui.main_window import MainWindow
+   from plotlib_gui.session import Session
+   from plotlib_gui.wiring import Wiring
+
+   app = create_application(language="zh-CN")
+   session = Session()
+   window = MainWindow()
+   wiring = Wiring(session, window)
+   install_error_hook(window)
+   window.show()
+   app.exec()
+
+``Wiring`` 仍从 ``plotlib_gui.wiring`` 导入。每个主窗口对应一套协调器及图窗管理器，分工如下。
+
+.. list-table::
+   :widths: 35 65
+   :header-rows: 1
+
+   * - 接线模块
+     - 职责
+   * - ``wiring.__init__``
+     - ``Wiring`` 总装、``SessionBridge`` 通知桥、目录刷新与主窗口退出确认。
+   * - ``wiring.common``
+     - ``WiringPart`` 共用基类、操作反馈、只读预览来源及图窗标题等辅助函数。
+   * - ``wiring.datasets``
+     - 数据集导入、删除、收集向导、样品重排和派生。
+   * - ``wiring.editdataset``
+     - 数据集工作台的窗口绑定、表格编辑、处理草稿、保存及关闭流程。
+   * - ``wiring.groups``
+     - 分组方案管理、编组工作台及数值查看入口。
+   * - ``wiring.analysis``
+     - 计算、公式检查、起始点诊断、预览和子数据集创建。
+   * - ``wiring.plotting``
+     - 绘图表单、图形目录动作、批次删除及图窗的打开、隐藏和关闭。
+   * - ``wiring.figure_edit``
+     - 批次编辑、单图编辑、历史动作及独立页的打开与刷新。
+
+六个业务协调器继承 ``WiringPart``，作为 ``Wiring`` 的 Qt 子对象。组目录查看数值由总装注入
+``EditDatasetWiring.open_view``，单图编辑打开独立页则注入 ``PlotWiring.show_figures``。
+各协调器共用 Session 和主窗口，通过回调完成跨域操作，避免形成模块之间的循环依赖。
+
+``SessionBridge`` 将 Session 的话题通知转换为 Qt 信号，载荷只含变化对象编号，接收方读取最新会话状态。
+通知的连接顺序由总装统一确定。关闭主窗口时先确认编组草稿，再逐个处理数据集工作台；所有确认通过后关闭子对话框及图窗。
+业务动作失败由 ``wiring.common.report_error`` 显示详情，界面刷新中的未处理异常交给 ``app.install_error_hook`` 安装的钩子。
+
+目录与工作台
+~~~~~~~~~~~~
 
 ``views.dataset_items`` 为每个数据集投影稳定的数据集编号、父编号和样品列表。数据集目录从这些条目构造
 「样品」和「子数据集」两个界面节点，展开时生成样品行。预览、编组和派生信号携带所属数据集编号与按目录排序的实际样品号。

@@ -1,4 +1,8 @@
-"""绘图表单、图窗的打开与关闭、批次删除。"""
+"""绘图请求、结果目录动作和图窗开关的接线。
+
+表单值经请求转换后提交 Session。图窗由主窗口共享的 ``FigureWindows`` 管理，
+本模块按目录顺序准备单图、整组或 Plotly 翻页结果，并提供其他协调器可调用的 ``show_figures`` 回调。
+"""
 
 from collections.abc import Callable
 from typing import Any, cast
@@ -50,11 +54,13 @@ class PlotWiring(WiringPart):
         results.delete_batches_requested.connect(self._delete_batches)
 
     def refresh_datasets(self, _dataset_id: int | None) -> None:
+        """目录变化时更新已打开的绘图表单的数据集候选。"""
         options = dataset_options(self._session)
         for form in self._plot_forms.values():
             form.set_datasets(options)
 
     def refresh_groups(self, dataset_id: int | None) -> None:
+        """更新正在使用目标数据集的绘图表单的分组方案候选。"""
         if dataset_id not in self._session.datasets:
             return
         schemes = group_scheme_items(self._session, dataset_id)
@@ -170,10 +176,22 @@ class PlotWiring(WiringPart):
 
     def show_figures(self, keys: list[WindowKey]) -> tuple[int, int]:
         """
-        按顺序显示几个条目，做完只刷新一次目录、激活第一个；返回 ``(开了几个, 共有几个)``。
+        按顺序显示目标图窗，批量更新目录状态并激活第一个。
 
         批次已不在的条目跳过；超过 `WINDOW_LIMIT` 时只开前面的。Plotly「全部页」显示翻页结果，并带上累积合成的过时提示
         （关掉再开也要有）；只有一张图时显示那张图。
+
+        Parameters
+        ----------
+        keys : list of WindowKey
+            按调用顺序排列的 ``(批次编号, 图键)``。Plotly 的 ``None`` 图键表示全部页条目。
+
+        Returns
+        -------
+        shown : int
+            本次交给图窗管理器显示的条目数。
+        total : int
+            跳过已删除批次后的有效请求总数，用于反馈窗口数量限制。
         """
         items: list[tuple[WindowKey, str, Any]] = []
         for batch_id, key in keys:

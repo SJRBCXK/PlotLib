@@ -19,7 +19,8 @@ import pytest
 
 pytest.importorskip('PySide6')
 from plotlib.backends.plotly_backend import PlotlyPages  # noqa: E402
-from plotlib_gui.figure_windows import FigureWindows  # noqa: E402  先于 QApplication 导入 QtWebEngine
+from plotlib_gui.app import create_application  # noqa: E402
+from plotlib_gui.figure_windows import FigureWindows  # noqa: E402
 from plotlib_gui.web_pages import page_server  # noqa: E402
 
 import matplotlib.pyplot as plt  # noqa: E402
@@ -34,7 +35,7 @@ from PySide6.QtWidgets import QApplication, QMdiArea, QPushButton, QWidget  # no
 
 @pytest.fixture
 def area():
-    app = QApplication.instance() or QApplication([])
+    app = create_application(['test'])
     mdi = QMdiArea()
     mdi.resize(900, 700)
     mdi.show()

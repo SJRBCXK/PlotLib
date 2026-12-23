@@ -337,7 +337,7 @@ class ReorderDialog(QDialog):
         layout.addWidget(self._groups, 1)
 
         self._add_group = make_action_button(ui_text("reorder.add_group"), compact=True)
-        self._add_group.setToolTip(ui_text("derive.manual_hint"))
+        self._add_group.setToolTip(ui_text("group_workbench.member_order" if self._is_workbench else "derive.manual_hint"))
         self._add_group.clicked.connect(self._append_group)
         self._remove_group = make_action_button(ui_text("derive.remove_group"), compact=True)
         self._remove_group.clicked.connect(self._delete_group)
@@ -860,8 +860,13 @@ class GroupWorkbenchDialog(ReorderDialog):
         self._render_groups()
         self.select_group(selected.name if selected is not None else None)
 
+    def set_samples(self, samples: Sequence[SampleItem]):
+        """载入样品时默认取消勾选，已有组或显式预选由接线层定位。"""
+        super().set_samples(samples)
+        self._set_checked(False)
+
     def select_group(self, name: str | None):
-        """定位并勾选指定组的成员，或勾选未分组样品以新建。"""
+        """定位已有组；空方案默认不勾选，有分组时新建勾选未分组样品。"""
         row = next((index for index, group in enumerate(self._draft) if group.name == name), -1)
         with QSignalBlocker(self._groups):
             self._groups.setCurrentCell(row, 0 if row >= 0 else -1)
@@ -869,7 +874,10 @@ class GroupWorkbenchDialog(ReorderDialog):
             self._groups.scrollToItem(item)
             self._select_members(self._draft[row].options["num"])
         else:
-            self._check_ungrouped()
+            if self._draft:
+                self._check_ungrouped()
+            else:
+                self._check_samples([], select=True)
             self._sample_list.setFocus()
         self._fill_group_styles()
 
@@ -1005,14 +1013,17 @@ class GroupWorkbenchDialog(ReorderDialog):
         self._render_groups()
 
     def _manual_samples(self) -> list[int]:
-        selected = {self._sample_id(item) for item in self._sample_list.selectedItems()}
-        return [sample for sample in self._checked_samples() if sample in selected]
+        return self._checked_samples()
 
     def _append_group(self):
         if plan := self._plan(self._manual_samples(), groups=1):
             self._draft.extend(_DraftGroup(name, deepcopy(options)) for name, options in plan.items())
             self._render_groups()
-            self.select_group(next(iter(plan)))
+            name = next(iter(plan))
+            self.select_group(name)
+            # 高亮刚加入的成员，清空勾选以便继续添加下一组。
+            self._check_samples(plan[name]["num"], select=True)
+            self._set_checked(False)
 
     def _delete_group(self):
         row = self._groups.currentRow()

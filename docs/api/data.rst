@@ -12,6 +12,76 @@
 ``.txt``、``.dat``。表格按样品横向排列，各样品占相同列数。每个样品块的首列是标识列，
 其余列是数值通道。首行给出样品名和通道单位，从第二行起读取数值。空缺数据读成 ``NaN``。
 
+保存数据与输出表
+----------------
+
+:meth:`~plotlib.DataSet.save` 根据路径扩展名写出 CSV 或 XLSX，返回实际文件路径。支持以下两种布局。
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 45 35
+
+   * - 布局
+     - 文件内容
+     - 用途
+   * - ``standard``
+     - 各样品占相同列数，首行记录样品名和通道标题，每样品另有一列标识。
+     - 交给 ``Dataloader`` 重新读取。
+   * - ``plain``
+     - 前两行分别为每列的名字和标题，之后是数值。
+     - 导入 Excel、Origin 等通用软件，或整理异构结果。
+
+数据集默认使用标准宽表，输出表默认使用普通表。标准宽表按样品首次出现的顺序写出，再按通道顺序排列；
+读回时 ``columns_per_sample`` 为通道数加 1，样品号、来源列索引重新编号，每个样品只保留其首列名称。
+CSV 使用带 BOM 的 UTF-8，数值可精确读回。XLSX 保留 16 位有效数字，末尾全空的行无法读回。
+缺测写为空单元格，无穷大写为 ``inf`` 或 ``-inf``，普通表可将复数写为文本。保存同名路径会覆盖原文件。
+
+下面保存标准宽表并读回，再构造一个含不同标题的临时输出表。
+
+.. testcode:: save-data
+
+   from pathlib import Path
+   from tempfile import TemporaryDirectory
+   from plotlib import Dataloader, OutputTable
+
+   data = Dataloader(4).load_data(sample_csv)
+   with TemporaryDirectory() as directory:
+       folder = Path(directory)
+       path = data.save(folder / "standard.csv")
+       restored = Dataloader(4).load_data(path)
+       print(restored.names == data.names, (restored.data == data.data).all())
+
+       # 只复制两个指定的物理列，原数据集仍完整。
+       output = OutputTable.from_dataset(data, [1, 5])
+       print(output.units, data.data.shape)
+       error = output.dataset_error()
+       if error is not None:
+           print(error.key)
+       print(output.save_error("plain", format="xlsx") is None)
+       print(output.save(folder / "results.xlsx").name)
+
+       # 两个样品的电压通道标题一致，可以显式转回数据集。
+       voltage = OutputTable.from_dataset(data, [1, 4])
+       print(voltage.dataset_error() is None, voltage.to_dataset().data.shape)
+
+.. testoutput:: save-data
+
+   True True
+   ['V', 'mV'] (2, 6)
+   dataset.unit_mismatch
+   True
+   results.xlsx
+   True (2, 2)
+
+:class:`~plotlib.OutputTable` 可使用相同的数据集编辑函数，并允许不同样品的同号通道具有不同标题。
+``from_dataset(data, columns)`` 按零基物理列位置复制选区，省略 ``columns`` 时复制整表；
+还可以用 ``from_table_data()`` 或 ``from_table()`` 读取表格。拼接操作只要有一份输入是输出表，结果即为输出表。
+输出表先用 ``dataset_error()`` 检查严格转换资格，通过后可调用 ``to_dataset()`` 得到新的数据集，再进行计算、分组和绘图。
+
+严格转换资格和文件布局资格需要分别检查。例如各样品通道数不相同的数据集依然可供计算，却未必能够写成标准宽表。
+``save_error(layout, format=...)`` 检查指定布局和格式并返回具体异常或 ``None``，适合在保存前显示原因。
+当工作表含有零列、标题冲突、空白样品名、标准宽表复数或超出 Excel 规格时，按返回的 ``key`` 与 ``values`` 处理。
+
 .. _collect-raw-files:
 
 收集原始文件

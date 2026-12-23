@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from plotlib_gui import i18n
+from plotlib_gui.app import create_application
 from plotlib_gui.i18n import ui_count, ui_text
 from plotlib_gui.main_window import MainWindow
 from plotlib_gui.panels import catalog, data_views
@@ -71,7 +72,7 @@ def test_qt_application_args_respect_platform_overrides(monkeypatch, system, pla
 
 @pytest.fixture
 def app():
-    application = QApplication.instance() or QApplication([])
+    application = create_application(["test"])
     yield application
     for widget in QApplication.topLevelWidgets():
         # 子窗口及弹出菜单由所属父窗口销毁，避免重复排入 DeferredDelete。
@@ -1096,6 +1097,15 @@ def test_result_tree_distinguishes_export_scope_and_window_state(app, monkeypatc
         panel._context_menu(tree.visualItemRect(item).center())
     assert batch_edits == [1]
     assert figure_edits == [(1, 0), (1, None)]
+
+    opens = []
+    panel.open_many_requested.connect(lambda keys: opens.append(("batch", keys)))
+    panel.edit_batch_requested.connect(lambda batch_id: opens.append(("edit", batch_id)))
+    panel.open_requested.connect(lambda batch_id, key: opens.append(("figure", (batch_id, key))))
+    tree.itemDoubleClicked.emit(batch, 0)
+    tree.itemDoubleClicked.emit(visible, 0)
+    assert opens == [("batch", [(1, None), (1, 0), (1, 1)]), ("edit", 1), ("figure", (1, 0))]
+    assert not tree.expandsOnDoubleClick()
     from plotlib_gui.panels.edit_dialogs import FigurePageDialog
 
     chooser = FigurePageDialog([(7, "同名页"), ("7", "同名页")], initial_key="7")

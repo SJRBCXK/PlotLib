@@ -7,16 +7,17 @@ from pathlib import Path
 import numpy as np
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QFileDialog, QHBoxLayout,
+    QComboBox, QFileDialog, QHBoxLayout,
     QMainWindow, QMessageBox, QPushButton, QSlider, QVBoxLayout, QWidget,
 )
 from matplotlib import font_manager
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
 
-from plotlib_gui.i18n import DEFAULT_LANGUAGE, LANGUAGES, set_language, ui_count, ui_text
+from plotlib_gui.app import create_application
+from plotlib_gui.i18n import DEFAULT_LANGUAGE, LANGUAGES, ui_count, ui_text
 from plotlib_gui.theme.qt_theme import (
-    apply_theme, configure_fonts, make_label, make_panel, qt_application_args, user_inter_fonts,
+    apply_theme, make_label, make_panel, user_inter_fonts,
 )
 
 INK = "#0f172a"
@@ -200,10 +201,8 @@ def main():
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("--language", choices=LANGUAGES, default=DEFAULT_LANGUAGE)
     args, qt_args = parser.parse_known_args()
-    set_language(args.language)
-    app = QApplication(qt_application_args([sys.argv[0], *qt_args]))
-    app.setStyle("Fusion")
-    latin_family = configure_fonts(app)
+    app = create_application([sys.argv[0], *qt_args], language=args.language)
+    latin_family = app.font().families()[0]
     # 在 Matplotlib 中补注册仅为当前 Windows 用户安装的字体。
     for font_file in user_inter_fonts():
         font_manager.fontManager.addfont(font_file)

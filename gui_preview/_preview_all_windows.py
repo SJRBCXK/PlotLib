@@ -27,9 +27,9 @@ from PySide6.QtWidgets import (
 )
 
 from gui_preview.gallery import build_preview, build_reorder_preview
-from plotlib import set_language as set_library_language
 from plotlib.style import NO_MARKER
-from plotlib_gui.i18n import DEFAULT_LANGUAGE, LANGUAGES, set_language, ui_count, ui_text
+from plotlib_gui.app import create_application
+from plotlib_gui.i18n import DEFAULT_LANGUAGE, LANGUAGES, ui_count, ui_text
 from plotlib_gui.main_window import MainWindow
 from plotlib_gui.panels.bar_plot_form import BarPlotForm
 from plotlib_gui.panels.collect import CollectWizard
@@ -47,7 +47,7 @@ from plotlib_gui.panels.figure_window import FigureWindow
 from plotlib_gui.panels.file_dialogs import ExportDialog, ImportDialog
 from plotlib_gui.panels.plot_style_dialog import PlotStyleDialog
 from plotlib_gui.panels.reorder import GroupWorkbenchDialog, ReorderDialog
-from plotlib_gui.theme.qt_theme import configure_fonts, make_label, qt_application_args
+from plotlib_gui.theme.qt_theme import make_label
 from tools.data_reorder_qt import CodeDialog, GroupSelectionDialog, GroupStructureDialog, ReorderMainWindow
 
 _PREVIEW_SCALE = 2
@@ -679,13 +679,9 @@ def main() -> int:
     parser.add_argument("--compact", action="store_true")
     parser.add_argument("--scale", type=int, choices=(1, 2), default=_PREVIEW_SCALE)
     args = parser.parse_args()
-    set_language(args.language)
-    set_library_language(args.language)
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    app = QApplication(qt_application_args([__file__]))
-    app.setStyle("Fusion")
+    app = create_application([__file__], language=args.language)
     app.setQuitOnLastWindowClosed(False)
-    configure_fonts(app)
     suffix = "" if args.language == DEFAULT_LANGUAGE else f"-{args.language}"
     if args.compact:
         suffix += "-compact"

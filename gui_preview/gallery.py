@@ -14,11 +14,11 @@ from typing import Literal, cast
 import numpy as np
 import pandas as pd
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QApplication
 
-from plotlib import DataSet, GroupBuilder, set_language as set_library_language
+from plotlib import DataSet, GroupBuilder
 from plotlib.style import NO_MARKER
-from plotlib_gui.i18n import DEFAULT_LANGUAGE, LANGUAGES, set_language, ui_count, ui_text
+from plotlib_gui.app import create_application
+from plotlib_gui.i18n import DEFAULT_LANGUAGE, LANGUAGES, ui_count, ui_text
 from plotlib_gui.forms import compute_request
 from plotlib_gui.main_window import MainWindow
 from plotlib_gui.panels.bar_plot_form import BarPlotForm
@@ -35,7 +35,7 @@ from plotlib_gui.panels.onset import OnsetDialog
 from plotlib_gui.panels.reorder import GroupWorkbenchDialog, ReorderDialog
 from plotlib_gui.records import DatasetEntry, FileSource
 from plotlib_gui.session import Session
-from plotlib_gui.theme.qt_theme import configure_fonts, make_label, qt_application_args
+from plotlib_gui.theme.qt_theme import make_label
 from plotlib_gui.wiring import Wiring
 from tools.data_reorder_qt import ReorderMainWindow
 from plotlib_gui.view_types import (
@@ -1081,11 +1081,7 @@ def main():
     )
     args = parser.parse_args()
 
-    set_language(args.language)
-    set_library_language(args.language)
-    app = QApplication(qt_application_args(sys.argv[:1]))
-    app.setStyle("Fusion")
-    configure_fonts(app)
+    app = create_application(sys.argv[:1], language=args.language)
     if args.state == "reorder":
         reorder = build_reorder_preview()
         reorder.show()

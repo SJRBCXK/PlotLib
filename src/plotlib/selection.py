@@ -8,7 +8,7 @@ from typing import Any
 
 import numpy as np
 
-from .dataset import DataSet, _is_index
+from .dataset import DataSet, _is_index, _require_dataset
 from .errors import PlotlibIndexError, PlotlibTypeError, PlotlibValueError
 
 
@@ -61,6 +61,7 @@ class Selection:
         RuntimeError
             同一通道在各样品里的单位不一致，或原数据集本身违反数据集约定。
         """
+        _require_dataset(self.dataset)
         try:                                            # 直接构造时可能传进列表：存成元组，外面再改也不影响
             object.__setattr__(self, 'columns', tuple(self.columns))
         except TypeError:

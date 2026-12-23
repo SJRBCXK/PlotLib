@@ -2,7 +2,8 @@
 
 以批次号和图键标识窗口。最小化或临时隐藏的窗口保留绘图对象，窗口关闭时解除界面画布的占用。
 
-模块在创建 QApplication 前准备 QtWebEngine（包括 ``web_pages`` 注册 ``plotlib://`` 网址前缀），并切换 Matplotlib 的非交互后端。
+Matplotlib 后端和 ``plotlib://`` 网址前缀由 `plotlib_gui.app.prepare_process` 在建 QApplication 之前准备，
+导入本模块不会切换后端或注册网址前缀。
 绘图对象由调用方提供，窗口管理器负责将画布挂载到子窗口，以及回收网页预览使用的资源。
 Plotly 页面经 ``web_pages`` 从内存加载，不写磁盘。
 """
@@ -11,29 +12,25 @@ from collections.abc import Callable, Generator, Iterable, Sequence
 from contextlib import contextmanager
 from typing import Any
 
-import matplotlib
+from matplotlib.backend_bases import MouseButton
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.backends.backend_qt import NavigationToolbar2QT
+from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
+from matplotlib.figure import Figure
+from plotly import graph_objects as go
+from PySide6.QtCore import QObject, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QMouseEvent, QResizeEvent, QWindow
+from PySide6.QtWebEngineWidgets import QWebEngineView
+from PySide6.QtWidgets import QMdiArea, QMdiSubWindow, QWidget
 
-matplotlib.use('Agg')
+from plotlib.backends.plotly_backend import PlotlyPages
+from plotlib.html_export import build_fit_html, figure_size
 
-from matplotlib.backend_bases import MouseButton  # noqa: E402
-from matplotlib.backends.backend_agg import FigureCanvasAgg  # noqa: E402
-from matplotlib.backends.backend_qt import NavigationToolbar2QT  # noqa: E402
-from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg  # noqa: E402
-from matplotlib.figure import Figure  # noqa: E402
-from plotly import graph_objects as go  # noqa: E402
-from PySide6.QtCore import QObject, QSize, Qt, QTimer, QUrl, Signal  # noqa: E402
-from PySide6.QtGui import QMouseEvent, QResizeEvent, QWindow  # noqa: E402
-from PySide6.QtWebEngineWidgets import QWebEngineView  # noqa: E402
-from PySide6.QtWidgets import QMdiArea, QMdiSubWindow, QWidget  # noqa: E402
-
-from plotlib.backends.plotly_backend import PlotlyPages  # noqa: E402
-from plotlib.html_export import build_fit_html, figure_size  # noqa: E402
-
-from .i18n import ui_text  # noqa: E402
-from .panels.figure_window import FigureWindow  # noqa: E402
-from .view_types import PageMismatchValues, WindowState  # noqa: E402
-from .views import WindowKey  # noqa: E402
-from .web_pages import page_server  # noqa: E402
+from .i18n import ui_text
+from .panels.figure_window import FigureWindow
+from .view_types import PageMismatchValues, WindowState
+from .views import WindowKey
+from .web_pages import page_server
 
 WINDOW_LIMIT = 20   # 同时可见的窗口上限，隐藏窗口不计入。
 # 主窗口切换状态后，分次刷新网页视图以覆盖系统窗口动画期间的合成延迟。

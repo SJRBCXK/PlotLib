@@ -6,9 +6,11 @@
 ``DrawnFigure.axes`` 保存布局中的轴名，例如 ``{'left': 'yaxis', 'right': 'yaxis2'}``，
 可通过 ``fig.layout[轴名]`` 访问。
 """
+import os
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any, Literal, Self, cast
 
 import numpy as np
@@ -16,10 +18,11 @@ import plotly.colors as plyc
 import plotly.graph_objects as go
 
 from ..errors import PlotlibRuntimeError, PlotlibValueError
+from ..files import replacing
 from ..layouts import LAYOUTS, LayoutPreset, resolve_frame, resolve_legend
 from ..plot_spec import (DEFAULT_BARS, DEFAULT_FRAME, DEFAULT_LEGEND, DEFAULT_LINES, DEFAULT_SCATTER, DEFAULT_TICKS,
                          Appearance, AxesFormatter, BarSpec, ColorbarStyle,
-                         CurveBase, DrawnFigure, Figures, FigureSpec, LineSpec, LineStyle, ScatterSpec)
+                         CurveBase, DrawnFigure, Figures, FigureSpec, LineSpec, LineStyle, ScatterSpec, figure_label)
 from ..style import (colorbar_values, css_font_family, font_names, mark_mapped, remember_fill, translate_bar_style,
                      translate_color, translate_colorbar, translate_figsize, translate_frame, translate_legend_style,
                      translate_line_style, translate_points, translate_scatter_style, translate_ticks)
@@ -57,7 +60,7 @@ class PlotlyPages:
     两种模式的显示方式不同：
 
     - ``'single'``：浏览器一次显示一张独立图，每页保留自身的坐标轴、单位、字体和尺寸。
-      将结果交给 `~plotlib.html_export.write_fit_html` 可生成翻页网页。
+      用 `save` 存成翻页网页。
     - ``'cumulative'``：各页重画进一张合成图 *fig*，第 i 档把第 0～i 页叠在同一套坐标轴上。
 
     Parameters
@@ -76,7 +79,7 @@ class PlotlyPages:
     Examples
     --------
     >>> pages = DataPlotter(data, backend='plotly').plot(by='sample').add_page_slider()
-    >>> write_fit_html(pages, 'pages.html')
+    >>> pages.save('pages.html')
     """
     keys: tuple[str | int, ...]
     labels: tuple[str, ...]
@@ -84,15 +87,63 @@ class PlotlyPages:
     figures: tuple[go.Figure, ...]
     fig: go.Figure | None = None
 
+    def save(self, path: str | os.PathLike, *, initial_page: str | int | None = None) -> Path:
+        """
+        保存成一个网页：单页模式是翻页网页，累积模式是那张合成图。同名文件会被覆盖。
+
+        Parameters
+        ----------
+        path : str or PathLike
+            文件路径，扩展名是 ``.html``。
+        initial_page : str or int, optional
+            打开时显示的页，按图键指定；省略时是第一页。
+
+        Returns
+        -------
+        Path
+            写出的文件路径。
+
+        Raises
+        ------
+        ValueError
+            扩展名不是 ``.html`` （``save.plotly_suffix``）。
+        KeyError
+            没有 *initial_page* 这一页。
+
+        See Also
+        --------
+        ~plotlib.html_export.write_fit_html : 还可以加侧栏、改标题。
+
+        Examples
+        --------
+        >>> pages = DataPlotter(data, backend='plotly').plot(by='sample').add_page_slider()
+        >>> pages.save('pages.html', initial_page=2)
+        """
+        path = Path(path)
+        _save_html(self, path, initial_page=initial_page)
+        return path
+
 
 def _legend_entry(curve: CurveBase) -> dict:
     """图例文字为 None 的曲线或柱状图系列不进图例；其余照 Plotly 默认（不写 showlegend，保持原有输出）。"""
     return {} if curve.label is not None else {'showlegend': False}
 
 
-def _page_label(spec: FigureSpec) -> str:
-    """一页的名字：组名或样品名，没有名字时用图键。"""
-    return spec.name if spec.name is not None else str(spec.key)
+def _check_html(path: Path) -> None:
+    """Plotly 图只存 HTML，静态图片用 Matplotlib 后端画。"""
+    if path.suffix.lower() not in ('.html', '.htm'):
+        raise PlotlibValueError('save.plotly_suffix', path=path)
+
+
+def _save_html(fig: go.Figure | PlotlyPages, path: Path, *, title: str | None = None,
+               initial_page: str | int | None = None) -> None:
+    """写成随窗口缩放的网页。"""
+    from ..html_export import build_fit_html
+
+    _check_html(path)
+    page = build_fit_html(fig, title=title, initial_page=initial_page)
+    with replacing(path) as temporary:
+        temporary.write_text(page, encoding='utf-8')
 
 
 def _figure_settings(drawn: DrawnFigure) -> dict[str, Any]:
@@ -245,7 +296,7 @@ class PlotlyFigures(Figures):
             raise PlotlibValueError('backends.slider_mode', value=mode)
         keys = tuple(self)
         pages = list(self.values())
-        labels = tuple(_page_label(page.spec) for page in pages)
+        labels = tuple(figure_label(page.spec) for page in pages)
         figures = tuple(cast(go.Figure, page.fig) for page in pages)
         if mode == 'single':
             if slider_formatter is not None:
@@ -436,6 +487,23 @@ class PlotlyBackend(ReadOnlyAfterInit):
     def close(drawn: DrawnFigure) -> None:
         """Plotly 的图不占用图窗等资源，无需释放；和 Matplotlib 后端保持同一接口。"""
         _ = drawn
+
+    def check_save(self, drawn: DrawnFigure, path: Path, *, dpi: float | None, transparent: bool) -> None:
+        """
+        检查文件类型和参数是否适合网页。
+
+        Raises
+        ------
+        ValueError
+            扩展名不是 ``.html`` （``save.plotly_suffix``）；写了只用于图片的参数（``save.plotly_options``）。
+        """
+        if dpi is not None or transparent:
+            raise PlotlibValueError('save.plotly_options')
+        _check_html(path)
+
+    def save(self, drawn: DrawnFigure, path: Path, *, dpi: float | None, transparent: bool) -> None:
+        """把图写成网页，标题用图名；参数已经过 `check_save` 检查。"""
+        _save_html(drawn.fig, path, title=drawn.spec.name)
 
     @staticmethod
     def collect(drawn: Sequence[DrawnFigure], *, origin: object = None) -> PlotlyFigures:
@@ -844,7 +912,7 @@ class PlotlyBackend(ReadOnlyAfterInit):
         fig = cast(go.Figure, pages[0].fig)
         steps = []
         for page in pages:
-            label = _page_label(page.spec)
+            label = figure_label(page.spec)
             steps.append((label, self._positions(fig, page.artists),
                           {'title.text': label, 'legend.title.text': page.spec.legend_title or ''}))
         return self._install_slider(fig, steps, mode, '', slider_formatter)

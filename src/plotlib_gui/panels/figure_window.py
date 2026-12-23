@@ -388,6 +388,9 @@ class FigureWindow(QMdiSubWindow):
             self._content.deleteLater()
         self._content = widget
         self._canvas_layout.addWidget(widget, 0, 0)
+        # WebEngine 的浏览器菜单由图窗统一接管，保留自己的绘图右键菜单。
+        if widget.inherits("QWebEngineView"):
+            widget.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
         self._install_input_filter(widget)
         widget.show()
         self._grip.raise_()

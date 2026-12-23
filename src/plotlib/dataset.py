@@ -2,17 +2,23 @@
 
 数据矩阵按列与名称、单位和样品号等元数据对齐。列视图通过所在数据集读写这份元数据，依赖通道索引的操作会先检查数据集状态。
 """
+import os
 from collections.abc import Iterator, Mapping
+from pathlib import Path
 from types import MappingProxyType
-from typing import overload
+from typing import ClassVar, Literal, Self, overload
 
 import numpy as np
 
-from .errors import PlotlibIndexError, PlotlibKeyError, PlotlibRuntimeError, PlotlibTypeError, PlotlibValueError
+from .errors import (PlotlibError, PlotlibIndexError, PlotlibKeyError, PlotlibRuntimeError, PlotlibTypeError,
+                     PlotlibValueError)
 from .i18n import join
 
 # 参与列元数据变更检测的字段。
 _META_FIELDS = ('names', 'units', 'sample_idx', 'channel_idx', 'local_idx', 'father_idx', 'initial_idx')
+
+type TableLayout = Literal['standard', 'plain']
+type TableFormat = Literal['csv', 'xlsx']
 
 
 def _is_index(value) -> bool:
@@ -37,6 +43,16 @@ def _require_sample_idx(value) -> int:
     if not _is_index(value):
         raise PlotlibTypeError('dataset.sample_idx_type', value=value, type=type(value).__name__)
     return int(value)
+
+
+def _require_dataset(dataset) -> None:
+    """
+    绘图、选列、计算和分组的入口检查：输出表（`~plotlib.OutputTable`）的同一通道标题可以不同，不能当数据集用。
+
+    放行的话，画图只取第一个样品的标题作轴标题，会悄悄标错。
+    """
+    if not getattr(type(dataset), '_titles_checked', True):
+        raise PlotlibTypeError('dataset.output_table')
 
 
 class Column:
@@ -290,7 +306,7 @@ class DataSet():
     `update_attributes` 重新计算通道号、样品数和列位置索引，并校验元数据约束。
 
     1. 各列元数据列表的长度等于 ``data`` 的列数。
-    2. 同一通道在各样品中的单位一致，绘图时用作轴标题。
+    2. 同一通道在各样品中的单位一致，绘图时用作轴标题。子类 `~plotlib.OutputTable` 只用于输出，不要求这一条。
 
     元数据列表支持批量编辑。读取 `column_positions`、绘图、选择和遍历时，库通过 `ensure_updated`
     校验发生变化的数据集。直接读取 ``channel_idx`` 或 ``num_samples`` 等派生字段前，可以显式调用
@@ -303,6 +319,11 @@ class DataSet():
     >>> for sample in data:               # 逐样品遍历，每次一个子数据集
     ...     print(sample.names[0])
     """
+    _titles_checked: ClassVar[bool] = True
+    """校验时查不查同一通道的标题一致；只有 `~plotlib.OutputTable` 不查。"""
+    _default_layout: ClassVar[TableLayout] = 'standard'
+    """`save` 省略 *layout* 时的布局。"""
+
     def __init__(self):
         self.data: np.ndarray = np.empty((0, 0))  # 纯数值矩阵 (n_rows, n_cols)
         self.names: list = []
@@ -343,7 +364,7 @@ class DataSet():
         self.ensure_updated()
         return MappingProxyType(self._column_positions)
 
-    def ensure_updated(self) -> DataSet:
+    def ensure_updated(self) -> Self:
         """
         在列数或元数据发生变化时重新校验数据集。
 
@@ -474,7 +495,8 @@ class DataSet():
 
         # 统一校验通道单位后，再更新通道号和列位置索引。
         channels, positions = self._get_channel_idx()
-        self._channel_units_unify_check(channels)
+        if self._titles_checked:
+            self._channel_units_unify_check(channels)
         self.num_samples = self.count_samples()
         self.channel_idx = channels
         # 原地更新索引，使已有的只读视图继续有效。
@@ -538,7 +560,7 @@ class DataSet():
                                           column=i, sample=self.sample_idx[i], unit=unit)
             unit_by_channel[channel] = unit
     
-    def sort_columns(self) -> DataSet:
+    def sort_columns(self) -> Self:
         """
         各列按「样品号 → 通道号」原地排序。
 
@@ -577,7 +599,7 @@ class DataSet():
 
         return self
     
-    def columns_to_dataset(self, columns: list[Column], extended: bool = True) -> DataSet:
+    def columns_to_dataset(self, columns: list[Column], extended: bool = True) -> Self:
         """
         用一组列（`Column` 视图）组成数据集。
 
@@ -602,7 +624,7 @@ class DataSet():
         # 先校验各列所在的数据集（同一个只校验一次），读到的是当前、合法的数据
         for source in {id(col._dataset): col._dataset for col in columns}.values():
             source.ensure_updated()
-        local_dataset = DataSet()
+        local_dataset = type(self)()
         if columns:
             rows = max(len(col.data) for col in columns)
             # 只给短的列补 NaN：行数一样时不拼接，整数列不会因此变成浮点
@@ -668,9 +690,9 @@ class DataSet():
             groups.setdefault(key, []).append(position)
         for positions in groups.values():
             cols = [self.column[j] for j in positions]
-            yield DataSet().columns_to_dataset(cols, extended=False)  # type: ignore
+            yield type(self)().columns_to_dataset(cols, extended=False)  # type: ignore
 
-    def __iter__(self) -> Iterator[DataSet]:
+    def __iter__(self) -> Iterator[Self]:
         """
         逐样品遍历：``for sample in dataset`` 每次产出一个样品的子数据集，等同于 ``iter('samples')``。
 
@@ -718,7 +740,7 @@ class DataSet():
         --------
         >>> part = DataSet().form_array(np.array([[1.0, 2.0]]), ['S0', 'S0'], ['x', 'y'], 0, repeat_times=2)
         """
-        local_dataset = DataSet()
+        local_dataset = type(self)()
         if data.ndim == 0:
             data = data.reshape(1, 1)
         elif data.ndim == 1:
@@ -741,3 +763,108 @@ class DataSet():
 
         
 
+    # ── 写成文件 ──
+    def save(self, path: str | os.PathLike, *, layout: TableLayout | None = None) -> Path:
+        """
+        把数据写成 CSV 或 XLSX 文件，按扩展名选格式；同名文件会被覆盖。
+
+        Parameters
+        ----------
+        path : str or PathLike
+            文件路径，扩展名是 ``.csv`` 或 ``.xlsx`` （不区分大小写）。
+        layout : {'standard', 'plain'}, optional
+            表格布局。省略时数据集写标准宽表，输出表（`~plotlib.OutputTable`）写普通表。
+
+            - ``'standard'``：标准宽表，能用 `~plotlib.Dataloader` 读回。每个样品前有一列标识列，首行是样品名和各通道的单位。
+            - ``'plain'``：普通表，前两行是每列的名字和单位，下面是数据，给 Excel、Origin 等软件用。
+
+        Returns
+        -------
+        Path
+            写出的文件路径。
+
+        Raises
+        ------
+        ValueError
+            扩展名或 *layout* 不支持（``save.suffix``、``save.layout``）；数据写不成这种布局或格式，情形见 `save_error`。
+        RuntimeError
+            标准宽表里同一通道在各样品的单位不同（``dataset.unit_mismatch``）；或数据集违反 `update_attributes` 的约束。
+        OSError
+            文件写不进去，例如正在 Excel 里打开。原有的文件保持不变。
+
+        Notes
+        -----
+        读回标准宽表时，``columns_per_sample`` 写「通道数 + 1」。样品按首次出现的顺序写出，读回后样品号重编为 0, 1, 2…，
+        ``father_idx``、``initial_idx`` 也重新编号。每个样品只写第一列的名字，其他列的名字（如 ``A_smooth``）不保留。
+
+        缺测写成空格子，无穷大写成 ``inf``、``-inf``，名字和单位按文字原样写。CSV 是带 BOM 的 UTF-8，数值能完全读回；
+        XLSX 的数值保留 16 位有效数字，末尾全空的行读不回来。普通表里的复数写成 ``1.5+2j``。
+
+        See Also
+        --------
+        save_error : 只检查能不能写，不写文件。
+        ~plotlib.to_table : 写成制表符文本，保留样品号和来源。
+
+        Examples
+        --------
+        >>> from pathlib import Path
+        >>> from tempfile import TemporaryDirectory
+        >>> import numpy as np
+        >>> from plotlib import DataSet, Dataloader
+        >>> data = DataSet().form_array(np.array([[0., 1 / 3], [1., np.nan]]), ['A', 'A'], ['t (s)', 'V'], 0, 2)
+        >>> with TemporaryDirectory() as folder:
+        ...     path = data.save(Path(folder) / 'result.csv')
+        ...     again = Dataloader(columns_per_sample=3).load_data(path)
+        >>> again.names, again.units, bool(again.data[0, 1] == 1 / 3)
+        (['A', 'A'], ['t (s)', 'V'], True)
+        """
+        from .output_table import _save
+
+        return _save(self, path, self._default_layout if layout is None else layout)
+
+    def save_error(self, layout: TableLayout | None = None, *, format: TableFormat = 'csv') -> PlotlibError | None:
+        """
+        检查数据能不能写成某种布局和格式，不写文件。
+
+        Parameters
+        ----------
+        layout : {'standard', 'plain'}, optional
+            表格布局，省略时同 `save`。
+        format : {'csv', 'xlsx'}, default: 'csv'
+            文件格式。
+
+        Returns
+        -------
+        PlotlibError or None
+            能写时是 None；不能写时是 `save` 会抛出的那个异常，``key`` 是原因，``values`` 给出位置：
+
+            - ``save.no_columns``：一列都没有；
+            - ``save.channel_counts``：标准宽表要求各样品通道数相同；
+            - ``dataset.unit_mismatch``：标准宽表要求同一通道的单位一致；
+            - ``save.sample_name``：标准宽表要求每个样品第一列的名字不为空白；
+            - ``save.complex``：标准宽表不收复数；
+            - ``save.excel_size``：超出 Excel 的行数或列数上限；
+            - ``save.excel_text``、``save.excel_text_length``：名字或单位含 Excel 不收的控制字符，或太长。
+
+        Raises
+        ------
+        ValueError
+            *layout* 或 *format* 不支持。
+        RuntimeError
+            数据集违反 `update_attributes` 的约束。
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> from plotlib import DataSet
+        >>> data = DataSet().form_array(np.array([[0., 5.]]), ['A', 'A'], ['t', 'V'], 0, 2)
+        >>> data = data.expandata(DataSet().form_array(np.array([[1.]]), ['B'], ['t'], 1))
+        >>> error = data.save_error()
+        >>> error.key, error.values['sample'], error.values['count']
+        ('save.channel_counts', 1, 1)
+        >>> data.save_error('plain') is None
+        True
+        """
+        from .output_table import _save_error
+
+        return _save_error(self, self._default_layout if layout is None else layout, format)

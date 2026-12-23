@@ -52,7 +52,7 @@
 ## 5. 桌面程序：后端（Session、翻译、接线、图窗）
 
 - **分层**：面板（被动视图）→ 接线 → Session（不导入 Qt）→ plotlib。读直接读，改走 Session；不写只是原样转发的方法。
-- **后端模块**：`requests.py`、`records.py`、`translate.py`、`session.py`、`views.py`、`forms.py`（以上不导入 Qt），`wiring.py`、`figure_windows.py`、`web_pages.py`（导入 Qt；`figure_windows` 不认识 Session，`web_pages` 是它用的 Plotly 页面服务）。职责见 `docs/gui/gui_plan.md` 第 5.1 节。
+- **后端模块**：`requests.py`、`records.py`、`translate.py`、`session.py`、`views.py`、`forms.py`（以上不导入 Qt），`app.py`、`wiring/`、`figure_windows.py`、`web_pages.py`（导入 Qt；`app` 管进程准备、应用创建、错误钩子和启动，`figure_windows` 不认识 Session，`web_pages` 是它用的 Plotly 页面服务）。职责见 `docs/gui/gui_plan.md` 第 5.1 节。
 - **Session 的动作**：先算好、再提交、再通知；编号只增不重用；失败时状态不变、不通知。
 - **两种失败**：动作失败由接线层接住并弹「…失败」；面板刷新失败交给 `sys.excepthook`，弹「界面出错」，不能误报成动作失败。
 - **界面状态不进 Session**：当前选中的数据集、开着的对话框、窗口状态都存在接线层或面板里。
@@ -90,10 +90,10 @@
 | 文件 | 维护方 | 另一方可以做的 |
 | --- | --- | --- |
 | `main_window.py`、`panels/`、`theme/`、`gui_preview/` | 前端 | 只读；要改在 `docs/collab/threads.md`提议 |
-| `requests.py`、`records.py`、`translate.py`、`session.py`、`views.py`、`forms.py`、`wiring.py`、`figure_windows.py`、`web_pages.py`、`src/plotlib_prep/` | 后端 | 只读；要改在 `docs/collab/threads.md`提议 |
+| `requests.py`、`records.py`、`translate.py`、`session.py`、`views.py`、`forms.py`、`app.py`、`wiring/`、`figure_windows.py`、`web_pages.py`、`src/plotlib_prep/` | 后端 | 只读；要改在 `docs/collab/threads.md`提议 |
 | `view_types.py` | 前端 | 后端提议，接口定下后由前端改 |
 | `i18n/messages/*.json` | 前端 | 后端可补接线要用的文案键（两份语言同时加、按键排序），并留通知；措辞前端可随时改 |
-| `__main__.py`、`pyproject.toml` | 共同 | 改之前在 `docs/collab/threads.md`说一声（前端：启动参数、语言、字体、界面资源；后端：接线、错误钩子、依赖） |
+| `__main__.py`、`pyproject.toml` | 共同 | 改之前在 `docs/collab/threads.md`说一声（前端：启动参数、语言、字体、界面资源；后端：启动选项如何交给 `app.run`、依赖） |
 | `docs/gui/gui_components.md` | 第 1～3、5 节（组件、界面文案）前端；第 4 节接口总表前端，「转换规则」小节后端 | 结论由对应维护方同步 |
 | `docs/kernel/kernel_plan.md` | 后端（库的改动按内核流程由用户定） | 两份计划的「排期」列共用一套全局序号，排期变动在往来帖同步 |
 | `docs/gui/gui_plan.md` | 前端 | 后端通过往来帖同步桌面后端的进度、接口变更和待办；前端更新计划 |
@@ -119,6 +119,7 @@
 - **命令**：`python -m pytest -q`；`pyright src/plotlib src/plotlib_gui src/plotlib_prep tests`；改了库的文档字符串时跑 `sphinx-build -W --keep-going -b html docs/api docs/api/_build/html`。
 - **测试要克制**：一类行为一条测试，场景在测试里循环，不逐个 parametrize。断言要能区分对错：查具体数值和顺序，数据要设计得让「选错」显出来。逻辑改动先写测试，确认改之前它是失败的。
 - **Qt 测试**：用 offscreen（`QT_QPA_PLATFORM=offscreen`）；收尾要 `sendPostedEvents(None, QEvent.Type.DeferredDelete)`，否则带 Python 重写方法的 Qt 对象拖到退出时销毁，进程会段错误。要测模态，点击发给 `QWindow`，不要直接发给控件。
+  建应用用 `create_application(['test'])`。收尾只关闭、删除没有父对象的窗口，对话框和菜单随父窗口销毁：单独删掉工具条内部的菜单，之后会访问已释放的内存（2026-12-23 查明）。
   会开网页视图（`QWebEngineView`）的测试文件，在顶部和离屏设置一起 `setdefault('QTWEBENGINE_CHROMIUM_FLAGS', '--disable-gpu')`：离屏没有可用的 GPU 画面，Chromium 仍尝试用 GPU，会间歇让进程中止或卡住（2026-12-02 实测）。只测图窗逻辑时，网页视图可以换成不启动 Chromium 的替身。
 - **不要直接运行 `scripts/`**（会弹文件对话框），改动后跑 `tests/kernel/test_scripts.py`。`render` 标记的测试要本机 Chrome，偶发失败先单独重跑。
 - **界面检查（前端）**：在源码仓库根目录运行 `python -m gui_preview.gallery --state <状态>` 复核局部交互。新增可见组件或调整布局，用 `python -m gui_preview._preview_all_windows` 核对受影响的 2× 截图，按需要加 `--compact` 和 `--language en` 检查最小窗口和英文长文案；重点看遮挡、截断、状态反馈和键盘操作。

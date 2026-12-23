@@ -1184,6 +1184,7 @@ class ResultTree(QWidget):
         self._tree.setUniformRowHeights(True)
         self._tree.setItemDelegate(_ResultBatchRow(self._tree))
         self._tree.setIndentation(16)
+        self._tree.setExpandsOnDoubleClick(False)
         self._tree.setAllColumnsShowFocus(True)
         self._tree.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._tree.setTextElideMode(Qt.TextElideMode.ElideRight)
@@ -1293,8 +1294,15 @@ class ResultTree(QWidget):
 
     def _request_open(self, item: QTreeWidgetItem):
         key = self._row_key(item)
-        if key is not None and len(key) == 2:
+        if key is None:
+            return
+        if len(key) == 2:
             self.open_requested.emit(*key)
+        else:
+            if targets := self._figure_targets([key]):
+                self.open_many_requested.emit(targets)
+            if self._editing_enabled:
+                self.edit_batch_requested.emit(key[0])
 
     def _open_selection(self):
         keys = self._selected_keys()

@@ -2,6 +2,7 @@
 
 编辑函数接收数据集并返回独立的新数据集。保留列的 ``father_idx``、``initial_idx`` 沿用各输入数据集的值，
 合成的列（序号、生成的 X）记 -1。调用者可连续组合操作，输入数值及元数据均保持不变。
+输入是输出表（`~plotlib.OutputTable`）时结果也是输出表，几份里有一份是输出表时同样如此；输出表不检查同一通道的标题是否一致。
 表格接口支持制表符文本及结构化数值副本。结果统一经过 `~plotlib.dataset.DataSet.update_attributes` 校验和更新派生属性。
 
 行号采用零基半开区间 ``[起点, 终点)``，仅接受非负整数；超出行数的部分忽略。
@@ -26,7 +27,7 @@ import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, Literal, get_args
+from typing import Any, Literal, cast, get_args
 
 import numpy as np
 
@@ -37,18 +38,24 @@ from .operators import _UNIFORM_RTOL
 type RowBound = int | Mapping[tuple[int, int], int | None] | None
 
 # ── 内部基本方法 ─────────────────────────────────
-def _assembled(dataset: DataSet, columns: Sequence[tuple[np.ndarray, str, str, int, int, int]]) -> DataSet:
+def _result_type[D: DataSet](datasets: Iterable[D]) -> type[D]:
+    """结果的类型：有一份输入不查标题（输出表）就用它的类型，否则是 `DataSet`。"""
+    return next((type(dataset) for dataset in datasets if not dataset._titles_checked), cast(type[D], DataSet))
+
+
+def _assembled[D: DataSet](dataset: D, columns: Sequence[tuple[np.ndarray, str, str, int, int, int]]) -> D:
     """
     按 ``(数值, 名字, 标题, 样品号, father_idx, initial_idx)`` 逐列组成新的数据集。
 
     行数取各列最长的，短的列末尾补 NaN（只在需要补时把整数提升成浮点）；末尾每一列都是 NaN 的行去掉
     （例如只把最长的样品裁短时，其余样品原来补齐的行）；数值都是副本。
     """
-    return _assembled_as(dataset.data.dtype, columns)
+    return _assembled_as(_result_type([dataset]), dataset.data.dtype, columns)
 
 
-def _assembled_as(dtype, columns: Sequence[tuple[np.ndarray, str, str, int, int, int]]) -> DataSet:
-    """`_assembled` 按给定的数值类型组列（拼几份数据集时用它们的共同类型）。"""
+def _assembled_as[D: DataSet](kind: type[D], dtype,
+                              columns: Sequence[tuple[np.ndarray, str, str, int, int, int]]) -> D:
+    """`_assembled` 按给定的结果类型和数值类型组列（拼几份数据集时用它们的共同类型）。"""
     rows = max((values.shape[0] for values, *_ in columns), default=0)
     dtype = np.result_type(dtype, *(values.dtype for values, *_ in columns))     # 混入浮点列（序号、X）时随之提升
     if any(values.shape[0] < rows for values, *_ in columns):
@@ -60,7 +67,7 @@ def _assembled_as(dtype, columns: Sequence[tuple[np.ndarray, str, str, int, int,
         data[:values.shape[0], position] = values
     if data.shape[1] and np.issubdtype(data.dtype, np.inexact):     # 末尾每列都是 NaN 的行是补齐的，不算行
         data = data[:_filled_rows(data)]
-    out = DataSet()
+    out = kind()
     out.data = data
     out.names = [column[1] for column in columns]
     out.units = [column[2] for column in columns]
@@ -76,7 +83,7 @@ def _kept(dataset: DataSet, position: int, values: np.ndarray | None = None) -> 
             dataset.sample_idx[position], dataset.father_idx[position], dataset.initial_idx[position])
 
 
-def _delete_rows(dataset: DataSet, ranges: Mapping[int, Iterable[tuple[int, int]]]) -> DataSet:
+def _delete_rows[D: DataSet](dataset: D, ranges: Mapping[int, Iterable[tuple[int, int]]]) -> D:
     """
     按列删行：``{列位置: [(起, 止), …]}`` 里的行删掉，后面的行往前补；超出行数的部分忽略。
 
@@ -110,8 +117,8 @@ def _samples(dataset: DataSet) -> list[int]:
 
 
 # ── 按行 ─────────────────────────────────────────
-def trim_rows(dataset: DataSet, start: RowBound = None, end: RowBound = None, *, length: int | None = None,
-              channels: Iterable[int] | None = None, x: int | Literal['index'] | None = 'index') -> DataSet:
+def trim_rows[D: DataSet](dataset: D, start: RowBound = None, end: RowBound = None, *, length: int | None = None,
+              channels: Iterable[int] | None = None, x: int | Literal['index'] | None = 'index') -> D:
     """
     按各样品、通道的零基行位置裁切，保留 ``[start, end)`` 并将结果从第 0 行开始排列。
 
@@ -284,7 +291,7 @@ def _uniform_step(x: np.ndarray, sample: int, channel: int) -> float:
     return float(step)
 
 
-def delete_rows(dataset: DataSet, ranges: Iterable[Sequence[int]], *, samples: Iterable[int] | None = None) -> DataSet:
+def delete_rows[D: DataSet](dataset: D, ranges: Iterable[Sequence[int]], *, samples: Iterable[int] | None = None) -> D:
     """
     删除选定样品的整行（该样品的全部通道），其余数据行按原顺序前移。
 
@@ -335,8 +342,8 @@ def _checked_range(span) -> tuple[int, int]:
     return start, end
 
 
-def mask_rows(dataset: DataSet, channel: int, *, low: float | None = None, high: float | None = None,
-              keep: bool = True, samples: Iterable[int] | None = None) -> DataSet:
+def mask_rows[D: DataSet](dataset: D, channel: int, *, low: float | None = None, high: float | None = None,
+              keep: bool = True, samples: Iterable[int] | None = None) -> D:
     """
     根据指定通道的数值筛选各样品的整行，范围为闭区间 ``[low, high]``。
 
@@ -399,8 +406,8 @@ def mask_rows(dataset: DataSet, channel: int, *, low: float | None = None, high:
     return _rows_kept(dataset, kept)
 
 
-def sort_rows(dataset: DataSet, channel: int, *, descending: bool = False,
-              samples: Iterable[int] | None = None) -> DataSet:
+def sort_rows[D: DataSet](dataset: D, channel: int, *, descending: bool = False,
+              samples: Iterable[int] | None = None) -> D:
     """
     按指定通道的数值对各样品进行稳定排序，同一样品内的所有通道同步重排行。
 
@@ -449,8 +456,9 @@ def sort_rows(dataset: DataSet, channel: int, *, descending: bool = False,
     return _rows_kept(dataset, kept)
 
 
-def drop_empty_rows(dataset: DataSet, *, how: Literal['all', 'any'] = 'all', channels: Iterable[int] | None = None,
-                    samples: Iterable[int] | None = None) -> DataSet:
+def drop_empty_rows[D: DataSet](dataset: D, *, how: Literal['all', 'any'] = 'all',
+                                channels: Iterable[int] | None = None,
+                                samples: Iterable[int] | None = None) -> D:
     """
     按指定通道中的缺测值删除样品有效数据区内的整行。
 
@@ -501,7 +509,7 @@ def drop_empty_rows(dataset: DataSet, *, how: Literal['all', 'any'] = 'all', cha
     return _rows_kept(dataset, kept)
 
 
-def _rows_kept(dataset: DataSet, kept: Mapping[int, np.ndarray]) -> DataSet:
+def _rows_kept[D: DataSet](dataset: D, kept: Mapping[int, np.ndarray]) -> D:
     """按样品取行：``{样品号: 行位置}``（按新顺序）的这些行组成样品的新列，没写的样品不动。"""
     columns = []
     for position in range(dataset.data.shape[1]):
@@ -555,7 +563,7 @@ def _flag(value, field: str) -> bool:
 
 
 # ── 按列 ─────────────────────────────────────────
-def _take_columns(dataset: DataSet, positions: Iterable[int]) -> DataSet:
+def _take_columns[D: DataSet](dataset: D, positions: Iterable[int]) -> D:
     """按给定顺序保留这些列（列位置），数值和元数据都原样带着。"""
     return _assembled(dataset, [_kept(dataset, position) for position in positions])
 
@@ -609,9 +617,9 @@ def _text(value, field: str) -> str:
     return value
 
 
-def delete_channels(dataset: DataSet, *, samples: int | Iterable[int] | None = None,
+def delete_channels[D: DataSet](dataset: D, *, samples: int | Iterable[int] | None = None,
                     channels: int | Iterable[int] | None = None, units: str | Iterable[str] | None = None,
-                    names: str | Iterable[str] | None = None) -> DataSet:
+                    names: str | Iterable[str] | None = None) -> D:
     """
     删掉同时满足所有给定条件的列。
 
@@ -662,7 +670,7 @@ def delete_channels(dataset: DataSet, *, samples: int | Iterable[int] | None = N
     return _take_columns(dataset, [position for position in range(dataset.data.shape[1]) if position not in doomed])
 
 
-def pick_channels(dataset: DataSet, channels: Iterable[int]) -> DataSet:
+def pick_channels[D: DataSet](dataset: D, channels: Iterable[int]) -> D:
     """
     每个样品只留这些通道，按给定的顺序排。
 
@@ -704,7 +712,7 @@ def pick_channels(dataset: DataSet, channels: Iterable[int]) -> DataSet:
     return _take_columns(dataset, positions)
 
 
-def pick_samples(dataset: DataSet, samples: Iterable[int]) -> DataSet:
+def pick_samples[D: DataSet](dataset: D, samples: Iterable[int]) -> D:
     """
     只留这些样品，按给定的顺序排，样品号重编为 0, 1, 2…。
 
@@ -747,7 +755,7 @@ def pick_samples(dataset: DataSet, samples: Iterable[int]) -> DataSet:
     return _assembled(dataset, columns)
 
 
-def insert_index(dataset: DataSet, *, at: int = 0, unit: str = 'index') -> DataSet:
+def insert_index[D: DataSet](dataset: D, *, at: int = 0, unit: str = 'index') -> D:
     """
     每个样品在通道 *at* 处插一列序号 0, 1, 2…，后面的通道往后挪。
 
@@ -796,7 +804,7 @@ def insert_index(dataset: DataSet, *, at: int = 0, unit: str = 'index') -> DataS
     return _assembled(dataset, columns)
 
 
-def set_units(dataset: DataSet, units: Mapping[int, str]) -> DataSet:
+def set_units[D: DataSet](dataset: D, units: Mapping[int, str]) -> D:
     """
     改通道标题，所有样品一起改。
 
@@ -837,7 +845,7 @@ def set_units(dataset: DataSet, units: Mapping[int, str]) -> DataSet:
     return _assembled(dataset, columns)
 
 
-def rename_samples(dataset: DataSet, names: Mapping[int, str]) -> DataSet:
+def rename_samples[D: DataSet](dataset: D, names: Mapping[int, str]) -> D:
     """
     把样品的所有列改成给定的名字，不做后缀识别。
 
@@ -878,8 +886,8 @@ def rename_samples(dataset: DataSet, names: Mapping[int, str]) -> DataSet:
     return _assembled(dataset, columns)
 
 
-def split_channels(dataset: DataSet, x: int, channels: Iterable[int] | None = None, *,
-                   y_unit: str | None = None) -> DataSet:
+def split_channels[D: DataSet](dataset: D, x: int, channels: Iterable[int] | None = None, *,
+                   y_unit: str | None = None) -> D:
     """
     将各样品中共享 X 通道的多组数据拆分为独立的 (X, Y) 样品。
 
@@ -894,7 +902,7 @@ def split_channels(dataset: DataSet, x: int, channels: Iterable[int] | None = No
     channels : iterable of int or None, default: None
         要拆分的 Y 通道，按给定顺序生成新样品。None 表示 X 以外的全部通道，按通道号升序处理。
     y_unit : str or None, default: None
-        新样品通道 1 的统一标题。None 时沿用原 Y 标题，要求所有拆分结果的 Y 标题相同。
+        新样品通道 1 的统一标题。None 时沿用原 Y 标题，要求所有拆分结果的 Y 标题相同（输出表不要求）。
 
     Returns
     -------
@@ -933,7 +941,7 @@ def split_channels(dataset: DataSet, x: int, channels: Iterable[int] | None = No
     pairs = [(_position(dataset, sample, x), _position(dataset, sample, channel))
              for sample in _samples(dataset) for channel in chosen]
     titles = sorted({dataset.units[y_position] for _, y_position in pairs})
-    if y_unit is None and len(titles) > 1:
+    if y_unit is None and len(titles) > 1 and dataset._titles_checked:
         raise PlotlibValueError('editdataset.split_units', units=titles)
     columns = []
     for new, (x_position, y_position) in enumerate(pairs):
@@ -947,7 +955,7 @@ def split_channels(dataset: DataSet, x: int, channels: Iterable[int] | None = No
 
 
 # ── 多份数据集 ───────────────────────────────────
-def join_samples(datasets: Iterable[DataSet]) -> DataSet:
+def join_samples[D: DataSet](datasets: Iterable[D]) -> D:
     """
     几份数据集的样品按顺序接起来，样品号重编为 0, 1, 2…。
 
@@ -991,10 +999,10 @@ def join_samples(datasets: Iterable[DataSet]) -> DataSet:
                     columns.append((values, name, unit, new, father, initial))
             new += 1
     dtype = np.result_type(*(dataset.data.dtype for dataset in parts))
-    return _assembled_as(dtype, columns)
+    return _assembled_as(_result_type(parts), dtype, columns)
 
 
-def join_columns(datasets: Iterable[DataSet]) -> DataSet:
+def join_columns[D: DataSet](datasets: Iterable[D]) -> D:
     """
     几份数据集按样品号把通道并排拼起来：同号样品的通道接在一起，第 0 行对齐。
 
@@ -1044,7 +1052,7 @@ def join_columns(datasets: Iterable[DataSet]) -> DataSet:
                     values, _, unit, _, father, initial = _kept(dataset, position)
                     columns.append((values, names[sample], unit, sample, father, initial))
     dtype = np.result_type(*(dataset.data.dtype for dataset in parts))
-    return _assembled_as(dtype, columns)
+    return _assembled_as(_result_type(parts), dtype, columns)
 
 
 # ── 和外部表格互通 ───────────────────────────────
@@ -1270,6 +1278,11 @@ def from_table_data(table: TableData) -> DataSet:
     >>> data.units, data.father_idx, data.data.tolist()
     (['t', 'V'], [-1, -1], [[0.0, 5.0], [1.0, 6.0]])
     """
+    return _from_table_data(DataSet, table)
+
+
+def _from_table_data[D: DataSet](kind: type[D], table: TableData) -> D:
+    """`from_table_data` 的实现，结果类型由 *kind* 定（数据集或输出表）。"""
     values = np.asarray(table.values)
     if values.ndim != 2:
         raise PlotlibValueError('editdataset.table_shape', shape=values.shape, columns=len(table.samples))
@@ -1299,7 +1312,7 @@ def from_table_data(table: TableData) -> DataSet:
         values = np.real(values)
     dtype = np.complex128 if np.iscomplexobj(values) else np.float64
     values = np.array(values[:_filled_rows(values)], dtype=dtype)
-    out = DataSet()
+    out = kind()
     out.data = values
     out.names, out.units = list(table.names), list(table.units)
     out.sample_idx = [int(s) for s in table.samples]
@@ -1386,6 +1399,11 @@ def from_table(text: str) -> DataSet:
     >>> data.units, data.data.tolist()
     (['t', 'V'], [[0.0, 5.0], [1.0, 6.0]])
     """
+    return _from_table(DataSet, text)
+
+
+def _from_table[D: DataSet](kind: type[D], text: str) -> D:
+    """`from_table` 的实现，结果类型由 *kind* 定（数据集或输出表）。"""
     if not isinstance(text, str):
         raise PlotlibTypeError('editdataset.text_type', field='table', value=text)
     rows = list(csv.reader(io.StringIO(text), dialect='excel-tab'))
@@ -1439,8 +1457,9 @@ def from_table(text: str) -> DataSet:
         values.append(parsed)
     matrix = np.array(values, dtype=np.complex128 if any(isinstance(v, complex) for row in values for v in row)
                       else np.float64).reshape(len(values), width)
-    return from_table_data(TableData(samples=tuple(samples), names=tuple(cells['name']), units=tuple(cells['unit']),
-                                     father=lineage.get('father'), initial=lineage.get('initial'), values=matrix))
+    return _from_table_data(kind, TableData(samples=tuple(samples), names=tuple(cells['name']),
+                                            units=tuple(cells['unit']), father=lineage.get('father'),
+                                            initial=lineage.get('initial'), values=matrix))
 
 
 def _header_labels(labels: list[str]) -> bool:

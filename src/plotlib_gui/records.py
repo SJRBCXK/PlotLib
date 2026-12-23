@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from plotlib.dataset import DataSet
+from plotlib.dataset import DataSet, _require_dataset
 from plotlib.group import Group
 from plotlib.plot_spec import FigureRef
 
@@ -60,6 +60,7 @@ class DatasetEntry:
     ``schemes`` 将方案名映射到 ``Group``，按建立顺序排列，空字典表示尚无方案。增删方案、改名和整份保存都会替换映射。
     只删除方案内的分组时，会话在校验所有组名后更新对应的 ``Group``。已绘图批次各自持有配置快照。
     改名等操作用 ``replace`` 换一个新条目。
+    输出表（`~plotlib.OutputTable`）不能登记，报 `TypeError`。
     """
 
     id: int
@@ -67,6 +68,9 @@ class DatasetEntry:
     dataset: DataSet
     schemes: dict[str, Group]
     source: DatasetSource
+
+    def __post_init__(self):
+        _require_dataset(self.dataset)      # 目录里的数据都能画图和计算，输出表不登记
 
 
 @dataclass(frozen=True)

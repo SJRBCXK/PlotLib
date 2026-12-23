@@ -7,14 +7,19 @@
 `FigureSpec` 描述整张图的版式、曲线和轴信息。
 后端接收绘图计划、外观配置和格式化回调，返回 `DrawnFigure`。
 """
+import math
+import os
+import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, fields, replace
-from numbers import Integral
+from numbers import Integral, Real
+from pathlib import Path
 from typing import Any, ClassVar, Literal, Protocol, Self, TypeIs
 
 import numpy as np
 
 from .errors import PlotlibKeyError, PlotlibTypeError, PlotlibValueError
+from .files import file_names
 
 type CurveKind = Literal['line', 'scatter']      # 一个图层的画法
 type Axis = Literal['left', 'right']
@@ -802,6 +807,19 @@ class Renderer(Protocol):
         """释放这张图占用的资源（Matplotlib 关掉图窗；Plotly 不占资源）。"""
         ...
 
+    def check_save(self, drawn: DrawnFigure, path: Path, *, dpi: float | None, transparent: bool) -> None:
+        """检查这张图能不能这样保存，不能时抛出异常；不碰磁盘。参数的含义见 `DrawnFigure.save`。"""
+        ...
+
+    def save(self, drawn: DrawnFigure, path: Path, *, dpi: float | None, transparent: bool) -> None:
+        """把这张图写成文件，参数已经过 `check_save` 检查。"""
+        ...
+
+
+def figure_label(spec: FigureSpec) -> str:
+    """一张图的名字：组名或样品名，没有名字时用图键。翻页控件和文件名用它。"""
+    return spec.name if spec.name is not None else str(spec.key)
+
 
 @dataclass
 class DrawnFigure:
@@ -887,6 +905,60 @@ class DrawnFigure:
                 return artist
         raise PlotlibKeyError('plot_spec.artist_missing', figure=self.spec.key, key=key, axis=axis)
 
+    def save(self, path: str | os.PathLike, *, dpi: float | None = None, transparent: bool = False) -> Path:
+        """
+        把这张图保存成文件，按扩展名选格式；同名文件会被覆盖。
+
+        Parameters
+        ----------
+        path : str or PathLike
+            文件路径。Matplotlib 图收 ``.png``、``.svg``、``.pdf`` 等它支持的图片格式；
+            Plotly 图只收 ``.html``，写成随窗口缩放的网页，可以离线打开。
+        dpi : float, optional
+            图片的分辨率，只用于 Matplotlib。省略时用绘图器的 ``dpi``。
+        transparent : bool, default: False
+            背景是否透明，只用于 Matplotlib。
+
+        Returns
+        -------
+        Path
+            写出的文件路径。
+
+        Raises
+        ------
+        ValueError
+            后端不支持这种扩展名（``save.figure_suffix``、``save.plotly_suffix``）；*dpi* 不是有限的正数
+            （``save.dpi``）；给 Plotly 图写了 *dpi* 或 *transparent* （``save.plotly_options``）。
+        OSError
+            文件写不进去。原有的文件保持不变。
+
+        Notes
+        -----
+        Matplotlib 图片的像素尺寸是「图尺寸 × *dpi*」，不受全局的 ``savefig.*`` 设置影响，例如紧凑裁边。
+        要用 Matplotlib 自己的保存选项，请直接调用 ``drawn.fig.savefig``。
+        网页的侧栏、标题等选项见 `~plotlib.html_export.write_fit_html`。
+
+        See Also
+        --------
+        Figures.save : 把一次绘图的所有图存进一个文件夹。
+
+        Examples
+        --------
+        >>> figures = DataPlotter(data).plot(Layer(1, 2), by='sample')
+        >>> figures[0].save('S0.png', dpi=300)
+        """
+        path = Path(path)
+        self._check_save(path, dpi=dpi, transparent=transparent)
+        self.renderer.save(self, path, dpi=dpi, transparent=transparent)
+        return path
+
+    def _check_save(self, path: Path, *, dpi: float | None, transparent: bool) -> None:
+        """写文件前的检查，不碰磁盘；`Figures.save` 在新建文件夹之前逐张调用。"""
+        if dpi is not None and (isinstance(dpi, bool) or not isinstance(dpi, Real) or not math.isfinite(dpi)
+                                or dpi <= 0):
+            raise PlotlibValueError('save.dpi', value=dpi)
+        self.renderer.check_save(self, path, dpi=dpi, transparent=transparent)
+
 
 class Figures(Mapping[str | int, DrawnFigure]):
     """
@@ -917,7 +989,8 @@ class Figures(Mapping[str | int, DrawnFigure]):
     >>> figures = DataPlotter(data).plot(Layer(1, 2), by='sample')
     >>> list(figures)
     [0, 1, 2]
-    >>> figures[0].fig.savefig('S0.png')
+    >>> figures[0].save('S0.png')
+    >>> figures.save('figures')          # 全部存进一个文件夹
     """
 
     backend_name: ClassVar[str | None] = None
@@ -994,6 +1067,59 @@ class Figures(Mapping[str | int, DrawnFigure]):
         if key not in self._drawn:
             raise PlotlibKeyError('figures.unknown_key', figure=key, keys=list(self._drawn))
         return type(self)({**self._drawn, key: drawn}, origin=self._origin)
+
+    def save(self, folder: str | os.PathLike, *, format: str | None = None, dpi: float | None = None,
+             transparent: bool = False) -> list[Path]:
+        """
+        把所有图存进一个文件夹，每张图一个文件；同名文件会被覆盖。
+
+        Parameters
+        ----------
+        folder : str or PathLike
+            文件夹，不存在时新建。
+        format : str, optional
+            文件格式，如 ``'png'``、``'svg'``、``'pdf'``。省略时 Matplotlib 图存 PNG，Plotly 图存 HTML。
+        dpi : float, optional
+            图片的分辨率，只用于 Matplotlib。省略时用绘图器的 ``dpi``。
+        transparent : bool, default: False
+            背景是否透明，只用于 Matplotlib。
+
+        Returns
+        -------
+        list of Path
+            写出的文件路径，顺序和图键相同。
+
+        Raises
+        ------
+        ValueError
+            *format* 不是单独的扩展名（``save.figure_format``）；其余同 `DrawnFigure.save`。
+            参数全部检查通过才新建文件夹。
+        OSError
+            文件写不进去。已经写出的文件会留下。
+
+        Notes
+        -----
+        文件名用样品名或组名，没有名字的图用图键（如 ``main``）。文件名不收的字符换成 ``_``；
+        重名（不分大小写）依次加 ``_2``、``_3``。
+
+        Examples
+        --------
+        >>> figures = DataPlotter(data).plot(Layer(1, 2), by='sample')
+        >>> figures.save('figures', format='pdf')
+        """
+        if format is not None and not (isinstance(format, str) and re.fullmatch(r'\.?[A-Za-z0-9]+', format)):
+            raise PlotlibValueError('save.figure_format', value=format)
+        folder = Path(folder)
+        names = file_names(figure_label(drawn.spec) for drawn in self._drawn.values())
+        paths = []
+        for name, drawn in zip(names, self._drawn.values()):
+            suffix = ('html' if drawn.renderer.name == 'plotly' else 'png') if format is None else format.lstrip('.')
+            paths.append(folder / f'{name}.{suffix}')
+            drawn._check_save(paths[-1], dpi=dpi, transparent=transparent)
+        folder.mkdir(parents=True, exist_ok=True)
+        for path, drawn in zip(paths, self._drawn.values()):
+            drawn.save(path, dpi=dpi, transparent=transparent)
+        return paths
 
 
 # ══════════════════════════════════════════════

@@ -910,7 +910,7 @@
   "group_workbench.dataset_hint": "保存后，整份分组配置应用到当前数据集。",
   "group_workbench.discard": "放弃修改",
   "group_workbench.discard_prompt": "放弃尚未保存的分组修改吗？",
-  "group_workbench.group_hint": "批量划分勾选样品可追加分组，也可选择样品行添加一组。",
+  "group_workbench.group_hint": "批量划分勾选样品可追加分组，也可将勾选样品添加为一组。",
   "group_workbench.invalid_dash": "请为「{name}」的每对虚线长度和间隙填写正数。",
   "group_workbench.keep_editing": "继续编辑",
   "group_workbench.marker_none_hint": "选「无」时折线不画标记，散点使用默认标记。",

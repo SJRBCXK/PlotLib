@@ -6,7 +6,8 @@ PlotLib 按样品和通道组织数据，并通过共同的绘图接口生成 Ma
 主要接口包括：
 
 - `Dataloader`：读取按样品排列的数据文件，得到 `DataSet`；
-- `DataSet`：按「样品 × 通道」组织的数据容器；
+- `DataSet`：按「样品 × 通道」组织的数据容器，`DataSet.save` 写成 CSV 或 XLSX 文件；
+- `OutputTable`：只用于输出的表，不要求同一通道的标题一致，可以用同一套处理函数任意拼装后写成文件；
 - `select`：按样品、列名、单位或位置选列，得到不可修改的选区 `Selection`，可用 `Selection.by` 再筛、
   `Selection.to_dataset` 导出子数据集；
 - `sample_views`、`group_views`：逐样品、按组遍历选区，脚本在循环里调用自己的回调；
@@ -51,6 +52,7 @@ from .editdataset import (EditParameter, EditSpec, TableData, delete_channels, d
                           edit_operations, format_cell, from_table, from_table_data, insert_index, join_columns,
                           join_samples, mask_rows, parse_cell, pick_channels, pick_samples, register_edit,
                           rename_samples, set_units, sort_rows, split_channels, to_table, to_table_data, trim_rows)
+from .output_table import OutputTable
 from .formula import Formula, FormulaError, formula_constants, formula_functions, parse_formula, run_formula
 from .selection import Selection, select
 from .plotter import DataPlotter
@@ -72,6 +74,7 @@ from .plot_spec import (AxesFormatter, AxisStyle, BarStyle, ColorbarStyle, Frame
 
 __all__ = [
     'DataSet',
+    'OutputTable',
     'Dataloader',
     'NoFileSelected',
     'select',

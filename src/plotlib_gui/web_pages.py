@@ -4,13 +4,13 @@
 同一份 ``plotly.min.js``。独立协议使页面大小不受 ``setHtml`` 的数据网址限制，图窗也无需
 在磁盘上创建临时页面。
 
-导入模块时注册 ``plotlib`` 协议。Qt 要求在创建 ``QApplication`` 前注册协议，因此图窗模块
-在应用启动时导入本模块。
+Qt 要求在创建 ``QApplication`` 前注册 ``plotlib`` 协议，由 `plotlib_gui.app.prepare_process` 调用
+`register_scheme` 完成。
 """
 
 import itertools
-from functools import cache
 
+import shiboken6
 from plotly.offline import get_plotlyjs
 from PySide6.QtCore import QBuffer, QCoreApplication, QIODevice, QObject, QUrl
 from PySide6.QtWebEngineCore import (
@@ -25,14 +25,14 @@ _HOST = 'figures'               # 网页与 plotly.min.js 共用同一个主机�
 _PLOTLYJS = '/plotly.min.js'
 
 
-def _register_scheme() -> None:
+def register_scheme() -> None:
+    """注册 ``plotlib`` 协议；一个进程只能注册一次，已注册时直接返回。"""
+    if not QWebEngineUrlScheme.schemeByName(SCHEME).name().isEmpty():
+        return
     scheme = QWebEngineUrlScheme(SCHEME)
     scheme.setSyntax(QWebEngineUrlScheme.Syntax.Host)
     scheme.setFlags(QWebEngineUrlScheme.Flag.SecureScheme)
     QWebEngineUrlScheme.registerScheme(scheme)
-
-
-_register_scheme()
 
 
 class PageServer(QWebEngineUrlSchemeHandler):
@@ -83,12 +83,23 @@ class PageServer(QWebEngineUrlSchemeHandler):
         job.reply(mime, buffer)
 
 
-@cache
+_server: PageServer | None = None
+
+
 def page_server() -> PageServer:
     """返回安装在 QtWebEngine 默认配置上的共享页面服务。
 
     首次调用时创建服务并将其挂在应用对象下。应在创建 ``QApplication`` 后调用。
+
+    Raises
+    ------
+    RuntimeError
+        服务所属的 ``QApplication`` 已经销毁。QtWebEngine 不能随应用重建，一个进程只能用一个应用。
     """
-    server = PageServer(QCoreApplication.instance())
-    QWebEngineProfile.defaultProfile().installUrlSchemeHandler(SCHEME, server)
-    return server
+    global _server
+    if _server is None:
+        _server = PageServer(QCoreApplication.instance())
+        QWebEngineProfile.defaultProfile().installUrlSchemeHandler(SCHEME, _server)
+    elif not shiboken6.isValid(_server):
+        raise RuntimeError('页面服务所属的 QApplication 已销毁；一个进程只能用一个 QApplication')
+    return _server

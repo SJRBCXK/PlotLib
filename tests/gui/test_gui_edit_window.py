@@ -18,6 +18,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QAbstractButton, QLineEdit, QMessageBox, QSplitter
 
 from plotlib import TableData
+from plotlib_gui.app import create_application
 from plotlib_gui.i18n import ui_text
 from plotlib_gui.main_window import MainWindow
 from plotlib_gui.panels.data_views import _CheckFilterButton
@@ -33,7 +34,7 @@ from conftest import write_samples_file
 
 @pytest.fixture
 def app():
-    application = QApplication.instance() or QApplication([])
+    application = create_application(["test"])
     yield application
     for widget in QApplication.topLevelWidgets():
         # 工作表的下拉和右键菜单由父窗口销毁，避免重复排入子窗口的删除事件。

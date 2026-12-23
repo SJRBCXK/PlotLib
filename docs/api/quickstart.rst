@@ -51,7 +51,7 @@
 ------------------
 
 把通道 0 作为 X，通道 1 作为 Y。默认将两个样品绘制到同一坐标轴。
-在脚本中可调用 ``plt.show()`` 显示窗口，也可以直接保存原生 Figure。
+在脚本中可调用 ``plt.show()`` 显示窗口，也可调用绘图结果的 ``save()`` 保存图片。
 
 .. testcode:: quickstart
 
@@ -67,7 +67,9 @@
 
 .. code-block:: python
 
-   figure.savefig("curves.png", dpi=150)
+   figures["main"].save("curves.png", dpi=150)
+
+需要将数据写回可重新读取的标准宽表时，调用 ``data.save("data.csv")``。
 
 如需从每个样品的独立文件整理宽表，或在绘图前筛选、计算和编组，见 :doc:`data`。
 要加图层、按分组出图或生成交互页面，见 :doc:`plotting`。

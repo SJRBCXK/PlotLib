@@ -57,7 +57,7 @@ class Dataloader:
 
     扩展名不区分大小写。TXT 和 DAT 文件以连续空白分隔。
     样品名和单位按文本原样保留，例如 ``'101'``、``'NA'`` 和 ``'N/A'``。
-    数据区中无法解析为数值的单元格转换为 NaN。
+    数据区中无法解析为数值的单元格转换为 NaN。数值按文本精确读取，`~plotlib.DataSet.save` 写出的 CSV 能原样读回。
 
     Examples
     --------
@@ -185,6 +185,19 @@ def _read_table(path: Path) -> pd.DataFrame:
     raise PlotlibValueError('dataloader.unsupported_format', path=path, formats=join(SUPPORTED_SUFFIXES))
 
 
+def _numbers(cells: pd.Series) -> pd.Series:
+    """
+    一列文本转成数值，不是数的格子为 NaN。
+
+    哪些写法算数由 `pandas.to_numeric` 决定，但它的解析是近似的，全精度的数最后几位会变；
+    认出来的格子再用 ``float`` 读一遍，得到和文本最接近的浮点数。
+    """
+    values = np.array(pd.to_numeric(cells, errors='coerce'), dtype=np.float64)
+    found = ~np.isnan(values)
+    values[found] = [float(text) for text in cells.to_numpy()[found]]
+    return pd.Series(values, index=cells.index)
+
+
 def _to_dataset(table: pd.DataFrame, columns_per_sample: int) -> DataSet:
     """
     按每个样品 *columns_per_sample* 列拆分表格并构建 `DataSet`。
@@ -225,7 +238,7 @@ def _to_dataset(table: pd.DataFrame, columns_per_sample: int) -> DataSet:
     # 数值区从第二行起读取，无法转换的单元格记为 NaN。
     dataset.data = np.hstack([  # type: ignore
         table.iloc[1:, start + 1:start + columns_per_sample]
-        .apply(pd.to_numeric, errors='coerce')
+        .apply(_numbers)
         .to_numpy(dtype=np.float64, na_value=np.nan)
         for start in starts
     ])

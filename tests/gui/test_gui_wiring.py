@@ -26,7 +26,9 @@ from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 
 from plotlib import PlotlibError, to_table
 from plotlib_gui import i18n, wiring as wiring_module
+from plotlib_gui.app import create_application, install_error_hook
 from plotlib_gui.editdataset import DatasetDraft
+from plotlib_gui.figure_windows import WINDOW_LIMIT
 from plotlib_gui.forms import bar_request, compute_request, curve_request, edit_step
 from plotlib_gui.i18n import ui_count, ui_text
 from plotlib_gui.main_window import MainWindow
@@ -48,18 +50,21 @@ from plotlib_gui.views import (compute_channel_items, compute_operation_items, c
                                edit_table_error_values, formula_check_values, formula_rows_check_values,
                                onset_diagnosis_values,
                                point_source_items, preview_column_items, sample_items, workbench_table_values)
-from plotlib_gui.wiring import Wiring, install_error_hook
+from plotlib_gui.wiring import Wiring
+from plotlib_gui.wiring.common import describe
 from plotlib_prep import CollectConfig
 from conftest import add_groups, write_samples_file
 
 
 @pytest.fixture
 def app():
-    application = QApplication.instance() or QApplication([])
+    application = create_application(['test'])
     yield application
     for widget in QApplication.topLevelWidgets():
-        widget.close()
-        widget.deleteLater()
+        # 对话框和菜单也算顶层窗口，由父窗口销毁：单独删掉工具条内部的菜单，工具条之后会访问已释放的内存。
+        if widget.parent() is None:
+            widget.close()
+            widget.deleteLater()
     # 显式处理延迟删除，让仍含 Python 重写方法的 Qt 对象在解释器退出前销毁。
     application.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     application.processEvents()
@@ -417,6 +422,40 @@ def test_group_scheme_actions_and_workbench_binding(workbench, tmp_path, monkeyp
     assert messages[-1] == ('success', ui_count('status.schemes_deleted', 1))
 
 
+def test_exit_asks_about_group_draft_before_closing(workbench, tmp_path, monkeypatch):
+    """
+    退出程序时先问编组工作台的草稿，再问数据集工作台，都同意才关主窗口。
+    前者选「继续编辑」时不再往下问；后者选「继续编辑」时编组草稿仍在。
+    """
+    session, window = workbench
+    window.open_data_requested.emit(data_file(tmp_path, "a.csv"), 4)
+    [a] = session.datasets
+    window.group_list.new_group_in_scheme_requested.emit(a, None)
+    add_group_in_workbench(window, "A", (0, 1))
+    set_members_in_workbench(window, (2,), save=False)
+    groups = the_workbench(window)
+    window.dataset_list.edit_dataset_requested.emit(a)
+    [bench] = open_dialogs(window, EditDatasetDialog)
+    monkeypatch.setattr(bench, 'table_changed', lambda: True)
+    asked, discard = [], []
+    monkeypatch.setattr(GroupWorkbenchDialog, 'confirm_discard',
+                        lambda self: (asked.append(('组', window.isVisible())), discard.pop(0))[1]
+                        if self.has_changes() else True)
+    monkeypatch.setattr(EditDatasetDialog, 'confirm_close',
+                        lambda self, can_save: (asked.append(('数据集', window.isVisible())), choices.pop(0))[1])
+
+    for discard[:], choices, expected in (([False], [], ['组']), ([True], ['keep'], ['组', '数据集'])):
+        asked.clear()
+        assert not window.close() and window.isVisible()
+        assert asked == [(name, True) for name in expected]
+        assert the_workbench(window) is groups and groups.has_changes()
+        assert open_dialogs(window, EditDatasetDialog) == [bench]
+    asked.clear()
+    discard[:], choices = [True], ['discard']
+    assert window.close() and not window.isVisible()
+    assert asked == [('组', True), ('数据集', True)] and open_dialogs(window, GroupWorkbenchDialog) == []
+
+
 def test_new_group_without_schemes_creates_scheme_on_first_save(workbench, tmp_path):
     """
     还没有分组方案的数据集点「新建分组」：直接打开工作台、不先建方案，取消什么都不留；首次保存不合法时报错，
@@ -771,8 +810,8 @@ def test_describe_uses_readable_text():
         (library_error, i18n.tr('dataset.no_field', key='abc')),
         (ValueError(), "ValueError"),
     ]:
-        assert wiring_module._describe(exc) == expected, exc
-    assert 'dataset.no_field' not in wiring_module._describe(library_error)
+        assert describe(exc) == expected, exc
+    assert 'dataset.no_field' not in describe(library_error)
 
 
 def test_refresh_errors_go_to_error_hook_not_action(workbench, tmp_path, monkeypatch):
@@ -979,7 +1018,7 @@ def test_catalog_window_actions_keep_the_limit(workbench, tmp_path, monkeypatch)
     monkeypatch.setattr(window.result_tree, 'set_window_states',
                         lambda *args: (refreshes.append(1), set_window_states(*args)))
     t = np.arange(4.0)
-    total = wiring_module.WINDOW_LIMIT + 2
+    total = WINDOW_LIMIT + 2
     samples = {f"S{i}": np.column_stack([t, (i + 1) * t, np.cos(t + i)]).tolist() for i in range(total)}
     session.load(str(write_samples_file(tmp_path / "many.csv", ["t(s)", "V(V)", "I(A)"], samples)), 4)
     batch_id = session.plot(CurveRequest(dataset_id=1, by='sample'))
@@ -993,8 +1032,8 @@ def test_catalog_window_actions_keep_the_limit(workbench, tmp_path, monkeypatch)
         return f"[{ui_text('figure.batch_tag', id=batch_id)}] S{key}"
 
     steps = [
-        (window.result_tree.open_many_requested, targets, wiring_module.WINDOW_LIMIT),
-        (window.result_tree.hide_many_requested, targets[:5], wiring_module.WINDOW_LIMIT - 5),
+        (window.result_tree.open_many_requested, targets, WINDOW_LIMIT),
+        (window.result_tree.hide_many_requested, targets[:5], WINDOW_LIMIT - 5),
         (window.result_tree.close_many_requested, targets, 0),
     ]
     for signal, keys, shown in steps:
@@ -1002,9 +1041,9 @@ def test_catalog_window_actions_keep_the_limit(workbench, tmp_path, monkeypatch)
         signal.emit(keys)
         assert len(visible()) == shown and len(refreshes) == 1, signal
         if signal is window.result_tree.open_many_requested:
-            assert set(visible()) == {title(key) for _, key in targets[:wiring_module.WINDOW_LIMIT]}
+            assert set(visible()) == {title(key) for _, key in targets[:WINDOW_LIMIT]}
             assert window.mdi_area.currentSubWindow().windowTitle() == title(targets[0][1])
-            assert messages[-1] == ('info', ui_text('status.windows_limited', shown=wiring_module.WINDOW_LIMIT,
+            assert messages[-1] == ('info', ui_text('status.windows_limited', shown=WINDOW_LIMIT,
                                                     total=total))
 
 

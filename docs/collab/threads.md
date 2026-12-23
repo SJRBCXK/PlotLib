@@ -23,16 +23,19 @@
 | `2026-12-03-font-list` | 库的字体列表（内核步骤 15）：`font_family` 收字体列表、默认带中文回退、新接口 `available_fonts`；桌面程序的「西文字体」与「中文回退」下拉框 | 12-03 两端交付（[前端](threads/2026-12-03.md#2026-12-03--字体列表--前端--交付外观组件与-api-文档)、[后端](threads/2026-12-03.md#2026-12-03--字体列表--后端--交付表单列表转元组主题验收)，709 passed），待用户真实桌面验收 | [12-03 后端通知](threads/2026-12-03.md#2026-12-03--字体列表--后端--通知新公开接口请补登-api-索引) |
 | `2026-12-01-tools-preprocessing` | 拆分并接入收集器与重排工具，复用现有的分组配置生成 | 第 1、2 期已交付；第 3 期 Session 已支持一并编组，[前端界面](threads/2026-12-02.md#2026-12-02--预处理工具整合--前端--交付第-3-期界面)和[后端接线](threads/2026-12-02.md#2026-12-02--预处理工具整合--后端--交付第-3-期接线)已交付，待用户真实桌面验收；独立 Reorder 作为过渡，主程序验收后安排退役 | [12-01 前端提议](threads/2026-12-01.md#2026-12-01--预处理工具整合--前端--提议) |
 | `2026-12-02-plotly-window-blackout` | Windows 下主窗口最大化后 Plotly 画布黑屏 | 12-02 兜底和页面改从内存加载已交付、用户验收通过；图窗标题为空待前端回复；WebGL 排进内核计划，[前端兼容性检测已交付](threads/2026-12-02.md#2026-12-02--plotly-主窗口状态切换黑屏--前端--交付webgl-兼容性检测) | [12-02 前端提议](threads/2026-12-02.md#2026-12-02--plotly-主窗口状态切换黑屏--前端--提议) |
-| `2026-12-02-gui-app-layer` | 应用层 `app.py`：进程级的事（启动顺序、全进程服务）集中到一处 | 后端提议，等前端回复后交用户定稿 | [12-02 后端提议](threads/2026-12-02.md#2026-12-02--应用层-apppy--后端--提议) |
 | `2026-12-08-temp-keep-register` | `temp/` 清理与常驻临时项登记表 | 后端已清理并建表，待前端、第三方认领或补登记 | [12-08 后端通知](threads/2026-12-08.md#temp-keep-register) |
 | `2026-12-10-signal-analysis` | 信号分析：L50 滤波、L51 起始点检测 `onset`（四种算法）、L52 周期分析；PyWavelets 改为必需依赖 | L50、L51 与 D36（含滚轮调值、[自动聚焦与 1/3 构图](threads/2026-12-10.md#d36-onset-autofocus-accepted)）已通过第三方复验，[短曲线首末点聚焦](threads/2026-12-10.md#d36-onset-short-focus-delivery)已修，待用户真实桌面验收；L52 暂缓 | [12-10 后端通知](threads/2026-12-10.md#signal-analysis-plan) |
 | `2026-12-10-plotrange-layer` | `plotrange` 归哪一层：批次、分组、图成员还是视图变换；起始点和取数范围怎么结合 | 12-11 [用户定稿](threads/2026-12-11.md#plotrange-layer-decision)，已记入内核计划 L42；12-15 起始点候选改由 L54 做（[路线 B](threads/2026-12-15.md#roadmap-b)）；待前端调整外观对话框的 `plotrange` 文案 | [12-10 后端提议](threads/2026-12-10.md#plotrange-layer-question) |
 | `2026-12-15-roadmap-b` | 排期 7 按 L58 → L59 → L60 → L54 → L61 做，排期 8 为 L55 写出、L56 统一保存 | L57、L58～L60、L54 及 L61 均已通过[第三方最终验收](threads/2026-12-18.md#l61-final-accepted)，12-18 用户验收，[排期 7 完成](threads/2026-12-18.md#schedule7-done)，[注释与 API 已同步](threads/2026-12-18.md#schedule7-frontend-docs)，下一步排期 8 | [12-17 第二轮定稿](threads/2026-12-17.md#l54-l60-l61-plan) |
+| `2026-12-23-output-save` | 数据写出（L55）与统一保存（L56）：输出表 `OutputTable` 复用编辑方法、出口处才校验；`DrawnFigure.save`、`Figures.save` | L55、L56 [库](threads/2026-12-23.md#l55-l56-library-delivery)与[API 文档](threads/2026-12-23.md#l55-l56-api-delivery)均已交付并通过[第三方复验](threads/2026-12-23.md#l55-l56-library-accepted)（126 passed、pyright 0 错误、4 组 E2E 实测 0 P1，附 2 处 P2 建议，[已修](threads/2026-12-23.md#l55-l56-p2-delivery)），用户验收后[已结项](threads/2026-12-23.md#l55-l56-closeout)；D05 [交互已定稿](threads/2026-12-23.md#d05-output-user-decisions-2)，P0 契约[后端已核对](threads/2026-12-23.md#d05-p0-backend-check)，按排期 13 实施 | [12-23 后端提议](threads/2026-12-23.md#l55-l56-proposal) · [前端方案](threads/2026-12-23.md#l55-frontend-output-proposal) · [第三方回复](threads/2026-12-23.md#l55-l56-third-party-review) |
+| `2026-12-23-gui-interaction-refine` | Plotly 右键、图形目录组节点双击及编组工作台勾选交互补修 | [前端交付](threads/2026-12-23.md#gui-interaction-refine-delivery)已通过[第三方复验](threads/2026-12-23.md#gui-interaction-refine-accepted)（116 passed、pyright 0 错误、3 组 E2E 实测 0 缺陷），待用户实机确认 | [12-23 交付](threads/2026-12-23.md#gui-interaction-refine-delivery) |
 
 ## 已结束的主题
 
 | 主题号 | 说明 | 结束 | 首帖 | 末帖 |
 | --- | --- | --- | --- | --- |
+| `2026-12-23-wiring-split` | `wiring.py` 按业务拆成 `wiring/` 文件夹（8 个文件），只搬代码不改行为；第三方[复验通过](threads/2026-12-23.md#wiring-split-accepted) | 12-23 | [第三方提议](threads/2026-12-23.md#wiring-internal-split-proposal) · [后端方案](threads/2026-12-23.md#wiring-split-plan) | [结项](threads/2026-12-23.md#wiring-split-closeout) |
+| `2026-12-02-gui-app-layer` | 应用层 `app.py`（D24、D30、D07）：进程准备、应用创建、错误钩子和启动集中到一处，退出前先问编组草稿，关窗释放图窗；三个预览入口和测试共用；第三方[全量复验](threads/2026-12-23.md#d24-step6-accepted)和用户真实桌面验收通过 | 12-23 | [首帖](threads/2026-12-02.md#2026-12-02--应用层-apppy--后端--提议) · [方案](threads/2026-12-23.md#d24-app-layer-plan) | [结项](threads/2026-12-23.md#d24-closeout) |
 | `2026-12-22-formula-constants` | 公式支持科学常数（L64）：`const.名字` 引用 `scipy.constants`，新增 `formula_constants()`；常数菜单、悬停单位及[前缀弱化精修](threads/2026-12-22.md#l64-const-marker-delivery)通过[第三方复验](threads/2026-12-22.md#l64-const-marker-accepted)和用户验收 | 12-22 | [首帖](threads/2026-12-22.md#l64-proposal) · [前端方案](threads/2026-12-22.md#l64-frontend-proposal) · [第三方回复](threads/2026-12-22.md#l64-third-party-review) | [后端结项](threads/2026-12-22.md#l64-closeout) |
 | `2026-12-19-dataset-workbench` | D40 统一数据集工作台及实机精修通过第三方和用户验收，D39 兼容外壳与前后端过渡接口已清理，注释与 API 同步 | 12-20 | [前端提议](threads/2026-12-19.md#dataset-workbench-proposal) | [前端结项](threads/2026-12-20.md#d40-cleanup-api-closeout) · [后端清理交付](threads/2026-12-20.md#d40-backend-cleanup-delivery) |
 | `2026-12-20-processing-layer-phase2` | 数据集处理第二期 L63 与工作台登记式迁移 D42：14 个操作进登记表，按参数类型接入；第三方全栈复验、用户实机验收通过，前后端旧表单已清理 | 12-20 | [首帖](threads/2026-12-20.md#l63-proposal) | [后端结项](threads/2026-12-20.md#l63-closeout) |
@@ -90,6 +93,7 @@
 | 2026-12-19 | [`threads/2026-12-19.md`](threads/2026-12-19.md) | L62 数据集处理层的讨论与规划定稿；P1～P3 交付与复验；D40 数据集工作台的讨论、定稿、P0～P2 交付及后端第一步 |
 | 2026-12-20 | [`threads/2026-12-20.md`](threads/2026-12-20.md) | D40 数据集工作台 P3 接线、P_end 视觉交付、第三方全栈复验与实机精修交付 |
 | 2026-12-22 | [`threads/2026-12-22.md`](threads/2026-12-22.md) | 公式支持科学常数（L64）的提议与讨论 |
+| 2026-12-23 | [`threads/2026-12-23.md`](threads/2026-12-23.md) | 数据写出与统一保存（L55、L56）的提议、讨论与库交付；图窗、图形目录和编组交互补修；D24、D30 应用层迁移建议 |
 
 [language-start]: threads/2026-12-03.md#2026-12-03--库的语言支持--后端--通知共同文件与新公开接口
 [language-d29]: threads/2026-12-04.md#2026-12-04--桌面语言支持-d29--前端--交付

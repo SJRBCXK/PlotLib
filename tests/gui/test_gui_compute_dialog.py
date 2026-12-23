@@ -12,6 +12,7 @@ from PySide6.QtGui import QColor, QHelpEvent, QImage, QTextCursor, QTextFormat
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLineEdit, QMenu, QStyleFactory, QToolTip
 
+from plotlib_gui.app import create_application
 from plotlib_gui.i18n import ui_text
 from plotlib_gui.theme.item_badge import BADGE_LABEL_ROLE, BadgeLabel
 from plotlib_gui.theme.qt_theme import apply_theme
@@ -24,7 +25,7 @@ def test_formula_rows_keyboard_diagnostic_and_submission():
     from plotlib_gui.panels.compute import ComputeDialog
     from plotlib_gui.view_types import FormulaCheckValues, FormulaRows
 
-    app = QApplication.instance() or QApplication([])
+    app = create_application(["test"])
     dialog = ComputeDialog()
     checks: list[tuple[FormulaRows, list[str]]] = []
 
@@ -155,7 +156,7 @@ def test_formula_constants_menu_and_text_tooltip(monkeypatch):
     from plotlib_gui.panels.compute import ComputeDialog
     from plotlib_gui.panels.formula_constants import constant_at, constant_info
 
-    app = QApplication.instance() or QApplication([])
+    app = create_application(["test"])
     registry = formula_constants()
     hints = []
     monkeypatch.setattr(QToolTip, "showText", lambda _position, text, *_args: hints.append(text))
@@ -243,7 +244,7 @@ def test_formula_constant_prefix_format_preserves_source_and_diagnostics():
     """仅有效常数前缀缩小，复制原文、字号变化及诊断清除不影响草稿。"""
     from plotlib_gui.panels.formula_editor import _FormulaInput
 
-    app = QApplication.instance() or QApplication([])
+    app = create_application(["test"])
     editor = _FormulaInput(expression=True)
     try:
         editor.setStyleSheet("QTextEdit#formulaInput { font-size: 13px; }")
@@ -294,7 +295,7 @@ def test_formula_rows_use_last_variable_after_returning_to_single():
     """结束分行编辑后重新开始时，输出重新跟随末行变量。"""
     from plotlib_gui.panels.compute import ComputeDialog
 
-    app = QApplication.instance() or QApplication([])
+    app = create_application(["test"])
     dialog = ComputeDialog()
     try:
         dialog.set_mode("formula")
@@ -324,7 +325,7 @@ def test_compute_preview_filters_inputs_and_results_without_changing_submission(
     """默认按本次计算筛选，重试还原筛选，查看范围独立于创建范围。"""
     from plotlib_gui.panels.compute import ComputeDialog
 
-    app = QApplication.instance() or QApplication([])
+    app = create_application(["test"])
     dialog = ComputeDialog()
     try:
         dialog.set_operations([
@@ -404,7 +405,7 @@ def test_scale_fields_submit_signed_decimals_to_session(tmp_path):
     from plotlib_gui.session import Session
     from plotlib_gui.views import compute_operation_items, compute_preview_values
 
-    app = QApplication.instance() or QApplication([])
+    app = create_application(["test"])
     dialog = ComputeDialog()
     try:
         path = tmp_path / "scale.csv"
@@ -456,7 +457,7 @@ def test_zero_and_baseline_send_only_active_fields_and_keep_result_titles(tmp_pa
     from plotlib_gui.session import Session
     from plotlib_gui.views import compute_operation_items, compute_preview_values
 
-    app = QApplication.instance() or QApplication([])
+    app = create_application(["test"])
     dialog = ComputeDialog()
     try:
         path = tmp_path / "baseline.csv"
@@ -536,7 +537,7 @@ def test_x_channel_popup_selection_has_dark_background_in_native_style():
     """带徽标行及序号首项在 Windows 原生样式下仍使用主色选中底。"""
     from plotlib_gui.panels.compute import ComputeDialog
 
-    app = QApplication.instance() or QApplication([])
+    app = create_application(["test"])
     if "windowsvista" not in QStyleFactory.keys():
         pytest.skip("Qt Windows Vista style unavailable")
     original_style = QApplication.style().objectName()
@@ -574,7 +575,7 @@ def test_compute_dialog_confirms_only_current_preview():
     """用同一组样品试算和确认，输入有改动时旧预览立即失效。"""
     from plotlib_gui.panels.compute import ComputeDialog
 
-    app = QApplication.instance() or QApplication([])
+    app = create_application(["test"])
     dialog = ComputeDialog()
     try:
         dialog.set_operations([

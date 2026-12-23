@@ -179,6 +179,36 @@
 渲染前可用 ``preview().skipped`` 查看目标消失或已不适用的旧改动。新修改由 ``check()`` 或 ``apply()`` 校验，
 校验失败时队列保留原状。``state()`` 的轴样式值反映单图覆盖，批次的轴回调设置由调用方保存。
 
+保存单图与整组
+--------------
+
+:meth:`~plotlib.plot_spec.DrawnFigure.save` 按文件扩展名保存当前绘图结果。
+Matplotlib 支持 PNG、SVG、PDF 等图片格式，可指定 ``dpi`` 和 ``transparent``。
+省略分辨率时使用绘图器的设置，图片像素尺寸由图尺寸和分辨率决定。Plotly 保存为离线 HTML，
+无需设置图片分辨率或透明背景。
+
+:meth:`~plotlib.plot_spec.Figures.save` 把本次绘图结果分别写入同一目录，自动创建目录，
+按样品名、组名或图键确定文件名，并处理非法字符与重名。省略格式时，Matplotlib 默认 PNG，Plotly 默认 HTML。
+方法返回与图键顺序一致的文件路径列表，同名文件会覆盖。
+
+.. testcode:: plots
+
+   from pathlib import Path
+   from tempfile import TemporaryDirectory
+
+   static_figures = DataPlotter(data).plot(by="sample")
+   with TemporaryDirectory() as directory:
+       folder = Path(directory)
+       path = static_figures[0].save(folder / "reference.png", dpi=150)
+       paths = static_figures.save(folder / "samples", format="svg")
+       print(path.is_file(), len(paths), all(p.suffix == ".svg" for p in paths))
+
+.. testoutput:: plots
+
+   True 2 True
+
+保存自定义 Matplotlib 选项时，可以通过 ``drawn.fig.savefig()`` 调用原生接口。
+
 交互滑块与 HTML
 ---------------
 
@@ -225,10 +255,24 @@
    True
    [[True, False], [True, True]]
 
-使用 :func:`~plotlib.html_export.write_fit_html` 将原生 Figure 或 ``PlotlyPages`` 保存为可离线打开的网页。
-默认内嵌 Plotly.js，页面按图形的固定宽高等比缩放，可附加 HTML 侧栏。
-导出翻页结果时，可用 ``initial_page`` 指定打开时显示的图键。省略 ``title`` 时，
-网页标题随 :ref:`库语言 <library-language>` 选择。
+独立 Plotly 图使用 ``DrawnFigure.save()`` 写出网页；翻页结果使用
+:meth:`~plotlib.backends.plotly_backend.PlotlyPages.save`，可按图键指定初始页 ``initial_page``。
+网页内嵌 Plotly.js，离线可用，随窗口等比缩放。
+
+.. testcode:: plots
+
+   with TemporaryDirectory() as directory:
+       folder = Path(directory)
+       path = figures[0].save(folder / "reference.html")
+       combined = pages.save(folder / "pages.html", initial_page=1)
+       print(path.is_file(), combined.is_file())
+
+.. testoutput:: plots
+
+   True True
+
+已有原生 Figure（例如曲线滑块），或希望自定义网页标题、HTML 侧栏时，可使用
+:func:`~plotlib.html_export.write_fit_html`。省略 ``title`` 时，网页标题随 :ref:`库语言 <library-language>` 选择。
 
 .. code-block:: python
 

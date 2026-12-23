@@ -16,7 +16,7 @@ import pytest
 
 from conftest import raises_key
 
-from plotlib import (DataSet, EditParameter, delete_channels, delete_rows, drop_empty_rows, edit_operations,
+from plotlib import (DataSet, EditParameter, OutputTable, delete_channels, delete_rows, drop_empty_rows, edit_operations,
                      from_table, from_table_data, insert_index, mask_rows, pick_channels, pick_samples, point_rows,
                      points, register_edit, rename_samples, set_units, sort_rows, split_channels, to_table,
                      to_table_data, trim_rows)
@@ -409,6 +409,8 @@ def test_saving_registers_a_derived_dataset(session):
             session.add_edited_dataset(1, draft.base, steps)
     with pytest.raises(PlotlibError):
         session.add_edited_dataset(1, draft.base, (edit_operation('pick_channels', channels=(9,)),))
+    with raises_key(PlotlibTypeError, 'dataset.output_table'):      # 输出表不进目录
+        session.add_edited_dataset(1, OutputTable.from_dataset(draft.base), (edit_operation('sort_rows', channel=0),))
     assert (len(session.datasets), session._next_dataset_id, heard) == (count, next_id, [])
 
 

@@ -910,7 +910,7 @@
   "group_workbench.dataset_hint": "Saving applies all group changes to this dataset.",
   "group_workbench.discard": "Discard changes",
   "group_workbench.discard_prompt": "Discard unsaved changes to the groups?",
-  "group_workbench.group_hint": "Split the checked samples to add groups, or select sample rows to add one group.",
+  "group_workbench.group_hint": "Split checked samples to add groups, or add all checked samples as one group.",
   "group_workbench.invalid_dash": "Enter a positive dash length and gap for every pair in “{name}”.",
   "group_workbench.keep_editing": "Keep editing",
   "group_workbench.marker_none_hint": "None hides line markers. Scatter plots use their default marker.",

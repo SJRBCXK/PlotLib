@@ -7,6 +7,7 @@
 """
 from collections.abc import Callable, Sequence
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import matplotlib
@@ -17,6 +18,8 @@ from matplotlib.ticker import Formatter, NullFormatter, NullLocator
 from matplotlib.transforms import Bbox
 
 from ..errors import PlotlibValueError
+from ..files import replacing
+from ..i18n import join
 from ..layouts import LAYOUTS, LayoutPreset, resolve_frame, resolve_legend
 from ..plot_spec import (DEFAULT_BARS, DEFAULT_FRAME, DEFAULT_LEGEND, DEFAULT_LINES, DEFAULT_SCATTER, DEFAULT_TICKS,
                          Appearance, AxesFormatter, BarSpec,
@@ -40,7 +43,7 @@ class MatplotlibFigures(Figures):
     Examples
     --------
     >>> figures = DataPlotter(data).plot(Layer(1, 2), by='sample')
-    >>> figures[0].fig.savefig('S0.png')
+    >>> figures[0].save('S0.png')
     >>> figures.close()
     """
 
@@ -164,6 +167,31 @@ class MatplotlibBackend(ReadOnlyAfterInit):
         关闭已渲染的图，并将其从 pyplot 的图窗列表移除。
         """
         plt.close(drawn.fig)
+
+    def check_save(self, drawn: DrawnFigure, path: Path, *, dpi: float | None, transparent: bool) -> None:
+        """
+        检查 Matplotlib 能不能存这种文件。
+
+        Raises
+        ------
+        ValueError
+            Matplotlib 不支持这种扩展名（``save.figure_suffix``）。
+        """
+        formats = drawn.fig.canvas.get_supported_filetypes()
+        if path.suffix.lower().lstrip('.') not in formats:
+            raise PlotlibValueError('save.figure_suffix', path=path, formats=join([f'.{name}' for name in sorted(formats)]))
+
+    def save(self, drawn: DrawnFigure, path: Path, *, dpi: float | None, transparent: bool) -> None:
+        """
+        把图写成图片，格式按扩展名定；参数已经过 `check_save` 检查。
+
+        *dpi* 省略时用外观里的分辨率，不取图窗当前的 dpi（窗口缩放会改它）。全局的 ``savefig.*`` 设置在保存期间换成
+        Matplotlib 的默认值，同一张图在哪里存出来都一样。
+        """
+        with plt.rc_context({key: value for key, value in matplotlib.rcParamsDefault.items()
+                             if key.startswith('savefig.')}), replacing(path) as temporary:
+            drawn.fig.savefig(temporary, format=path.suffix.lower().lstrip('.'),
+                              dpi=self.appearance.dpi if dpi is None else dpi, transparent=transparent)
 
     @staticmethod
     def collect(drawn: Sequence[DrawnFigure], *, origin: object = None) -> MatplotlibFigures:

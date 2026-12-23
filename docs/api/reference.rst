@@ -62,11 +62,15 @@ API 参考
 数据容器
 --------
 
+``DataSet`` 可用于计算、分组与绘图；``OutputTable`` 用于编辑与导出异构列。两者均支持
+``save()`` 和 ``save_error()``。保存布局与转换示例见 :doc:`data`。
+
 .. autosummary::
    :toctree: generated
    :nosignatures:
 
    DataSet
+   OutputTable
    dataset.Column
    dataset.ColumnList
 
@@ -209,6 +213,9 @@ API 参考
 Plotly 对应 :class:`~plotlib.backends.plotly_backend.PlotlyFigures`。每个 ``DrawnFigure`` 保存原生图形、
 按侧别索引的坐标轴、图层对象引用及渲染参数。Plotly 的翻页结果由 :class:`~plotlib.backends.plotly_backend.PlotlyPages` 表示。
 结果类型的导入路径见下表。使用方式和 1.0 写法的迁移示例见 :doc:`plotting`。
+
+使用 ``DrawnFigure.save()`` 保存单图，``Figures.save()`` 将一批图分别保存到目录，
+``PlotlyPages.save()`` 将翻页结果保存为一个网页。
 
 .. autosummary::
    :toctree: generated

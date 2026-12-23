@@ -11,7 +11,7 @@ from collections import Counter
 from functools import partial
 
 import numpy as np
-from .dataset import DataSet, _is_index
+from .dataset import DataSet, _is_index, _require_dataset
 from .errors import PlotlibTypeError, PlotlibValueError, error_like
 from .style import check_color, check_hatch, check_linestyle, check_marker
 
@@ -222,6 +222,7 @@ class Group():
         TypeError, ValueError
             配置写法不对，信息里带分组名（详见 `_check_group`）。此时 *group_config* 原样不动。
         """
+        _require_dataset(dataset)
         self.dataset = dataset
         # 校验并格式化后的配置：{分组名: {'num': list[int], 其余字段...}}
         self._config: dict[str, dict] = self._write_back(group_config, self._validated(group_config))
@@ -398,6 +399,7 @@ class GroupBuilder:
     """
 
     def __init__(self, dataset: DataSet):
+        _require_dataset(dataset)
         self._dataset = dataset
 
     def natural_order(self, samples: Sequence[int] | None = None) -> list[int]:

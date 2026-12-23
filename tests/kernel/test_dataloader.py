@@ -102,6 +102,19 @@ def test_header_text_kept_as_written(make_dataset, fmt):
     assert ds.data[0, 0] == 1 and np.isnan(ds.data[0, 1])
 
 
+def test_full_precision_numbers_are_exact(tmp_path):
+    """全精度的数逐位读回；哪些写法算数不变：千分位、下划线、全角数字仍是 NaN。"""
+    values = np.random.default_rng(0).standard_normal(2000)
+    values = np.concatenate([values, values * 10. ** np.linspace(-300, 300, 2000), [0.1 + 0.2, 1.7976931348623157e308]])
+    path = tmp_path / 'precise.csv'
+    path.write_text('A,V\n' + ''.join(f',{value!r}\n' for value in values.tolist()), encoding='utf-8')
+    np.testing.assert_array_equal(load_file(path, 2).data[:, 0], values)
+    cells = {' 1.5 ': 1.5, '+3': 3., '1E5': 1e5, 'inf': np.inf, '"1,000"': np.nan, '1_000': np.nan, '１': np.nan,
+             'True': np.nan, 'NA': np.nan}
+    path.write_text('A,V\n' + ''.join(f',{cell}\n' for cell in cells), encoding='utf-8')
+    np.testing.assert_array_equal(load_file(path, 2).data[:, 0], list(cells.values()))
+
+
 def test_empty_sample_name_raises(tmp_path):
     """样品名是空的 → ValueError，指出文件里第几列（从 1 数），不等到绘图时才出错。"""
     path = tmp_path / 'blank.csv'

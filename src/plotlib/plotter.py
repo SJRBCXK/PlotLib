@@ -8,10 +8,11 @@ Plotly 是 `~plotlib.backends.plotly_backend.PlotlyFigures`。绘图器本身不
 """
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol, cast, overload
 
 from .backends import get_backend
-from .dataset import DataSet
+from .dataset import DataSet, _require_dataset
 from .fonts import _default_family
 from .group import Group
 from .errors import PlotlibValueError
@@ -43,6 +44,10 @@ class _Renderer[F: Figures](Protocol):
              figure_formatter: FigureFormatter | None = None) -> DrawnFigure: ...
 
     def close(self, drawn: DrawnFigure) -> None: ...
+
+    def check_save(self, drawn: DrawnFigure, path: Path, *, dpi: float | None, transparent: bool) -> None: ...
+
+    def save(self, drawn: DrawnFigure, path: Path, *, dpi: float | None, transparent: bool) -> None: ...
 
     def collect(self, drawn: Sequence[DrawnFigure], *, origin: object = None) -> F: ...
 
@@ -102,7 +107,7 @@ class DataPlotter[F: Figures = MatplotlibFigures | PlotlyFigures]:
     --------
     >>> plotter = DataPlotter(dataset, channel_x=0, channel_y=1)
     >>> figures = plotter.plot(Layer(neglog_y=True))
-    >>> figures['main'].fig.savefig('all.png')
+    >>> figures['main'].save('all.png', dpi=300)
 
     换成 Plotly 交互图，只改 ``backend``：
 
@@ -253,6 +258,7 @@ class DataPlotter[F: Figures = MatplotlibFigures | PlotlyFigures]:
         Matplotlib 的字体在画图时生效：画完以后再往图上加的文字（如自己调用 ``fig.suptitle``）用的是
         Matplotlib 的全局字体，要显示中文时，请在那段文字上自己指定字体列表。
         """
+        _require_dataset(dataset)
         groups = resolve_groups(groups, dataset)
 
         if lines is not None and lines.color is not None:

@@ -28,7 +28,7 @@ from typing import Any, Literal, overload
 
 import numpy as np
 
-from .dataset import DataSet, _is_index
+from .dataset import DataSet, _is_index, _require_dataset
 from .errors import PlotlibKeyError, PlotlibTypeError, PlotlibValueError, PlotlibWarning
 from .group import Group
 from .i18n import tr
@@ -496,6 +496,8 @@ def points(result: DataSet, source: DataSet) -> dict[tuple[int, int], Points]:
     >>> point.rows.tolist(), point.x.round(2).tolist(), point.y.tolist()
     ([60], [0.6], [1.0])
     """
+    for dataset in (result, source):
+        _require_dataset(dataset)
     source = source.ensure_updated()
     result = result.ensure_updated()
     groups: dict[tuple[int, int], list[int]] = {}

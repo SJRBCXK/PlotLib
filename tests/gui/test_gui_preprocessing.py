@@ -13,6 +13,7 @@ from PySide6.QtGui import QContextMenuEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLineEdit, QMenu, QMessageBox
 
+from plotlib_gui.app import create_application
 from plotlib_gui.i18n import ui_text
 from plotlib_gui.main_window import MainWindow
 from plotlib_gui.panels.collect import CollectWizard
@@ -24,13 +25,15 @@ from plotlib_gui.views import group_planner
 
 @pytest.fixture
 def app():
-    application = QApplication.instance() or QApplication([])
+    application = create_application(["test"])
     yield application
     for widget in QApplication.topLevelWidgets():
         if isinstance(widget, GroupWorkbenchDialog):
             widget.set_dataset(None, "")
-        widget.close()
-        widget.deleteLater()
+        # 对话框和菜单由父窗口销毁，单独删除工具条内部的菜单会留下悬空指针。
+        if widget.parent() is None:
+            widget.close()
+            widget.deleteLater()
     application.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     application.processEvents()
 
@@ -220,6 +223,8 @@ def test_group_workbench_save_carries_the_bound_or_new_scheme(app, make_dataset)
     dialog.set_scheme(None)
     assert dialog._source.text() == f"Runs · {ui_text('group_scheme.new')}"
     dialog.set_groups({})
+    assert dialog._checked_samples() == []
+    dialog._set_checked(True)
     dialog._apply_grouping.click()
     saves = []
     dialog.save_scheme_requested.connect(lambda *args: saves.append(args))
@@ -240,6 +245,30 @@ def test_group_workbench_save_carries_the_bound_or_new_scheme(app, make_dataset)
     dialog._submit.click()
     assert saves[-1][:2] == (14, "改名后的方案")
     assert list(saves[-1][2]) == ["Control"]
+
+
+def test_workbench_add_group_releases_checks_and_highlights_members(app, make_dataset):
+    """连续按勾选添加组：保留刚添加的成员选区，不带入下一次勾选。"""
+    dialog = GroupWorkbenchDialog()
+    dataset = make_dataset(["V"], {f"S{i}": [[float(i)]] for i in range(4)})
+    dialog.set_dataset(14, "Runs")
+    dialog.set_samples([{"id": i, "name": f"S{i}"} for i in range(4)])
+    dialog.set_group_planner(group_planner(dataset))
+    dialog.set_groups({})
+    assert dialog._checked_samples() == []
+    assert not dialog._add_group.isEnabled()
+
+    for members in ([0, 2], [1, 3]):
+        dialog._check_samples(members)
+        dialog._add_group.click()
+        assert dialog._checked_samples() == []
+        assert {dialog._sample_id(item) for item in dialog._sample_list.selectedItems()} == set(members)
+        assert not dialog._add_group.isEnabled()
+
+    saves = []
+    dialog.save_scheme_requested.connect(lambda *args: saves.append(args))
+    dialog._submit.click()
+    assert [options["num"] for options in saves[0][2].values()] == [[0, 2], [1, 3]]
 
 
 def test_group_workbench_edits_the_complete_ordered_draft(app, make_dataset, monkeypatch):
@@ -385,6 +414,7 @@ def test_reorder_sample_context_and_space_apply_to_all_selected_in_list_order(ap
     for dialog in (ReorderDialog(), GroupWorkbenchDialog()):
         dialog.set_dataset(14, "Runs")
         dialog.set_samples([{"id": sample, "name": f"S{sample}"} for sample in (9, 2, 7, 11)])
+        dialog._set_checked(True)
         dialog.set_natural_order([7, 11, 9, 2])
         dialog._sort.click()
         dialog.set_preview_source(

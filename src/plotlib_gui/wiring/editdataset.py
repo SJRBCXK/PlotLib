@@ -1,19 +1,23 @@
 """数据集工作台的窗口绑定、草稿操作、保存与关闭确认。
 
 冻结步骤、表格快照和撤销重做由 `~plotlib_gui.editdataset.DatasetDraft` 管理，面板通过普通载荷显示工作表。
-只有保存成功时才向 Session 登记派生数据集。
+只有保存成功时才向 Session 登记派生数据集。草稿可以转成输出表，只用于导出；写文件由总装传入的回调完成。
 """
 
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
-from typing import cast
+from typing import cast, Protocol
 
+import numpy as np
 from PySide6.QtCore import QObject, Qt
+from PySide6.QtWidgets import QWidget
 
+from plotlib.dataset import DataSet
 from plotlib.editdataset import TableData, to_table
 from plotlib.errors import PlotlibError
-from plotlib_gui.editdataset import DatasetDraft
+from plotlib.output_table import OutputTable
+from plotlib_gui.editdataset import DatasetDraft, TableType
 from plotlib_gui.errors import DesktopError
 from plotlib_gui.forms import edit_step
 from plotlib_gui.i18n import ui_text
@@ -21,11 +25,23 @@ from plotlib_gui.main_window import MainWindow
 from plotlib_gui.panels.editdataset import EditDatasetDialog
 from plotlib_gui.records import EditPreview
 from plotlib_gui.session import Session
-from plotlib_gui.view_types import EditFormValues
+from plotlib_gui.view_types import EditFormValues, EditTableType
 from plotlib_gui.views import (
-    edit_draft_state, edit_operation_items, edit_result_values, edit_table_error_values, workbench_table_values,
+    edit_draft_state, edit_operation_items, edit_result_values, edit_table_error_values, title_issue_values,
+    workbench_table_values,
 )
 from .common import bring_up, WiringPart
+
+
+class ExportData(Protocol):
+    """打开数据导出对话框的回调，见 `~plotlib_gui.wiring.export.ExportWiring.open_data`。"""
+
+    def __call__(self, parent: QWidget, dataset: DataSet, table_type: EditTableType, name: str, dataset_id: int, *,
+                 visible: list[int] | None = None, exported: Callable[[], None] | None = None) -> None: ...
+
+
+class _KeepEditing(Exception):
+    """问是否转成输出表时选了「继续编辑」：这一步不做，也不算失败。"""
 
 
 @dataclass
@@ -40,11 +56,14 @@ class _Bench:
         窗口的草稿；没有时窗口是干净的只读预览，可以被查看数值的入口复用。
     processing : bool
         处理区是否展开。
+    exported : DataSet or None
+        最近一次整表导出的数据；关窗时输出表和它一样就不用再问。
     """
 
     dataset_id: int | None = None
     draft: DatasetDraft | None = None
     processing: bool = False
+    exported: DataSet | None = None
 
 
 class EditDatasetWiring(WiringPart):
@@ -54,10 +73,16 @@ class EditDatasetWiring(WiringPart):
     没有草稿的窗口是干净的，跟着目录刷新，可以被查看数值的入口复用；有草稿的窗口固定绑定，草稿只读 Session，
     保存时才登记子数据集。界面的「解锁」就是草稿的表格编辑期（``draft.locked``），「锁定」是提交这轮改格。
     点结果候选随每次操作的回填更新，目录变化时不主动刷新（回填会重建表单，清掉填了一半的条件）。
+
+    Parameters
+    ----------
+    export_data : callable
+        打开数据导出对话框。
     """
 
-    def __init__(self, session: Session, window: MainWindow, parent: QObject):
+    def __init__(self, session: Session, window: MainWindow, parent: QObject, *, export_data: ExportData):
         super().__init__(session, window, parent)
+        self._export_data = export_data
         self._benches: dict[EditDatasetDialog, _Bench] = {}     # 开着的工作台 → 显示的数据集、草稿和处理区
         # 目录的双击和右键菜单带着那一行的编号，只按这个编号做；菜单栏和顶栏的入口按目录的当前选择
         window.dataset_list.preview_requested.connect(self.open_view)
@@ -132,6 +157,8 @@ class EditDatasetWiring(WiringPart):
         dialog.processing_closed.connect(partial(self._close_processing, dialog))
         dialog.copy_table_requested.connect(partial(self._copy_table, dialog))
         dialog.save_requested.connect(partial(self._save_edit, dialog))
+        dialog.convert_requested.connect(partial(self._convert, dialog))
+        dialog.export_requested.connect(partial(self._open_export, dialog))
         dialog.close_requested.connect(partial(self._close_edit, dialog))
         dialog.finished.connect(lambda _result: self._benches.pop(dialog, None))
         return dialog
@@ -214,40 +241,63 @@ class EditDatasetWiring(WiringPart):
         if self._run_edit(dialog, DatasetDraft.cancel_table_edit):
             self._release_draft(dialog)
 
-    def _commit_table(self, dialog: EditDatasetDialog, *, refresh: bool = True) -> bool:
+    def _commit_table(self, dialog: EditDatasetDialog, *, refresh: bool = True, relax: bool = True,
+                      as_output: bool = False) -> bool:
         """
         解锁时做别的动作之前先收尾这轮表格编辑：有改格就提交（校验不过返回假），没改就放弃空编辑。
 
         *refresh* 为假时放弃空编辑不回填窗口（处理、撤销、重做用）：草稿历史没变，接下来的动作做完会一起回填，
         动作失败后窗口重新解锁；这样失败时表单还是用户刚填的值，改了可以直接再提交。保存、关窗照常回填。
+        *relax*、*as_output* 见 `_finish_table_edit`。
         """
         draft = self._benches[dialog].draft
         if draft is None or not draft.locked:
             return True
         if dialog.table_changed():
             table = dialog.table_value()
-            return table is not None and self._finish_table_edit(dialog, table)
+            return table is not None and self._finish_table_edit(dialog, table, relax=relax, as_output=as_output)
         if refresh:
             return self._run_edit(dialog, DatasetDraft.cancel_table_edit)
         draft.cancel_table_edit()
         return True
 
-    def _step_edit(self, dialog: EditDatasetDialog, act: Callable[[DatasetDraft], EditPreview]) -> None:
-        """应用、撤销、重做：解锁时先收尾表格编辑（提交校验不过就不做），做完再重新解锁；动作失败弹窗，
-        已提交的改格保留，照样重新解锁。没改格时失败不回填草稿，表单保留用户刚填的值。"""
+    def _step_edit(self, dialog: EditDatasetDialog, act: Callable[[DatasetDraft], EditPreview], *,
+                   as_output: bool = False) -> None:
+        """应用、撤销、重做、转换：解锁时先收尾表格编辑（提交校验不过就不做），做完再重新解锁；动作失败弹窗，
+        已提交的改格保留，照样重新解锁。没改格时失败不回填草稿，表单保留用户刚填的值。
+        *as_output* 为真时这轮改格直接按输出表提交。"""
         draft = self._ensure_draft(dialog)
         if draft is None:
             return
         unlocked = draft.locked
-        if not self._commit_table(dialog, refresh=False):
+        if not self._commit_table(dialog, refresh=False, as_output=as_output):
             return
         self._run_edit(dialog, act)
         if unlocked:
             self._unlock(dialog)
 
     def _apply_edit(self, dialog: EditDatasetDialog, values: EditFormValues) -> None:
-        """表单值（工作台口径：行号从 1 数、两头都含）换成步骤再应用；表单写错和应用失败一样报「数据集处理失败」。"""
-        self._step_edit(dialog, lambda draft: draft.apply(edit_step(values)))
+        """表单值（工作台口径：行号从 1 数、两头都含）换成步骤再应用；表单写错和应用失败一样报「数据集处理失败」。
+
+        只因为同一通道的标题不一致而失败时，先问要不要转成输出表继续；不转就什么都不做，也不弹失败。
+        """
+        def act(draft: DatasetDraft) -> EditPreview:
+            step = edit_step(values)
+            try:
+                return draft.apply(step)
+            except PlotlibError:
+                issue = draft.output_issue(step)
+                if issue is None:
+                    raise
+                if not dialog.confirm_output(title_issue_values(issue)):
+                    raise _KeepEditing from None
+                return draft.apply(step, as_output=True)
+
+        self._step_edit(dialog, act)
+
+    def _convert(self, dialog: EditDatasetDialog, to: str) -> None:
+        """顶部的转换入口。转成输出表时，待提交的改格标题不一致也能一起提交；转回数据集时标题对不上就报失败。"""
+        self._step_edit(dialog, lambda draft: draft.convert(cast(TableType, to)), as_output=to == 'output')
 
     def _redo_edit(self, dialog: EditDatasetDialog) -> None:
         """重做；解锁且有待提交的改格时不做：提交会记成新步骤，把要重做的分支丢掉（窗口也禁用了这个按钮）。"""
@@ -264,6 +314,8 @@ class EditDatasetWiring(WiringPart):
         dialog.set_busy(True)
         try:
             preview = act(draft)
+        except _KeepEditing:
+            return False
         except Exception as exc:
             self._report_failure('error.editdataset_failed', exc)
             return False
@@ -272,15 +324,26 @@ class EditDatasetWiring(WiringPart):
         self._show_draft(dialog, preview)
         return True
 
-    def _finish_table_edit(self, dialog: EditDatasetDialog, table: object) -> bool:
+    def _finish_table_edit(self, dialog: EditDatasetDialog, table: object, *, relax: bool = True,
+                           as_output: bool = False) -> bool:
         """交回编辑后的表（``TableData`` 或制表符文本）。校验不过时不弹窗：报错（工作台文字）换成坐标交给表格，
-        草稿仍在表格编辑期，用户接着改；其他异常照常报失败。返回是否已提交。"""
+        草稿仍在表格编辑期，用户接着改；其他异常照常报失败。返回是否已提交。
+
+        只因为标题不一致而不过时，*relax* 为真就先问要不要转成输出表继续（保存时不问，输出表不能登记）；
+        *as_output* 为真时不问，直接按输出表提交。"""
         draft = self._benches[dialog].draft
         if draft is None:
             return False
+        content = cast(TableData | str, table)
         dialog.set_busy(True)
         try:
-            preview = draft.finish_table_edit(cast(TableData | str, table))
+            try:
+                preview = draft.finish_table_edit(content, as_output=as_output)
+            except PlotlibError:
+                issue = draft.output_issue(content) if relax else None
+                if issue is None or not dialog.confirm_output(title_issue_values(issue)):
+                    raise
+                preview = draft.finish_table_edit(content, as_output=True)
         except (PlotlibError, DesktopError) as exc:
             dialog.set_table_error(edit_table_error_values(exc))
             return False
@@ -304,24 +367,28 @@ class EditDatasetWiring(WiringPart):
             dataset = entry.dataset
         dialog.set_clipboard_text(to_table(dataset))
 
+    def _base_name(self, draft: DatasetDraft) -> str:
+        """底数据集现在的名字：改过名就用新名，已经删掉时用建草稿时的名字。"""
+        entry = self._session.datasets.get(draft.base_id)
+        return entry.name if entry is not None else draft.base_name
+
     def _save_edit(self, dialog: EditDatasetDialog) -> bool:
         """保存成子数据集（名字、来源说明跟界面语言；底数据集删了也能存），成功后关窗、设为当前。返回是否保存了。
 
         解锁时先收尾表格编辑（提交校验不过就不存）；保存失败时弹窗，原来解锁的重新解锁。
+        输出表保存时自动转回数据集，标题对不上算保存失败。
         """
         draft = self._benches[dialog].draft
         if draft is None:
             return False
         unlocked = draft.locked
-        if not self._commit_table(dialog):
+        if not self._commit_table(dialog, relax=False):
             return False
         dialog.set_busy(True)
         try:
-            entry = self._session.datasets.get(draft.base_id)
-            name = entry.name if entry is not None else draft.base_name        # 底数据集改过名就用新名
             dataset_id = self._session.add_edited_dataset(
                 draft.base_id, draft.base, draft.steps_to_save(),
-                name=ui_text('editdataset.dataset_name', name=name),
+                name=ui_text('editdataset.dataset_name', name=self._base_name(draft)),
                 description=ui_text('editdataset.source_description'))
         except Exception as exc:
             self._report_failure('error.editdataset_failed', exc)
@@ -335,6 +402,46 @@ class EditDatasetWiring(WiringPart):
         self._report_success(ui_text('status.dataset_edited', name=self._session.entry(dataset_id).name))
         return True
 
+    def _shown_table(self, dialog: EditDatasetDialog) -> tuple[DataSet, EditTableType] | None:
+        """
+        获取工作台当前整表的临时快照及声明的表类型，供只读导出和关闭保护比较。
+
+        快照包含通过表格解析的未提交格编辑，保持草稿、编辑状态和历史。
+        解析失败时交由工作表定位错误并返回 None；工作台已经清空时同样返回 None。
+        """
+        bench = self._benches[dialog]
+        draft = bench.draft
+        if draft is None:
+            entry = self._session.datasets.get(bench.dataset_id) if bench.dataset_id is not None else None
+            return None if entry is None else (entry.dataset, 'dataset')
+        if not (draft.locked and dialog.table_changed()):
+            return draft.current, draft.table_type
+        content = dialog.table_value()
+        if content is None:
+            return None
+        try:
+            table = OutputTable.from_table(content) if isinstance(content, str) else OutputTable.from_table_data(content)
+        except PlotlibError as exc:
+            dialog.set_table_error(edit_table_error_values(exc))
+            return None
+        return table, draft.table_type
+
+    def _open_export(self, dialog: EditDatasetDialog) -> None:
+        """底栏「导出数据…」：导出窗口里现在的表，工作台留着。整表导出成功后记下，关窗时没再改就不问。"""
+        shown = self._shown_table(dialog)
+        if shown is None:
+            return
+        table, table_type = shown
+        bench = self._benches[dialog]
+        dataset_id = cast(int, bench.dataset_id)
+        name = self._base_name(bench.draft) if bench.draft is not None else self._dataset_label(dataset_id)
+
+        def exported() -> None:
+            bench.exported = table
+
+        self._export_data(dialog, table, table_type, name, dataset_id, visible=dialog.visible_columns(),
+                          exported=exported)
+
     def _close_edit(self, dialog: EditDatasetDialog) -> bool:
         """窗口要关，返回是否关了。没有草稿、或草稿和表格都没改动时直接关（解锁中先放弃空编辑）；有改动时由窗口问三选一：
 
@@ -342,19 +449,25 @@ class EditDatasetWiring(WiringPart):
         - 「不保存」：解锁中先放弃编辑，再关；
         - 「保存」：表格有改动时先提交表格编辑（校验不过留在窗口、报错交给表格），表格没改动时先放弃空编辑，
           然后保存，保存成功才关。提交后草稿其实没变（改了又改回去）时直接关。
+
+        输出表不能登记，「保存」换成「导出…」：打开导出对话框，窗口留着；整表导出过、之后没再改时直接关，不问。
         """
         draft = self._benches[dialog].draft
         if draft is None:
             dialog.close_confirmed()
             return True
         table_changed = draft.locked and dialog.table_changed()
-        if draft.dirty or table_changed:
+        output = draft.table_type == 'output'
+        if (draft.dirty or table_changed) and not (output and self._is_exported(dialog)):
             bring_up(dialog)                       # 退出程序时逐个问，先把这个窗口提到最前
-            choice = dialog.confirm_close(True)
+            choice = dialog.confirm_close(not output, output)
             if choice == 'keep':
                 return False
+            if choice == 'export':
+                self._open_export(dialog)
+                return False
             if choice == 'save':
-                if not self._commit_table(dialog):
+                if not self._commit_table(dialog, relax=False):
                     return False
                 if draft.dirty:
                     return self._save_edit(dialog)
@@ -363,6 +476,20 @@ class EditDatasetWiring(WiringPart):
         dialog.close_confirmed()
         return True
 
+    def _is_exported(self, dialog: EditDatasetDialog) -> bool:
+        """窗口里现在的表和最近一次整表导出的一样。按内容比，改了又改回去也算没改。"""
+        exported = self._benches[dialog].exported
+        if exported is None:
+            return False
+        shown = self._shown_table(dialog)
+        return shown is not None and _same_table(shown[0], exported)
+
     def close_all(self) -> bool:
-        """退出程序前按打开顺序关工作台窗口，有改动的逐个问；任一个选「继续编辑」或保存失败就停下，返回能否退出。"""
+        """退出程序前按打开顺序关工作台窗口，有改动的逐个问；任一个选「继续编辑」「导出…」或保存失败就停下，返回能否退出。"""
         return all(self._close_edit(dialog) for dialog in list(self._benches) if dialog in self._benches)
+
+
+def _same_table(first: DataSet, second: DataSet) -> bool:
+    """写成文件是否一样：样品号、名字、标题和数值都相同，缺测算相同。"""
+    return ((first.sample_idx, first.names, first.units) == (second.sample_idx, second.names, second.units)
+            and np.array_equal(first.data, second.data, equal_nan=True))

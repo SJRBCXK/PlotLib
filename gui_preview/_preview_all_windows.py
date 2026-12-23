@@ -44,7 +44,7 @@ from plotlib_gui.panels.feedback import ErrorDialog
 from plotlib_gui.panels.figure_edit import FigureEditDialog
 from plotlib_gui.panels.dash_pattern import DashPatternField
 from plotlib_gui.panels.figure_window import FigureWindow
-from plotlib_gui.panels.file_dialogs import ExportDialog, ImportDialog
+from plotlib_gui.panels.file_dialogs import DataExportDialog, ExportDialog, ImportDialog
 from plotlib_gui.panels.plot_style_dialog import PlotStyleDialog
 from plotlib_gui.panels.reorder import GroupWorkbenchDialog, ReorderDialog
 from plotlib_gui.theme.qt_theme import make_label
@@ -85,8 +85,13 @@ _PREVIEWS = (
     ("dataset-workbench-edit", "dataset-workbench-edit", EditDatasetDialog),
     ("dataset-workbench-filtered", "dataset-workbench-filtered", EditDatasetDialog),
     ("dataset-workbench-processing", "dataset-workbench-processing", EditDatasetDialog),
+    ("data-output-workbench", "data-output-workbench", EditDatasetDialog),
+    ("data-export", "data-export", DataExportDialog),
+    ("data-export-output", "data-export-output", DataExportDialog),
+    ("data-export-invalid", "data-export-invalid", DataExportDialog),
     ("export", "export-png", ExportDialog),
     ("export-plotly", "export-html-batch", ExportDialog),
+    ("export-mixed", "export-mixed-selection", ExportDialog),
     ("error-details", "error-details", ErrorDialog),
     ("results-hidden", "figure-hidden", None),
     ("derive", "derive-samples", ReorderDialog),
@@ -656,11 +661,11 @@ def _render_previews(app: QApplication, output: Path, *, compact: bool, scale: i
             elif compact and state in ("compute-formula", "compute-formula-rows", "compute-error", "compute-filter",
                                        "compute-gaps", "compute-slice", "compute-resample", "onset", "data-preview", "edit-dataset", "edit-dataset-table",
                                        "dataset-workbench", "dataset-workbench-edit", "dataset-workbench-filtered",
-                                       "dataset-workbench-processing"):
+                                       "dataset-workbench-processing", "data-output-workbench"):
                 widget.resize(widget.minimumSize())
             elif compact and state in ("appearance", "derive", "collect", "error-details", "group-workbench",
                                        "edit-batch", "edit-bar-batch", "edit-figure", "edit-bar-figure",
-                                       "compute-operation", "compute-checklist"):
+                                       "compute-operation", "compute-checklist", "data-export", "data-export-output", "data-export-invalid"):
                 widget.resize(widget.minimumSizeHint().expandedTo(widget.minimumSize()))
             capture(name, widget)
             _capture_variants(window, state, capture)

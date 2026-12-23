@@ -417,7 +417,7 @@ def test_window_badge_default_size_and_menu_actions(area):
     - 批号徽标按窗口所属批次给（``[B3] 图名``），原位换图后还在；
     - 建窗后记下默认尺寸：放大后「还原大小」回到打开时的尺寸；
     - 接线给的「定位编辑」大类交到窗口上，选一项时转发 ``edit_section_requested(键, 大类)``；
-    - 右键「隐藏窗口」由图窗管理自己隐藏；「导出此图」没接（等 D05），不可用。
+    - 右键「隐藏窗口」由图窗管理自己隐藏；「导出图形」转发 ``export_requested(键)``。
     """
     from plotlib_gui.i18n import ui_text
 
@@ -438,7 +438,10 @@ def test_window_badge_default_size_and_menu_actions(area):
     assert window._edit_sections == ('page', 'axes')
     window.edit_section_requested.emit(window._window_id, 'axes')     # 右键「定位编辑 ▸ 坐标轴」（菜单本身归面板测试）
     assert sections == [((3, 0), 'axes')]
-    assert not menu_action(window, ui_text('result.export_figure')).isEnabled()
+    exported = []
+    figures.export_requested.connect(exported.append)
+    menu_action(window, ui_text('result.export_figure')).trigger()
+    assert exported == [(3, 0)]
     menu_action(window, ui_text('result.hide_window')).trigger()
     assert figures.states() == {(3, 0): 'hidden'}
 

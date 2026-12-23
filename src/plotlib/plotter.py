@@ -213,6 +213,8 @@ class DataPlotter[F: Figures = MatplotlibFigures | PlotlyFigures]:
             渲染器逐个字形按顺序查找，显式设置时使用指定的顺序和字体。
             为 ``None`` 时采用 Arial，并在候选中找到已安装的常见中文字体时将其放在后面。
             可用的字体族见 `~plotlib.available_fonts`。
+            Matplotlib 的文字里中文和 ``$…$`` 数学式混写时，这段文字改为优先用写得全的字体，
+            同一段里 ``$`` 外面的英文和数字也用它。绘图之后再加的文字不处理，需自己指定中文字体。
         font_size : int, default: 22
             字号（磅）。
         font_weight : str, default: 'bold'

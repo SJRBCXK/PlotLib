@@ -19,14 +19,14 @@ from PySide6.QtWidgets import (
 from plotlib import TableData
 from plotlib_gui.i18n import ui_text
 from plotlib_gui.panels.data_views import _CheckFilterButton
-from plotlib_gui.panels.edit_table import EditTablePanel
+from plotlib_gui.panels.edit_table import EditTablePanel, channel_title_badges
 from plotlib_gui.panels.form_fields import ChoiceField, IntegerField, NumberField
 from plotlib_gui.panels.plot_style_dialog import scroll_plot_options
 from plotlib_gui.theme.item_badge import BADGE_LABEL_ROLE, BadgeLabel, BadgeRowDelegate
-from plotlib_gui.theme.qt_theme import ElidedLabel, FormGrid, make_action_button, make_dialog_footer, make_label, make_panel, plain_tooltip
+from plotlib_gui.theme.qt_theme import ElidedLabel, FormGrid, make_action_button, make_dialog_footer, make_input_row, make_label, make_panel, plain_tooltip
 from plotlib_gui.view_types import (
     EditCloseChoice, EditDraftState, EditOperationItem, EditParameterItem, EditParameterValue,
-    EditPointSourceItem, EditResultValues, EditRowBound, EditTableErrorValues, OperationEditValues, WorkbenchTableValues,
+    EditPointSourceItem, EditResultValues, EditRowBound, EditTableErrorValues, EditTitleIssueValues, OperationEditValues, WorkbenchTableValues,
 )
 
 def _filter[Key: Hashable](choices: dict[Key, BadgeLabel], *, samples: bool = False, all_selected: bool = False):
@@ -149,7 +149,7 @@ class _OrderedChoice(QWidget):
             label = values[key]
             item = QListWidgetItem(label.text)
             item.setData(BADGE_LABEL_ROLE, label)
-            item.setToolTip(plain_tooltip(label.text))
+            item.setToolTip(plain_tooltip(label.tooltip or label.text))
             item.setData(Qt.ItemDataRole.UserRole, key)
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsDragEnabled)
             item.setCheckState(Qt.CheckState.Checked if key in chosen else Qt.CheckState.Unchecked)
@@ -278,9 +278,13 @@ class _RegisteredOperationFields(QWidget):
         self._parameters = operation["parameters"]
         self._fields: dict[str, QWidget] = {}
         self._choice_counts: dict[str, int] = {}
-        self._mappings: dict[str, dict[int, tuple[str, QLineEdit]]] = {}
+        self._mappings: dict[str, dict[int, tuple[str, QLineEdit, QCheckBox | None]]] = {}
         self._samples = {item["id"]: BadgeLabel(str(item["id"]), item["name"]) for item in state["samples"]}
         self._channels = {item["id"]: BadgeLabel(f'c{item["id"]}', item["unit"]) for item in state["channels"]}
+        title_items = state["channel_titles"]
+        if state["table_type"] == "output" and title_items:
+            self._channels = channel_title_badges(title_items)
+        self._mixed_channels = {item["id"] for item in title_items if len(item["titles"]) > 1}
         self._length = next((parameter for parameter in self._parameters if parameter["type"] == "length"), None)
         self.form = FormGrid()
         layout = QVBoxLayout(self)
@@ -316,13 +320,26 @@ class _RegisteredOperationFields(QWidget):
     def _add_mapping(self, parameter: EditParameterItem):
         choices = self._channels if parameter["type"] == "channel_texts" else self._samples
         default = parameter.get("default")
-        mapping: dict[int, tuple[str, QLineEdit]] = {}
+        mapping: dict[int, tuple[str, QLineEdit, QCheckBox | None]] = {}
         for key, label in choices.items():
             text = cast(dict[int, str], default).get(key, label.name) if isinstance(default, dict) else label.name
             field = QLineEdit(str(text))
-            field.setToolTip(plain_tooltip(label.name))
-            self.form.add_row(label.number, field)
-            mapping[key] = label.name, field
+            field.setToolTip(plain_tooltip(label.tooltip or label.name))
+            unify = None
+            if parameter["type"] == "channel_texts" and key in self._mixed_channels:
+                unify = QCheckBox(ui_text("editdataset.unify_title"))
+                initial = isinstance(default, dict) and key in default
+                field.setText(str(text) if initial else "")
+                field.setPlaceholderText(ui_text("editdataset.keep_titles"))
+                field.setEnabled(initial)
+                unify.setChecked(initial)
+                unify.setToolTip(plain_tooltip(label.tooltip or label.name))
+                unify.toggled.connect(field.setEnabled)
+                unify.toggled.connect(self.changed)
+                self.form.add_row(label.number, make_input_row((unify, 0), (field, 1)))
+            else:
+                self.form.add_row(label.number, field)
+            mapping[key] = label.name, field, unify
             field.textChanged.connect(self.changed)
         self._mappings[parameter["name"]] = mapping
 
@@ -408,6 +425,11 @@ class _RegisteredOperationFields(QWidget):
                                           f"editdataset.choice_{name}_{value}")
                 choices.append((label, value))
         field = ChoiceField(choices)
+        if kind in ("channel", "x"):
+            for key, label in self._channels.items():
+                index = field.findData(key)
+                if index >= 0 and label.tooltip:
+                    field.setItemData(index, plain_tooltip(label.tooltip), Qt.ItemDataRole.ToolTipRole)
         if "default" in parameter:
             field.set_value(parameter["default"])
         field.currentIndexChanged.connect(self.changed)
@@ -452,7 +474,8 @@ class _RegisteredOperationFields(QWidget):
             elif isinstance(field, QLineEdit):
                 params[name] = None if parameter["optional"] and not field.text() else field.text()
             elif name in self._mappings:
-                mapping = {key: widget.text() for key, (original, widget) in self._mappings[name].items() if widget.text() != original}
+                mapping = {key: widget.text() for key, (original, widget, unify) in self._mappings[name].items()
+                           if (unify.isChecked() if unify is not None else widget.text() != original)}
                 if not mapping and not parameter["optional"]:
                     return None
                 params[name] = mapping or None
@@ -496,6 +519,8 @@ class EditDatasetDialog(QDialog):
     table_finish_requested = Signal(object)
     table_cancel_requested = Signal()
     save_requested = Signal()
+    convert_requested = Signal(str)
+    export_requested = Signal()
     close_requested = Signal()
     processing_requested = Signal()
     processing_closed = Signal()
@@ -523,10 +548,15 @@ class EditDatasetDialog(QDialog):
         self._source.setObjectName("dataPreviewName")
         self._source.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self._status = make_label("", "status")
+        self._table_type_label = make_label("", "status")
+        self._convert = make_action_button(ui_text("editdataset.convert_to_output"), compact=True)
+        self._convert.clicked.connect(self._request_conversion)
         heading = QHBoxLayout()
         heading.addWidget(make_label(ui_text("editdataset.workbench"), "heading"))
         heading.addStretch(1)
         heading.addWidget(self._source, 2)
+        heading.addWidget(self._table_type_label)
+        heading.addWidget(self._convert)
         heading.addWidget(self._status)
 
         self._operation = ChoiceField()
@@ -594,6 +624,11 @@ class EditDatasetDialog(QDialog):
         self._close = make_action_button(ui_text("common.close"))
         self._edit = make_action_button(ui_text("editdataset.workbench_unlock"))
         self._save = make_action_button(ui_text("editdataset.save"), primary=True)
+        self._export = make_action_button(ui_text("catalog.export_data"))
+        self._output_notice = ElidedLabel()
+        self._output_notice.setProperty("role", "status")
+        self._locate_issue = make_action_button(ui_text("editdataset.locate_title_issue"), compact=True)
+        self._locate_issue.clicked.connect(self._locate_title_issue)
         self._cancel = make_action_button(ui_text("editdataset.workbench_discard_edit"))
         self._finish = make_action_button(ui_text("editdataset.workbench_lock"))
         self._finish.setProperty("active", True)
@@ -605,11 +640,13 @@ class EditDatasetDialog(QDialog):
         self._close.clicked.connect(self.close_requested.emit)
         self._edit.clicked.connect(self._request_unlock)
         self._save.clicked.connect(self.save_requested.emit)
+        self._export.clicked.connect(self.export_requested.emit)
         self._cancel.clicked.connect(self.table_cancel_requested.emit)
         self._finish.clicked.connect(self._finish_table)
         footer, actions = make_dialog_footer()
-        actions.addStretch(1)
-        for button in (self._cancel, self._close, self._save):
+        actions.addWidget(self._output_notice, 1)
+        actions.addWidget(self._locate_issue)
+        for button in (self._cancel, self._close, self._export, self._save):
             actions.addWidget(button)
 
         layout = QVBoxLayout(self)
@@ -716,6 +753,36 @@ class EditDatasetDialog(QDialog):
         self._editor.set_error(error)
         self._sync_buttons()
 
+    def visible_columns(self) -> list[int] | None:
+        """返回筛选后的实际可见物理列，整表可见时返回 None。"""
+        return self._editor.visible_columns()
+
+    def _request_conversion(self):
+        table_type = self._state["table_type"] if self._state is not None else "dataset"
+        self.convert_requested.emit("dataset" if table_type == "output" else "output")
+
+    def _locate_title_issue(self):
+        if self._state is not None and (issue := self._state["title_issue"]) is not None:
+            self._editor.set_error({"key": "dataset.unit_mismatch", "message": issue["message"],
+                                    "field": "unit", "row": None, "column": issue["column"]})
+
+    def confirm_output(self, issue: EditTitleIssueValues) -> bool:
+        """确认是否将标题冲突的本轮操作作为输出表继续，默认继续编辑。"""
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle(ui_text("editdataset.confirm_output_title"))
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setText(ui_text("editdataset.confirm_output_prompt", message=issue["message"]))
+        convert = dialog.addButton(ui_text("editdataset.confirm_output_continue"), QMessageBox.ButtonRole.AcceptRole)
+        keep = dialog.addButton(ui_text("editdataset.confirm_output_keep"), QMessageBox.ButtonRole.RejectRole)
+        convert.setProperty("variant", "primary")
+        keep.setProperty("variant", "neutral")
+        dialog.setDefaultButton(keep)
+        dialog.setEscapeButton(keep)
+        dialog.exec()
+        confirmed = dialog.clickedButton() is convert
+        dialog.deleteLater()
+        return confirmed
+
     def table_changed(self) -> bool:
         """先提交当前输入框中的文本，再判断本轮表格是否发生有效修改。"""
         self._editor.commit_editor()
@@ -728,13 +795,15 @@ class EditDatasetDialog(QDialog):
         self._editor.commit_editor()
         return self._editor.model.table_value()
 
-    def _close_confirmation(self, can_save: bool) -> QMessageBox:
+    def _close_confirmation(self, can_save: bool, can_export: bool = False) -> QMessageBox:
         dialog = QMessageBox(self)
         dialog.setWindowTitle(ui_text("editdataset.workbench"))
         dialog.setTextFormat(Qt.TextFormat.PlainText)
-        dialog.setText(ui_text("editdataset.close_prompt"))
+        dialog.setText(ui_text("editdataset.close_output_prompt" if can_export else "editdataset.close_prompt"))
         if can_save:
             dialog.addButton(ui_text("editdataset.close_save"), QMessageBox.ButtonRole.AcceptRole)
+        if can_export:
+            dialog.addButton(ui_text("editdataset.close_export"), QMessageBox.ButtonRole.YesRole)
         discard = dialog.addButton(ui_text("editdataset.close_discard"), QMessageBox.ButtonRole.DestructiveRole)
         keep = dialog.addButton(ui_text("editdataset.close_keep"), QMessageBox.ButtonRole.RejectRole)
         discard.setProperty("variant", "danger")
@@ -750,15 +819,17 @@ class EditDatasetDialog(QDialog):
         dialog.setEscapeButton(keep)
         return dialog
 
-    def confirm_close(self, can_save: bool) -> EditCloseChoice:
+    def confirm_close(self, can_save: bool, can_export: bool = False) -> EditCloseChoice:
         """询问未保存改动的处置方式，由接线执行保存或关闭。"""
-        dialog = self._close_confirmation(can_save)
+        dialog = self._close_confirmation(can_save, can_export)
         dialog.exec()
         clicked = dialog.clickedButton()
         role = dialog.buttonRole(clicked) if clicked is not None else QMessageBox.ButtonRole.RejectRole
         dialog.deleteLater()
         if role == QMessageBox.ButtonRole.AcceptRole:
             return "save"
+        if role == QMessageBox.ButtonRole.YesRole:
+            return "export"
         if role == QMessageBox.ButtonRole.DestructiveRole:
             return "discard"
         return "keep"
@@ -842,7 +913,39 @@ class EditDatasetDialog(QDialog):
         self._edit.setVisible(not self._editing)
         self._edit.setEnabled(available and self._editor._preview_model is not None)
         self._save.show()
-        self._save.setEnabled(available and (pending or bool(state and state["dirty"])))
+        output = state is not None and state["table_type"] == "output"
+        issue = state["title_issue"] if state is not None else None
+        # 未提交的改格可能已解决标题冲突，允许接线先提交再校验严格资格。
+        blocking_issue = issue if not pending else None
+        issue_tooltip = plain_tooltip(blocking_issue["message"]) if blocking_issue is not None else ""
+        has_table = self._editor._active_model is not None
+        self._save.setEnabled(available and blocking_issue is None and (pending or bool(state and state["dirty"])))
+        self._save.setToolTip(issue_tooltip)
+        self._table_type_label.setText(ui_text("editdataset.table_type_output" if output else "editdataset.table_type_dataset"))
+        self._table_type_label.setVisible(has_table)
+        self._convert.setText(ui_text("editdataset.convert_to_dataset" if output else "editdataset.convert_to_output"))
+        self._convert.setVisible(has_table)
+        self._convert.setEnabled(available and has_table and blocking_issue is None)
+        self._convert.setToolTip(issue_tooltip)
+        self._export.setEnabled(available and has_table)
+        if output:
+            notice = "editdataset.output_pending" if pending else "editdataset.output_unavailable" if issue is not None else "editdataset.output_ready"
+            message = ui_text(notice)
+            detail = issue["message"] if issue is not None else ""
+            self._output_notice.set_full_text(f"{message} · {detail}" if detail and not pending else message)
+            self._output_notice.setToolTip(issue_tooltip)
+        else:
+            self._output_notice.set_full_text("")
+            self._output_notice.setToolTip("")
+        self._locate_issue.setVisible(output and issue is not None)
+        self._locate_issue.setEnabled(available and not pending)
+        export_primary = output and blocking_issue is not None
+        for button, primary in ((self._export, export_primary), (self._save, not export_primary)):
+            variant = "primary" if primary else "neutral"
+            if button.property("variant") != variant:
+                button.setProperty("variant", variant)
+                button.style().unpolish(button)
+                button.style().polish(button)
         self._close.setEnabled(available)
         for button in (self._cancel, self._finish):
             button.setVisible(self._editing)

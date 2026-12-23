@@ -18,7 +18,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QFrame, QLabel, QListWidget, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
+    QApplication, QComboBox, QDialog, QFileDialog, QFrame, QLabel, QListWidget, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
     QScrollArea, QSplitter, QStyle, QStyleOptionButton, QTableView, QTextEdit, QToolButton, QTreeWidget, QTreeWidgetItem, QWidget,
 )
 
@@ -33,12 +33,13 @@ from plotlib_gui.panels.catalog import DataSetList, GroupList, ResultTree
 from plotlib_gui.panels.curve_plot_form import CurvePlotForm
 from plotlib_gui.panels.data_views import DataPreview, _CheckFilterButton
 from plotlib_gui.panels.feedback import ErrorDialog, StatusStrip
+from plotlib_gui.panels.file_dialogs import DataExportDialog, ExportDialog
 from plotlib_gui.panels.figure_window import FigureWindow, _window_icon
 from plotlib_gui.panels.form_fields import ColorField, style_icon
 from plotlib_gui.panels.plot_style_dialog import AppearanceForm, AxisForm
 from plotlib_gui.theme.qt_theme import apply_theme, configure_fonts, draw_marked_cell_frame, plain_tooltip, qt_application_args
 from plotlib_gui.view_types import (
-    AppearanceValues, BatchEditDataValues, ChannelItem, ComputePreviewColumnItem, CurveEditStateValues, DatasetItem,
+    AppearanceValues, BatchEditDataValues, ChannelItem, ComputePreviewColumnItem, CurveEditStateValues, DataExportScopeValues, DatasetItem,
     EditIssueTarget, ExportScope, FigureEditViewValues, FigureKey, GroupItem, GroupSchemeItem, LayerValues,
     PreviewColumnItem, ResultItem,
 )
@@ -1036,6 +1037,124 @@ def test_dataset_catalog_actions_keep_their_target(app, monkeypatch):
     assert panel.current_id() == 9
     panel.set_datasets([first])
     assert panel.current_id() is None and selection == last_selection
+
+
+def test_data_export_dialog_keeps_layout_and_checks_each_scope(app):
+    """整表与可见列独立校验，布局不可写时不自动替换，提交后保留输入。"""
+    catalog_panel = DataSetList()
+    dataset_requests = []
+    catalog_panel.export_requested.connect(dataset_requests.append)
+    menu = catalog_panel._dataset_menu(19)
+    action = next(action for action in menu.actions() if action.text() == ui_text("catalog.export_data"))
+    assert action.isEnabled()
+    action.trigger()
+    assert dataset_requests == [19]
+    dialog = DataExportDialog()
+    all_scope: DataExportScopeValues = {"rows": 8, "columns": 4, "samples": 2,
+                                       "issues": {"standard": {"csv": "Different titles", "xlsx": "Different titles"},
+                                                  "plain": {"csv": None, "xlsx": "Excel limit"}}}
+    visible: DataExportScopeValues = {"rows": 8, "columns": 2, "samples": 1,
+                                     "issues": {"standard": {"csv": None, "xlsx": None}, "plain": {"csv": None, "xlsx": None}}}
+    dialog.set_target("Runs", "dataset", {"all": all_scope, "visible": visible})
+    dialog.set_path("G:/exports/runs.csv")
+    assert dialog.values()["layout"] == "standard" and not dialog._submit.isEnabled()
+    assert dialog._issue.text() == "Different titles"
+    dialog._scope.set_value("visible")
+    assert dialog._submit.isEnabled() and dialog._scope.currentData() == "visible"
+    dialog._format.set_value("xlsx")
+    assert dialog.values()["path"] == "G:/exports/runs.xlsx" and dialog._path.text().endswith(".xlsx")
+    dialog._scope.set_value("all")
+    dialog._layout.set_value("plain")
+    assert not dialog._submit.isEnabled() and dialog._issue.text() == "Excel limit"
+    dialog._format.set_value("csv")
+    dialog.show()
+    requests = []
+    dialog.export_requested.connect(requests.append)
+    dialog.accept()
+    assert requests == [{"scope": "all", "layout": "plain", "format": "csv", "path": "G:/exports/runs.csv"}]
+    assert dialog.isVisible()
+    dialog.set_target("Output", "output", {"all": all_scope})
+    assert dialog.values()["layout"] == "plain" and not dialog._scope.isEnabled()
+    dialog.set_busy(True)
+    dialog.reject()
+    assert dialog.isVisible() and not dialog._submit.isEnabled()
+    dialog.set_busy(False)
+    assert dialog._submit.isEnabled()
+
+
+def test_figure_export_dialog_scopes_formats_and_submission(app):
+    """图形导出按后端限制格式，单图路径同步扩展名，各范围独立保留路径，成功关闭由接线控制。"""
+    dialog = ExportDialog()
+    dialog.set_target("Matplotlib", "matplotlib")
+    dialog.set_path("G:/exports/curve.png")
+    dialog.set_format("svg")
+    assert dialog._path.text() == "G:/exports/curve.svg"
+    dialog.set_path("G:/exports/batch", scope="batch")
+    dialog._scope.set_value("batch")
+    dialog.set_format("pdf")
+    assert dialog._path.text() == "G:/exports/batch"
+    dialog._scope.set_value("figure")
+    assert dialog._path.text() == "G:/exports/curve.pdf"
+    dialog.set_target("Plotly", "plotly")
+    dialog.set_path("G:/exports/pages.png")
+    assert dialog.values() == {"scope": "figure", "format": "html", "dpi": None, "path": "G:/exports/pages.html"}
+    assert dialog._format.count() == 1 and not dialog._dpi.isEnabled()
+    dialog.set_path("G:/exports/batch", scope="batch")
+    dialog._scope.set_value("batch")
+    assert dialog.values()["path"] == "G:/exports/batch"
+    dialog._scope.set_value("figure")
+    assert dialog.values()["path"] == "G:/exports/pages.html"
+    dialog.set_target("Mixed", "mixed", scope="selected", count=3)
+    assert dialog._scope.count() == 1 and "3" in dialog._scope.currentText()
+    assert dialog._format.findData("html") == -1 and dialog._format.count() == 3
+    dialog.set_path("G:/exports")
+    assert dialog.values() == {"scope": "selected", "format": "png", "dpi": 300, "path": "G:/exports"}
+    dialog.set_format("svg")
+    assert dialog.values()["dpi"] is None
+    dialog.show()
+    emitted = []
+    dialog.export_requested.connect(emitted.append)
+    dialog.accept()
+    assert emitted == [dialog.values()] and dialog.isVisible()
+    dialog.set_busy(True)
+    dialog.accept()
+    dialog.reject()
+    dialog.close()
+    assert len(emitted) == 1 and dialog.isVisible()
+    dialog.set_busy(False)
+    assert dialog._submit.isEnabled() and dialog.values()["path"] == "G:/exports"
+    dialog.done(QDialog.DialogCode.Accepted)
+    assert not dialog.isVisible()
+
+
+def test_figure_export_browse_and_overwrite_confirmation(app, monkeypatch):
+    """文件浏览不重复询问覆盖，确认框默认否并保留原始文件名。"""
+    dialog = ExportDialog()
+    calls = []
+
+    def choose(*args, **kwargs):
+        calls.append(kwargs["options"])
+        return "G:/exports/curve.png", "PNG (*.png)"
+
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", choose)
+    dialog._browse()
+    assert calls == [QFileDialog.Option.DontConfirmOverwrite]
+    assert dialog.values()["path"] == "G:/exports/curve.png"
+    confirm = False
+
+    def exec_message(box):
+        assert "3" in box.text() and "A&B.png" in box.text()
+        assert box.textFormat() == Qt.TextFormat.PlainText
+        assert box.defaultButton().text() == ui_text("common.no")
+        button = next(button for button in box.buttons() if button.text() == ui_text("common.yes" if confirm else "common.no"))
+        button.click()
+        return 0
+
+    monkeypatch.setattr(QMessageBox, "exec", exec_message)
+    assert not dialog.confirm_overwrite(3, "A&B.png")
+    confirm = True
+    assert dialog.confirm_overwrite(3, "A&B.png")
+    assert dialog.values()["path"] == "G:/exports/curve.png"
 
 
 def test_result_tree_distinguishes_export_scope_and_window_state(app, monkeypatch):

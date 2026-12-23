@@ -9,7 +9,8 @@
 - ``groups``：分组方案和编组工作台；
 - ``analysis``：计算、起始点；
 - ``plotting``：绘图表单、图窗开关、删除批次；
-- ``figure_edit``：批次和单图编辑。
+- ``figure_edit``：批次和单图编辑；
+- ``export``：图形和数据导出。
 
 跨协调器的操作由总装注入回调，公用辅助函数位于 ``common``。业务动作失败由协调器报告，
 Session 已发出通知后的界面刷新异常则交给应用层错误钩子。当前选择、忙碌状态及临时对话框属于界面状态。
@@ -26,6 +27,7 @@ from .analysis import AnalysisWiring
 from .common import WiringPart
 from .datasets import DatasetWiring
 from .editdataset import EditDatasetWiring
+from .export import ExportWiring
 from .figure_edit import FigureEditWiring
 from .groups import GroupWiring
 from .plotting import PlotWiring
@@ -96,8 +98,9 @@ class Wiring(WiringPart):
         super().__init__(session, window, window)
         self._figures = FigureWindows(window.mdi_area, parent=self)
         self._datasets = DatasetWiring(session, window, self)
-        self._benches = EditDatasetWiring(session, window, self)
         # 跨域动作通过回调连接，协调器之间无须相互导入。
+        self._exports = ExportWiring(session, window, self, figures=self._figures)
+        self._benches = EditDatasetWiring(session, window, self, export_data=self._exports.open_data)
         self._groups = GroupWiring(session, window, self, open_view=self._benches.open_view)
         self._analysis = AnalysisWiring(session, window, self)
         self._plots = PlotWiring(session, window, self, figures=self._figures)
@@ -165,8 +168,10 @@ class Wiring(WiringPart):
         """
         退出程序前先问编组工作台，再逐个问数据集工作台，返回能否退出。
 
-        编组工作台等全部询问通过才关：在数据集工作台选「继续编辑」时，编组草稿还在。
+        编组工作台等全部询问通过才关：在数据集工作台选「继续编辑」时，编组草稿还在。正在导出时不能退出。
         """
+        if self._exports.busy:
+            return False
         if not self._groups.confirm_exit() or not self._benches.close_all():
             return False
         self._groups.close_workbench()

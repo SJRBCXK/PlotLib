@@ -23,10 +23,26 @@ from plotlib_gui.i18n import ui_text
 from plotlib_gui.panels.data_views import _CheckFilterButton
 from plotlib_gui.theme.item_badge import BadgeLabel, draw_number_badge, number_badge_width
 from plotlib_gui.theme.qt_theme import ContextToolbar, make_label
-from plotlib_gui.view_types import EditTableErrorValues, WorkbenchTableValues
+from plotlib_gui.view_types import ChannelTitlesItem, EditTableErrorValues, WorkbenchTableValues
 
 _HEADERS = ("sample", "name", "unit", "father", "initial")
 _DATA_START = len(_HEADERS)
+
+
+def channel_title_badges(items: Sequence[ChannelTitlesItem]) -> dict[int, BadgeLabel]:
+    """按同号通道汇总可见标题，并保留样品覆盖的完整悬停说明。"""
+    labels: dict[int, BadgeLabel] = {}
+    for item in items:
+        titles = item["titles"]
+        name = titles[0][0] if len(titles) == 1 else ui_text("editdataset.multiple_titles", count=len(titles))
+        details = [ui_text("editdataset.title_samples", title=title or ui_text("editdataset.empty_text"),
+                           samples=", ".join(map(str, samples))) for title, samples in titles]
+        if item["missing"]:
+            details.append(ui_text("editdataset.title_missing", samples=", ".join(map(str, item["missing"]))))
+        number = f'c{item["id"]}'
+        tooltip = "\n".join([f"{number} · {name}", *details]) if len(titles) > 1 or item["missing"] else None
+        labels[item["id"]] = BadgeLabel(number, name, tooltip=tooltip)
+    return labels
 _SOURCE_ROWS = (3, 4)
 _ROOT = QModelIndex()
 type Cell = tuple[int, int]
@@ -1099,14 +1115,20 @@ class EditTablePanel(QFrame):
         if model is None:
             return
         samples: dict[int, BadgeLabel] = {}
-        channels: dict[int, BadgeLabel] = {}
+        channel_titles: dict[int, dict[str, list[int]]] = {}
         for column in range(model.columnCount()):
             channel = model.channel(column)
             if channel is None:
                 continue
             sample = int(model.text(0, column))
             samples.setdefault(sample, BadgeLabel(str(sample), model.text(1, column)))
-            channels.setdefault(channel, BadgeLabel(f"c{channel}", model.text(2, column)))
+            channel_titles.setdefault(channel, {}).setdefault(model.text(2, column), []).append(sample)
+        titles: list[ChannelTitlesItem] = []
+        for channel, variants in channel_titles.items():
+            covered = {sample for ids in variants.values() for sample in ids}
+            titles.append({"id": channel, "titles": list(variants.items()),
+                           "missing": [sample for sample in samples if sample not in covered]})
+        channels = channel_title_badges(titles)
         with QSignalBlocker(self._sample_filter), QSignalBlocker(self._channel_filter):
             self._sample_filter.set_options(samples, reset=reset)
             self._channel_filter.set_options(channels, reset=reset)
@@ -1309,6 +1331,14 @@ class EditTablePanel(QFrame):
         return [column for column in range(max(0, left), min(right + 1, model.columnCount()))
                 if not self.table.isColumnHidden(column)]
 
+    def visible_columns(self) -> list[int] | None:
+        """返回实际可见物理列，全部可见时返回 None。"""
+        model = self._active_model
+        if model is None:
+            return None
+        visible = self._visible_columns(0, model.columnCount() - 1)
+        return visible if len(visible) != model.columnCount() else None
+
     def _selection_updated(self, *_):
         if self._resetting:
             return
@@ -1473,8 +1503,7 @@ class EditTablePanel(QFrame):
                 message = ui_text("editdataset.table_external_error", error=message)
             self._set_status(message, error=True)
         else:
-            if self.model is not None and (row >= 0 or column is not None):
-                model = self.model
+            if (model := self._active_model) is not None and (row >= 0 or column is not None):
                 if row in _SOURCE_ROWS:
                     self._show_sources.setChecked(True)
                 visible = self._visible_columns(0, model.columnCount() - 1)

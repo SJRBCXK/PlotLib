@@ -83,9 +83,9 @@ class WiringPart(QObject):
         """将已完成操作的摘要显示在状态栏。"""
         self._window.status_strip.show_message(message, 'success')
 
-    def _report_failure(self, message_key: str, exc: Exception) -> None:
-        """动作失败：状态栏记一条，再弹出错误详情（附调用栈，便于复制给开发者）。"""
-        message = ui_text(message_key, error=describe(exc))
+    def _report_failure(self, message_key: str, exc: Exception, **values: object) -> None:
+        """动作失败：状态栏记一条，再弹出错误详情（附调用栈，便于复制给开发者）。*values* 是文案里的其他占位值。"""
+        message = ui_text(message_key, error=describe(exc), **values)
         report_error(self._window, message, ''.join(traceback.format_exception(exc)))
 
 

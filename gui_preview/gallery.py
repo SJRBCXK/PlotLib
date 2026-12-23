@@ -14,6 +14,7 @@ from typing import Literal, cast
 import numpy as np
 import pandas as pd
 from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import QDialog
 
 from plotlib import DataSet, GroupBuilder
 from plotlib.style import NO_MARKER
@@ -30,7 +31,7 @@ from plotlib_gui.panels.edit_dialogs import BatchEditConflictDialog, FigurePageD
 from plotlib_gui.panels.feedback import ErrorDialog
 from plotlib_gui.panels.figure_edit import FigureEditDialog
 from plotlib_gui.panels.figure_window import FigureWindow, cascade_subwindows
-from plotlib_gui.panels.file_dialogs import ExportDialog
+from plotlib_gui.panels.file_dialogs import DataExportDialog, ExportDialog
 from plotlib_gui.panels.onset import OnsetDialog
 from plotlib_gui.panels.reorder import GroupWorkbenchDialog, ReorderDialog
 from plotlib_gui.records import DatasetEntry, FileSource
@@ -44,8 +45,13 @@ from plotlib_gui.view_types import (
     ChannelItem,
     ComputeFormValues,
     CurveFormValues,
+    DataExportScopeValues,
     DatasetItem,
+    EditDraftState,
+    EditResultValues,
     ExportScope,
+    ExportValues,
+    ResultExportSelection,
     FigureEditViewValues,
     FigureKey,
     GroupConfigValues,
@@ -58,7 +64,7 @@ from plotlib_gui.view_types import (
     WindowState,
 )
 from plotlib_gui.views import (
-    compute_channel_items, compute_operation_items, compute_preview_values, dataset_items, formula_check_values,
+    compute_channel_items, compute_operation_items, compute_preview_values, dataset_items, edit_operation_items, formula_check_values,
     group_planner, onset_diagnosis_values, sample_items,
 )
 
@@ -470,7 +476,7 @@ def populate_results_preview(window: MainWindow, export_preview: str | None = No
         figure_window.edit_section_requested.connect(lambda _, section: _preview_edit(window, edit_state, section))
         figure_window.open_page_requested.connect(lambda _: _preview_edit(window, "edit-pages"))
         figure_window.hide_requested.connect(lambda _: hide_figure(batch_id, key))
-        if export_preview in ("export", "export-plotly"):
+        if export_preview in ("export", "export-plotly", "export-mixed"):
             figure_window.export_requested.connect(lambda _: open_export(batch_id, "figure", key))
         canvas = make_label(ui_text("demo.plotly_placeholder") if key is None else ui_text("demo.mpl_placeholder"), "canvasPlaceholder")
         canvas.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -553,8 +559,22 @@ def populate_results_preview(window: MainWindow, export_preview: str | None = No
             dialog = open_export(2, "batch", None)
             dialog.set_format("html")
             dialog.set_path("G:/exports")
+        elif export_preview == "export-mixed":
+            open_many_export({"scope": "figure", "targets": [(1, 0), (2, None)]}).set_path("G:/exports")
         elif export_preview == "results-hidden":
             hide_figure(1, 0)
+
+    def show_export(title: str, backend: str, scope: ExportScope, count: int | None = None) -> ExportDialog:
+        dialog = ExportDialog(window)
+        dialog.set_target(title, backend, has_figure=scope == "figure", scope=scope, count=count)
+
+        def complete(values: ExportValues):
+            window.status_strip.show_message(ui_text("demo.export_request", format=values["format"].upper(), path=values["path"]))
+            dialog.done(QDialog.DialogCode.Accepted)
+
+        dialog.export_requested.connect(complete)
+        dialog.open()
+        return dialog
 
     def open_export(batch_id: int, scope: ExportScope, key: FigureKey) -> ExportDialog:
         batch = batches[batch_id]
@@ -564,13 +584,16 @@ def populate_results_preview(window: MainWindow, export_preview: str | None = No
         if has_figure:
             figure_title = next(figure["title"] for figure in batch["figures"] if figure["key"] == key)
             title = f"{title} · {figure_title}"
-        dialog = ExportDialog(window)
-        dialog.set_target(title, "plotly" if plotly else "matplotlib", has_figure=has_figure, scope=scope)
-        dialog.export_requested.connect(
-            lambda values: window.status_strip.show_message(ui_text("demo.export_request", format=values['format'].upper(), path=values['path']))
-        )
-        dialog.open()
-        return dialog
+        return show_export(title, "plotly" if plotly else "matplotlib", scope)
+
+    def open_many_export(selection: ResultExportSelection) -> ExportDialog:
+        targets = selection["targets"]
+        ids = dict.fromkeys(batch_id for batch_id, _ in targets)
+        backends = {"plotly" if any(figure["key"] is None for figure in batches[batch_id]["figures"])
+                    else "matplotlib" for batch_id in ids}
+        backend = next(iter(backends)) if len(backends) == 1 else "mixed"
+        title = " · ".join(batches[batch_id]["title"] for batch_id in ids)
+        return show_export(title, backend, "selected", len(targets))
 
     def export_active():
         active = window.mdi_area.activeSubWindow()
@@ -586,8 +609,9 @@ def populate_results_preview(window: MainWindow, export_preview: str | None = No
     window.result_tree.close_many_requested.connect(lambda keys: window_actions(keys, "close"))
     window.result_tree.delete_batch_requested.connect(lambda batch_id: delete_batches([batch_id]))
     window.result_tree.delete_batches_requested.connect(delete_batches)
-    if export_preview in ("export", "export-plotly"):
+    if export_preview in ("export", "export-plotly", "export-mixed"):
         window.result_tree.export_requested.connect(open_export)
+        window.result_tree.export_many_requested.connect(open_many_export)
     window.export_requested.connect(export_active)
     window.mdi_area.subWindowActivated.connect(refresh_windows)
     populate_curve_preview(window, on_plot=append_result)
@@ -689,6 +713,56 @@ def _preview_edit_dataset(window: MainWindow, *, editing: bool = False,
     assert dialog is not None
     if editing and not processing:
         dialog._edit.click()
+
+
+def _preview_data_export(window: MainWindow, *, output: bool = False, invalid: bool = False):
+    """演示同一快照的范围与写出资格，不执行文件操作。"""
+    issue = ui_text("data_export.demo_title_issue") if output else None
+    all_values: DataExportScopeValues = {"rows": 60, "columns": 6, "samples": 2,
+        "issues": {"standard": {"csv": issue, "xlsx": issue}, "plain": {"csv": None, "xlsx": None}}}
+    visible: DataExportScopeValues = {"rows": 60, "columns": 3, "samples": 1,
+        "issues": {"standard": {"csv": None, "xlsx": None}, "plain": {"csv": None, "xlsx": None}}}
+    dialog = DataExportDialog(window)
+    dialog.set_target("piezo.csv", "output" if output else "dataset", {"all": all_values, "visible": visible})
+    dialog.set_path("G:/exports/piezo.csv")
+    if invalid:
+        dialog._layout.set_value("standard")
+    dialog.export_requested.connect(lambda _values: dialog.done(QDialog.DialogCode.Accepted))
+    dialog.open()
+
+
+def _preview_output_workbench(window: MainWindow):
+    """展示含异构标题的输出表及显式统一标题字段。"""
+    dialog = EditDatasetDialog(window)
+    result: EditResultValues = {
+        "columns": [{"sample": 0, "channel": 0, "title": "Voltage (V)", "unit": "Voltage (V)"},
+                    {"sample": 0, "channel": 1, "title": "Time (s)", "unit": "Time (s)"},
+                    {"sample": 1, "channel": 0, "title": "Current (mA)", "unit": "Current (mA)"},
+                    {"sample": 1, "channel": 1, "title": "Time (s)", "unit": "Time (s)"}],
+        "column_names": ["Reference", "Reference", "Treated", "Treated"],
+        "row_count": 60, "reader": lambda row, sample, channel: row / 10 if channel else sin(row / 10) + sample,
+        "father": [0, 1, 2, 3], "initial": [0, 1, 2, 3], "sample_rows": {0: 60, 1: 60},
+        "starts": {}, "ends": {}, "undetected": [], "x": None, "range_labels": {},
+    }
+    state: EditDraftState = {
+        "base": {"id": 0, "name": "piezo.csv"}, "locked": False, "dirty": True,
+        "can_undo": True, "can_redo": False, "samples": [{"id": 0, "name": "Reference"}, {"id": 1, "name": "Treated"}],
+        "channels": [{"id": 0, "unit": "Voltage (V)"}, {"id": 1, "unit": "Time (s)"}],
+        "point_sources": [], "datasets": [], "points_reason": None,
+        "history": [{"kind": "set_units", "summary": ui_text("editdataset.table_type_output")}], "history_index": 1,
+        "table_type": "output", "title_issue": {"message": "c0 · Voltage (V) / Current (mA)", "column": 2,
+                                                 "sample": 1, "channel": 0, "expected": "Voltage (V)", "unit": "Current (mA)"},
+        "channel_titles": [{"id": 0, "titles": [("Voltage (V)", [0]), ("Current (mA)", [1])], "missing": []},
+                           {"id": 1, "titles": [("Time (s)", [0, 1])], "missing": []}],
+    }
+    dialog.set_preview(0, "piezo.csv", result)
+    dialog.set_operations(edit_operation_items())
+    dialog.set_draft(state, result)
+    dialog.set_processing_visible(True)
+    dialog._operation.set_value("set_units")
+    dialog.export_requested.connect(lambda: _preview_data_export(window, output=True))
+    dialog.close_requested.connect(dialog.close_confirmed)
+    dialog.open()
 
 
 def _compute_preview_window(
@@ -967,6 +1041,13 @@ def build_preview(state: str) -> MainWindow:
     if state == "empty":
         return window
 
+    if state in ("data-export", "data-export-output", "data-export-invalid"):
+        QTimer.singleShot(0, lambda: _preview_data_export(window, output=state != "data-export", invalid=state == "data-export-invalid"))
+        return window
+    if state == "data-output-workbench":
+        QTimer.singleShot(0, lambda: _preview_output_workbench(window))
+        return window
+
     if state in ("edit-batch", "edit-bar-batch", "edit-figure", "edit-bar-figure", "edit-conflict", "edit-pages"):
         QTimer.singleShot(0, lambda: _preview_edit(window, state))
         return window
@@ -1041,7 +1122,7 @@ def build_preview(state: str) -> MainWindow:
         populate_bar_preview(window, show_on_start=True, preview_grouping=state == "bar-schemes")
         return window
 
-    if state in ("results", "results-cascade", "results-hidden", "windows", "export", "export-plotly"):
+    if state in ("results", "results-cascade", "results-hidden", "windows", "export", "export-plotly", "export-mixed"):
         populate_results_preview(window, state)
         return window
 
@@ -1071,11 +1152,12 @@ def main():
             "curve-line", "curve-scatter", "curve-plotly", "curve-schemes", "results", "results-cascade", "results-hidden",
             "bar", "bar-schemes", "appearance", "data-preview",
             "edit-batch", "edit-bar-batch", "edit-figure", "edit-bar-figure", "edit-conflict", "edit-pages",
-            "export", "export-plotly", "error-details", "reorder", "derive", "collect",
+            "export", "export-plotly", "export-mixed", "error-details", "reorder", "derive", "collect",
             "analysis-shortcuts", "compute-operation", "compute-formula", "compute-formula-rows", "compute-error",
             "compute-checklist", "compute-filter", "compute-gaps", "compute-slice", "compute-resample", "onset",
             "edit-dataset", "edit-dataset-table", "dataset-workbench", "dataset-workbench-edit",
-            "dataset-workbench-filtered", "dataset-workbench-processing",
+            "dataset-workbench-filtered", "dataset-workbench-processing", "data-output-workbench",
+            "data-export", "data-export-output", "data-export-invalid",
         ),
         default="empty",
     )

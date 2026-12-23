@@ -443,7 +443,7 @@ def test_exit_asks_about_group_draft_before_closing(workbench, tmp_path, monkeyp
                         lambda self: (asked.append(('组', window.isVisible())), discard.pop(0))[1]
                         if self.has_changes() else True)
     monkeypatch.setattr(EditDatasetDialog, 'confirm_close',
-                        lambda self, can_save: (asked.append(('数据集', window.isVisible())), choices.pop(0))[1])
+                        lambda self, can_save, can_export=False: (asked.append(('数据集', window.isVisible())), choices.pop(0))[1])
 
     for discard[:], choices, expected in (([False], [], ['组']), ([True], ['keep'], ['组', '数据集'])):
         asked.clear()
@@ -1793,7 +1793,7 @@ def test_dataset_bench_close_and_exit_ask_about_changes(workbench, tmp_path, mon
     answers: list[str] = []
     asked: list[EditDatasetDialog] = []
     monkeypatch.setattr(EditDatasetDialog, 'confirm_close',
-                        lambda self, can_save: (asked.append(self), answers.pop(0))[1])
+                        lambda self, can_save, can_export=False: (asked.append(self), answers.pop(0))[1])
     calls = spied(monkeypatch, ('set_table_error',))
     window.open_data_requested.emit(data_file(tmp_path, 'a.csv'), 4)
     pick: EditFormValues = {'kind': 'operation', 'name': 'pick_samples', 'params': {'samples': [2, 0]}}
@@ -1861,3 +1861,311 @@ def test_dataset_bench_close_and_exit_ask_about_changes(workbench, tmp_path, mon
     answers[:] = ['save']
     window.close()
     assert not window.isVisible() and list(session.datasets) == [1, 2, 3, 4]
+
+
+def test_figure_export_entries_and_files(workbench, tmp_path, monkeypatch):
+    """
+    图形导出：图窗右键、文件菜单和目录都打开导出对话框，按配方重画后存盘，窗口里的缩放不影响结果；
+    多批各进一个子文件夹，Plotly 图总是网页。同名文件只问一次，选否一个也不写；失败时对话框留着；导出中不能退出。
+    网页视图换成替身。
+    """
+    import matplotlib.pyplot as plt
+    from PySide6.QtWidgets import QWidget
+
+    from plotlib_gui.figure_windows import FigureWindows
+    from plotlib_gui.panels.figure_window import FigureWindow
+    from plotlib_gui.panels.file_dialogs import ExportDialog
+
+    monkeypatch.setattr(FigureWindows, '_web_view', lambda self, window_id, title, figure, initial_page=None: QWidget())
+    session, window = workbench
+    session.load(data_file(tmp_path, 'a.csv'), columns_per_sample=4)
+    curves = session.plot(CurveRequest(dataset_id=1, by='sample'))
+    pages = session.plot(CurveRequest(dataset_id=1, by='sample', backend='plotly', accumulate=True))
+    tree, export_action = window.result_tree, window._actions['export']
+    asked = []
+    monkeypatch.setattr(ExportDialog, 'confirm_overwrite', lambda self, count, name: asked.append((count, name)) or False)
+
+    def submit(path=None, scope=None):
+        """改对话框的范围和路径后点「导出」，返回 (对话框, 提交前的默认路径)。"""
+        [dialog] = open_dialogs(window, ExportDialog)
+        if scope is not None:
+            dialog._scope.set_value(scope)
+        default = dialog._path.text()
+        if path is not None:
+            dialog.set_path(str(path))
+        dialog.accept()
+        return dialog, default
+
+    def written(folder):
+        return sorted(file.relative_to(folder).as_posix() for file in folder.rglob('*') if file.is_file())
+
+    # 图窗右键：默认放在数据文件旁边；放大过的窗口存出来仍是完整的图
+    assert not export_action.isEnabled()
+    tree.open_requested.emit(curves, 1)
+    assert export_action.isEnabled()
+    [shown] = [w for w in window.mdi_area.subWindowList() if isinstance(w, FigureWindow)]
+    out = tmp_path / 'out'
+    shown.export_requested.emit(shown._window_id)
+    _, default = submit(out / 'full.png')
+    assert default == str(tmp_path / f'B{curves} S1')
+    session.batches[curves].figures[1].axes['left'].set_xlim(1, 2)
+    export_action.trigger()
+    _, default = submit(out / 'zoomed')                                       # 扩展名按格式补
+    assert default == str(out / f'B{curves} S1')                                # 记住上次的位置
+    assert written(out) == ['full.png', 'zoomed.png'] and not open_dialogs(window, ExportDialog)
+    full, zoomed = (plt.imread(out / name) for name in ('full.png', 'zoomed.png'))
+    figsize = session.batches[curves].figures[1].figsize
+    assert np.array_equal(full, zoomed) and full.shape[:2] == (round(figsize[1] * 300), round(figsize[0] * 300))
+
+    # 单张图的对话框改成整批；目录的整批、多选批次、多选图
+    tree.export_requested.emit(curves, 'figure', 1)
+    submit(out / 'batch', scope='batch')
+    assert written(out / 'batch') == ['S0.png', 'S1.png', 'S2.png']
+    tree.export_requested.emit(pages, 'batch', None)
+    submit(out / 'web')
+    assert written(out / 'web') == ['S0.html', 'S1.html', 'S2.html']
+    tree.export_many_requested.emit({'scope': 'batch', 'targets': [(curves, None), (pages, None)]})
+    submit(out / 'both')
+    assert written(out / 'both') == ['B1/S0.png', 'B1/S1.png', 'B1/S2.png', 'B2/S0.html', 'B2/S1.html', 'B2/S2.html']
+    tree.export_many_requested.emit({'scope': 'figure', 'targets': [(curves, 0), (curves, 2), (pages, None)]})
+    submit(out / 'some')
+    all_pages = ui_text('result.all_pages')
+    assert written(out / 'some') == ['B1/S0.png', 'B1/S2.png', f'B2/{all_pages}.html']
+
+    # 目录过期：批次已经不在时报失败，没有选中项时不打开
+    tree.export_many_requested.emit({'scope': 'batch', 'targets': [(curves, None), (99, None)]})
+    [error] = open_dialogs(window, ErrorDialog)
+    assert ui_text('error.session.batch_missing', batch_id=99) in error_text(error)
+    error.close()
+    tree.export_many_requested.emit({'scope': 'figure', 'targets': []})
+    assert not open_dialogs(window, ExportDialog) and not open_dialogs(window, ErrorDialog)
+
+    # 同名文件：问一次，选否什么都不写、对话框留着；选是才覆盖
+    assert asked == []
+    (out / 'batch' / 'S0.png').unlink()
+    before = {name: (out / 'batch' / name).stat().st_mtime_ns for name in ('S1.png', 'S2.png')}
+    tree.export_requested.emit(curves, 'batch', None)
+    dialog, _ = submit(out / 'batch')
+    assert asked == [(2, 'S1.png')] and dialog.isVisible() and written(out / 'batch') == ['S1.png', 'S2.png']
+    assert before == {name: (out / 'batch' / name).stat().st_mtime_ns for name in before}
+    monkeypatch.setattr(ExportDialog, 'confirm_overwrite', lambda self, count, name: True)
+    dialog.accept()
+    assert written(out / 'batch') == ['S0.png', 'S1.png', 'S2.png'] and not open_dialogs(window, ExportDialog)
+
+    # 各页设置不同、合成不了时，「全部页」报错；目标文件夹其实是个文件时写不进去。对话框都留着
+    from plotlib.figure_editor import FigureChanges, FigurePatch
+    from plotlib.plot_spec import FigureRef
+
+    session.edit_figure(pages, 0, FigureRef('sample', 1), FigurePatch(figure=FigureChanges(figsize=(5.0, 3.0))))
+    tree.export_requested.emit(pages, 'figure', None)
+    dialog, _ = submit(out / 'stale')
+    [error] = open_dialogs(window, ErrorDialog)
+    assert ui_text('error.export.pages_mismatch', batch_id=pages) in error_text(error)
+    assert dialog.isVisible() and not (out / 'stale.html').exists()
+    error.close()
+    submit(out / 'full.png', scope='batch')
+    [error] = open_dialogs(window, ErrorDialog)
+    assert dialog.isVisible() and dialog._path.isEnabled()
+    error.close()
+
+    # 写到一半失败：说明写出了几个，已写出的留着
+    (out / 'partial' / 'S1.html').mkdir(parents=True)
+    submit(out / 'partial')
+    [error] = open_dialogs(window, ErrorDialog)
+    assert error_text(error).startswith(ui_text('error.export_partial', done=1, total=3, error=''))
+    assert (out / 'partial' / 'S0.html').is_file() and not (out / 'partial' / 'S2.html').exists()
+    error.close()
+
+    # 写文件期间关主窗口：拦下，写完照常
+    closed = []
+    original = ExportDialog.set_busy
+
+    def close_while_busy(self, busy):
+        original(self, busy)
+        if busy:
+            closed.append(window.close())
+
+    monkeypatch.setattr(ExportDialog, 'set_busy', close_while_busy)
+    submit(out / 'last', scope='batch')
+    assert closed == [False] and window.isVisible() and len(written(out / 'last')) == 3
+
+
+def test_data_export_from_catalog_and_workbench(workbench, tmp_path, monkeypatch):
+    """
+    数据导出：目录右键和工作台底栏打开同一种对话框，写出的是打开时的数据，默认不覆盖来源文件；
+    可以只导出筛选可见的列。没提交的改格也导出，但不提交、不解锁；格子写错时交给表格定位，不打开对话框。
+    """
+    from plotlib import Dataloader
+    from plotlib_gui.panels.file_dialogs import DataExportDialog
+
+    session, window = workbench
+    calls = spied(monkeypatch, ('set_table_error',))
+    window.open_data_requested.emit(data_file(tmp_path, 'a.csv'), 4)
+    monkeypatch.setattr(EditDatasetDialog, 'confirm_close', lambda self, can_save, can_export=False: 'discard')
+    source = session.entry(1).dataset
+    out = tmp_path / 'out'
+
+    def exporter() -> DataExportDialog:
+        [dialog] = open_dialogs(window, DataExportDialog)
+        return dialog
+
+    window.dataset_list.export_requested.emit(1)
+    dialog = exporter()
+    assert dialog.values() == {'scope': 'all', 'layout': 'standard', 'format': 'csv',
+                               'path': str(tmp_path / f"{ui_text('data_export.default_name', name='a')}.csv")}
+    assert list(dialog._scopes) == ['all'] and dialog._scopes['all']['columns'] == 9
+    dialog.set_path(str(out / 'whole'))
+    dialog.accept()
+    assert not open_dialogs(window, DataExportDialog)
+    back = Dataloader(4).load_data(str(out / 'whole.csv'))
+    assert back.names[::3] == source.names[::3] and np.array_equal(back.data, source.data)
+
+    # 工作台：可见列；位置记住了上次的文件夹
+    window.dataset_list.preview_requested.emit(1)
+    [bench] = open_dialogs(window, EditDatasetDialog)
+    monkeypatch.setattr(bench, 'visible_columns', lambda: [4, 0])
+    bench.export_requested.emit()
+    dialog = exporter()
+    assert dialog.values()['path'].startswith(str(out))
+    dialog._scope.set_value('visible')
+    dialog._layout.set_value('plain')
+    dialog.set_path('part')                                                     # 相对路径从默认位置算起
+    dialog.accept()
+    lines = (out / 'part.csv').read_text(encoding='utf-8-sig').splitlines()
+    assert lines[:3] == ['S1,S0', 'V(V),t(s)', '0.0,0.0'] and lines[4] == '4.0,2.0'
+    assert bench.isVisible() and not bench._state
+
+    # 解锁后没提交的改格
+    bench.table_edit_requested.emit()
+    table = DatasetDraft(session, 1).begin_table_edit()
+    table.values[0, 0] = 77
+    monkeypatch.setattr(bench, 'visible_columns', lambda: [])
+    monkeypatch.setattr(bench, 'table_changed', lambda: True)
+    monkeypatch.setattr(bench, 'table_value', lambda: to_table(source).replace('\t0.0\t', '\tx\t', 1))
+    bench.export_requested.emit()
+    assert calls['set_table_error'][-1][1][0]['field'] == 'data' and not open_dialogs(window, DataExportDialog)
+    monkeypatch.setattr(bench, 'table_value', lambda: table)
+    session.rename_dataset(1, 'new.csv')                                        # 默认名跟着底数据集现在的名字
+    bench.export_requested.emit()
+    dialog = exporter()
+    assert dialog.values()['path'].endswith(f"{ui_text('data_export.default_name', name='new')}.csv")
+    reasons = dialog._scopes['visible']['issues']['plain']
+    assert reasons == dict.fromkeys(('csv', 'xlsx'), ui_text('data_export.issue_no_columns'))       # 全筛掉了
+    dialog._format.set_value('xlsx')
+    dialog.set_path(str(out / 'pending'))
+    dialog.accept()
+    assert Dataloader(4).load_data(str(out / 'pending.xlsx')).data[0, 0] == 77
+    assert bench._state is not None and bench._editing and not bench._state['history']
+    monkeypatch.setattr(bench, 'table_changed', lambda: False)
+
+    # 写不进去：报错，对话框留着
+    (out / 'folder.csv').mkdir()
+    monkeypatch.setattr(DataExportDialog, 'confirm_overwrite', lambda self, count, name: True)
+    bench.export_requested.emit()
+    dialog = exporter()
+    dialog.set_path(str(out / 'folder'))
+    dialog.accept()
+    [error] = open_dialogs(window, ErrorDialog)
+    assert dialog.isVisible() and session.entry(1).dataset is source
+    error.close()
+
+
+def test_workbench_output_table_flow(workbench, tmp_path, monkeypatch):
+    """
+    工作台里的输出表：只因标题不一致做不了的步骤和改格，先问再转成输出表继续，选「继续编辑」什么都不变、也不弹失败；
+    别的错误照常报。整表导出过、之后没再改就直接关；只导出可见列、或又改过时仍要问，选「导出…」窗口留着。
+    转回数据集后可以保存；保存时标题对不上不问转换。
+    """
+    from plotlib_gui.panels.file_dialogs import DataExportDialog
+
+    session, window = workbench
+    calls = spied(monkeypatch, ('set_table_error',))
+    window.open_data_requested.emit(data_file(tmp_path, 'a.csv'), 4)
+    units = ['T', 'V(V)', 'I(A)']
+    other = write_samples_file(tmp_path / 'b.csv', units, {'B': [[0.0, 1.0, 2.0], [1.0, 2.0, 3.0]]})
+    window.open_data_requested.emit(str(other), 4)
+    issues, relax = [], [False]
+    monkeypatch.setattr(EditDatasetDialog, 'confirm_output', lambda self, issue: issues.append(issue) or relax[0])
+    asked, answers = [], []
+    monkeypatch.setattr(EditDatasetDialog, 'confirm_close',
+                        lambda self, can_save, can_export=False: (asked.append((can_save, can_export)), answers.pop(0))[1])
+    join: EditFormValues = {'kind': 'operation', 'name': 'join_samples', 'params': {'other': 2}}
+
+    window.dataset_list.edit_dataset_requested.emit(1)
+    [bench] = open_dialogs(window, EditDatasetDialog)
+
+    def state():
+        assert bench._state is not None
+        return bench._state
+
+    def export(name, scope='all'):
+        [dialog] = open_dialogs(window, DataExportDialog)
+        assert dialog.values()['layout'] == 'plain'
+        dialog._scope.set_value(scope)
+        dialog.set_path(str(tmp_path / 'out' / name))
+        dialog.accept()
+        assert not open_dialogs(window, DataExportDialog)
+
+    # 继续编辑：草稿不变；别的错误直接报
+    bench.apply_requested.emit(join)
+    assert len(issues) == 1 and (issues[0]['column'], issues[0]['channel'], issues[0]['unit']) == (9, 0, 'T')
+    assert state()['history'] == [] and bench._editing and not open_dialogs(window, ErrorDialog)
+    bench.apply_requested.emit({'kind': 'operation', 'name': 'pick_channels', 'params': {'channels': [9]}})
+    [error] = open_dialogs(window, ErrorDialog)
+    assert len(issues) == 1
+    error.close()
+
+    # 作为输出表继续：一步历史；状态给出标题冲突和多标题通道
+    relax[0] = True
+    bench.apply_requested.emit(join)
+    current = state()
+    assert (current.get('table_type'), len(current['history']), bench._editing) == ('output', 1, True)
+    assert current.get('title_issue') == issues[1]
+    assert current.get('channel_titles', [])[0] == {'id': 0, 'titles': [('t(s)', [0, 1, 2]), ('T', [3])], 'missing': []}
+
+    # 关窗：没导出过要问；导出可见列不算；整表导出后直接关得掉，改过又要问
+    answers[:] = ['export']
+    monkeypatch.setattr(bench, 'visible_columns', lambda: [0, 1])
+    bench.close_requested.emit()
+    assert asked == [(False, True)] and bench.isVisible()
+    export('part', scope='visible')
+    answers[:] = ['keep']
+    bench.close_requested.emit()
+    assert len(asked) == 2 and bench.isVisible()
+    bench.export_requested.emit()
+    export('whole')
+    header = (tmp_path / 'out' / 'whole.csv').read_text(encoding='utf-8-sig').splitlines()[:2]
+    assert header == ['S0,S0,S0,S1,S1,S1,S2,S2,S2,B,B,B', ','.join(['t(s)', 'V(V)', 'I(A)'] * 3 + units)]
+    bench.apply_requested.emit({'kind': 'operation', 'name': 'pick_channels', 'params': {'channels': [0]}})
+    answers[:] = ['keep']
+    assert not window.close() and len(asked) == 3                               # 退出程序也问
+    bench.undo_requested.emit()
+
+    # 转回数据集：标题对不上时报失败；统一标题后可以保存
+    bench.convert_requested.emit('dataset')
+    [error] = open_dialogs(window, ErrorDialog)
+    error.close()
+    assert state().get('table_type') == 'output'
+    bench.close_requested.emit()                                                # 撤销后和导出的一样，不再问
+    assert len(asked) == 3 and not open_dialogs(window, EditDatasetDialog)
+
+    # 表格编辑：转换入口连同没提交的改格一起转；保存时标题对不上只定位、不问转换
+    window.dataset_list.edit_dataset_requested.emit(1)
+    [bench] = open_dialogs(window, EditDatasetDialog)
+    text = to_table(DatasetDraft(session, 1).current).replace('\tt(s)\t', '\tT\t', 1)
+    monkeypatch.setattr(bench, 'table_changed', lambda: True)
+    monkeypatch.setattr(bench, 'table_value', lambda: text)
+    count = len(issues)
+    bench.save_requested.emit()
+    assert len(issues) == count and calls['set_table_error'][-1][1][0]['field'] == 'unit'
+    relax[0] = False
+    bench.table_finish_requested.emit(text)
+    assert len(issues) == count + 1 and bench._editing and state()['history'] == []
+    bench.convert_requested.emit('output')
+    monkeypatch.setattr(bench, 'table_changed', lambda: False)
+    assert len(issues) == count + 1 and (state().get('table_type'), len(state()['history'])) == ('output', 1)
+    bench.apply_requested.emit({'kind': 'operation', 'name': 'set_units', 'params': {'units': {0: 'time'}}})
+    assert state().get('title_issue') is None and state().get('table_type') == 'output'
+    bench.save_requested.emit()
+    assert not open_dialogs(window, EditDatasetDialog) and list(session.datasets) == [1, 2, 3]
+    assert session.entry(3).dataset.units[::3] == ['time'] * 3

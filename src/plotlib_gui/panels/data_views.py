@@ -428,7 +428,7 @@ class _CheckFilterButton[Key: Hashable](MenuFieldButton):
                 item = QListWidgetItem(label.text)
                 item.setData(BADGE_LABEL_ROLE, label)
                 item.setData(Qt.ItemDataRole.AccessibleTextRole, label.text)
-                item.setToolTip(plain_tooltip(label.text))
+                item.setToolTip(plain_tooltip(label.tooltip or label.text))
                 item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
                 item.setCheckState(Qt.CheckState.Checked if key in selected else Qt.CheckState.Unchecked)
                 self._list.addItem(item)

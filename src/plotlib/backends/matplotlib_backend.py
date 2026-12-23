@@ -5,7 +5,8 @@
 多线图、X-Y 图、双 Y 轴图和柱状图共用渲染流程。绘图计划确定数据及轴归属，版式预设提供轴和图例的默认样式。
 柱状图的位置由这里按系列序号算（并排偏移、堆叠底部）。
 """
-from collections.abc import Callable, Sequence
+import re
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -13,12 +14,17 @@ from typing import Any
 import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.artist import Artist
+from matplotlib.axis import Axis
 from matplotlib.backends.backend_agg import RendererAgg
-from matplotlib.ticker import Formatter, NullFormatter, NullLocator
+from matplotlib.cbook import is_math_text
+from matplotlib.text import Text
+from matplotlib.ticker import FixedLocator, Formatter, NullFormatter, NullLocator
 from matplotlib.transforms import Bbox
 
 from ..errors import PlotlibValueError
 from ..files import replacing
+from ..fonts import fullest_first
 from ..i18n import join
 from ..layouts import LAYOUTS, LayoutPreset, resolve_frame, resolve_legend
 from ..plot_spec import (DEFAULT_BARS, DEFAULT_FRAME, DEFAULT_LEGEND, DEFAULT_LINES, DEFAULT_SCATTER, DEFAULT_TICKS,
@@ -276,6 +282,7 @@ class MatplotlibBackend(ReadOnlyAfterInit):
         if 'right' in axes:
             self._apply_neglog_formatter(axes['right'], False, 'y2' in spec.neglog)
 
+        _order_math_fonts(fig)      # 放在回调之后：回调里加的标题、标注也要处理
         return shown, artists
 
     # 颜色条的尺寸（磅）：离右侧内容（右轴、图外图例）的间距、色条宽度
@@ -300,6 +307,7 @@ class MatplotlibBackend(ReadOnlyAfterInit):
         cax.set_axes_locator(lambda _cax, renderer: self._locate_colorbar(fig, axes, renderer))
         colorbar = fig.colorbar(mappable, cax=cax)
         colorbar.set_label(spec.colorbar.title)
+        _order_math_fonts(fig)      # 腾位置要量文字，先换好字体
         self._make_room(fig, axes, colorbar)
         return colorbar
 
@@ -577,6 +585,40 @@ def _measuring_renderer(fig):
     if get_renderer is not None:
         return get_renderer()
     return RendererAgg(fig.bbox.width, fig.bbox.height, fig.dpi)
+
+
+def _texts(artist: Artist) -> Iterator[Text]:
+    """
+    遍历绘图对象内需要检查字体的文字，包括轴标题和固定刻度的标签。
+
+    自动刻度按数值生成，跳过它的标签可避免提前创建全部刻度对象。
+    """
+    if isinstance(artist, Text):
+        yield artist
+    elif isinstance(artist, Axis):
+        yield artist.label
+        if isinstance(artist.get_major_locator(), FixedLocator):
+            yield from artist.get_ticklabels()
+    else:
+        for child in artist.get_children():
+            yield from _texts(child)
+
+
+def _order_math_fonts(fig) -> None:
+    """
+    调整含 MathText 表达式的文字对象的字体顺序，以覆盖表达式外的普通文字。
+
+    Matplotlib 使用第一个字体绘制表达式之外的文字。每个对象仅在原字体列表内调整，
+    已有首选字体覆盖充分时保持顺序。禁用数学解析或启用外部 LaTeX 的对象直接跳过。
+    """
+    for text in _texts(fig):
+        if not text.get_parse_math() or text.get_usetex():
+            continue
+        # Matplotlib 逐行判断是不是数学式；按没转义的 $ 切开，下标为偶数的段在数学式外面
+        plain = ''.join(part for line in text.get_text().split('\n') if is_math_text(line)
+                        for part in re.split(r'(?<!\\)\$', line)[::2])
+        if plain and (families := fullest_first(plain, text.get_fontproperties())) != text.get_fontfamily():
+            text.set_fontfamily(families)
 
 
 def _artists_of(spec_type: type, axis: str, curves: Sequence[CurveBase], artists: list) -> list:

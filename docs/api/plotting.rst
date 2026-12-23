@@ -78,6 +78,30 @@
    axes = make_axes_formatter(y=AxisStyle(limits=(0, None)))
    DataPlotter(data).plot(formatters=AxesFormatter(axes=axes))
 
+字体与数学表达式
+~~~~~~~~~~~~~~~~
+
+``DataPlotter(font_family=...)`` 接受单个字体族名或按优先级排列的字体族序列。
+默认使用 Arial，并在本机安装常见中文字体时追加中文回退字体。
+:func:`~plotlib.available_fonts` 可查询已安装的字体族，并按是否含中文字形筛选。
+
+Matplotlib 的普通文字使用逐字形回退。对于含 MathText 表达式的标题、图例、固定刻度标签和绘图回调中的文字，
+绘图器根据表达式之外的字符覆盖程度选择当前字体列表中的首选字体。
+例如 ``应变 $\\epsilon$ (%)`` 中的中文及百分号会使用同一首选字体，数学表达式仍按数学排版规则显示。
+绘图结束后通过原生 Matplotlib 对象添加文字时，可直接指定所需字体族。
+
+.. code-block:: python
+
+   from plotlib import DataPlotter, available_fonts, Layer
+
+   chinese_fonts = available_fonts(chinese=True)
+   families = ('DejaVu Sans', *chinese_fonts[:1])
+   result = DataPlotter(data, font_family=families).plot(Layer(0, 1))
+   result.close()
+
+这里优先使用 Matplotlib 随附的 DejaVu Sans，并追加当前环境中的一个中文字体（如果已安装）。
+指定字体只能覆盖其实际包含的字形。
+
 折线标记
 ~~~~~~~~
 

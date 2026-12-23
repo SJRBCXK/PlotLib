@@ -13,7 +13,8 @@
 import copy
 import os
 import warnings
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime
 from numbers import Integral
@@ -37,7 +38,7 @@ from plotlib.operators import UniformGrid, uniform_grid
 from plotlib.plot_spec import FigureRef
 from plotlib.selection import Selection
 
-from .editdataset import EditStep, EditTable, anchored
+from .editdataset import EditStep, anchored, display_step
 from .errors import DesktopKeyError, DesktopTypeError, DesktopValueError
 from .records import (Batch, BatchProposal, BatchRecipe, ComputePreview, DatasetEntry, DerivedSource, EditIssue,
                       FigureEditOutcome, FileSource, OnsetPreview, PageMismatch)
@@ -365,8 +366,7 @@ class Session:
             parent = self.datasets.get(base_id)
             name = f'{parent.name if parent is not None else f"#{base_id}"}（{description}）'
         dataset_id = self._next_dataset_id
-        edits = tuple(replace(step, table=None) if isinstance(step, EditTable) and step.table is not None else step
-                      for step in steps)
+        edits = tuple(display_step(step) for step in steps)
         entry = DatasetEntry(id=dataset_id, name=name, dataset=dataset, schemes={},
                              source=DerivedSource(parent_id=base_id, description=description, edits=edits))
         # ② 再提交
@@ -739,9 +739,13 @@ class Session:
             raise DesktopKeyError('error.session.confirmation_missing')
         return candidate.figures
 
-    def _propose(self, batch: Batch, recipe: BatchRecipe) -> BatchProposal:
-        """画出 *recipe* 的候选、重放各图队列；没有跳过就提交，否则存下候选等确认（替换这批之前的候选）。"""
-        # ① 先算好：按批次的分组快照画候选，再逐张重放单图队列。出错时释放候选的全部图，Session 还没动
+    def _draw_recipe(self, recipe: BatchRecipe) -> tuple[MatplotlibFigures | PlotlyFigures, PlotlyPages | None,
+                                                         list[EditIssue], PageMismatch | None]:
+        """
+        按配方画一份新的结果：用分组快照画整批，再逐张重放单图队列。
+
+        返回图、翻页结果、跳过的单图修改和合成失败的页；合成失败时翻页结果是重放前的，已过时。出错时释放画好的图。
+        """
         entry = self.entry(recipe.dataset_id)
         groups = Group(entry.dataset, copy.deepcopy(recipe.groups_config))     # Group 会原地整理传入的配置
         figures, pages = draw_request(entry.dataset, groups, recipe.request)
@@ -762,6 +766,12 @@ class Session:
         except BaseException:
             _release(figures)
             raise
+        return figures, pages, issues, mismatch
+
+    def _propose(self, batch: Batch, recipe: BatchRecipe) -> BatchProposal:
+        """画出 *recipe* 的候选、重放各图队列；没有跳过就提交，否则存下候选等确认（替换这批之前的候选）。"""
+        # ① 先算好：出错时候选的图都已释放，Session 还没动
+        figures, pages, issues, mismatch = self._draw_recipe(recipe)
         candidate = _Candidate(batch_id=batch.id, revision=batch.revision, recipe=recipe, figures=figures,
                                pages=pages, mismatch=mismatch)
         if not issues:
@@ -790,6 +800,53 @@ class Session:
         """作废并释放批次 *batch_id* 的待确认候选。"""
         for confirmation in [key for key, candidate in self._candidates.items() if candidate.batch_id == batch_id]:
             _release(self._candidates.pop(confirmation).figures)
+
+    @contextmanager
+    def redrawn_batch(self, batch_id: int) -> Iterator[tuple[MatplotlibFigures | PlotlyFigures, PlotlyPages | None]]:
+        """
+        按当前批次配方重新绘图，供正式导出使用。
+
+        重画包含批次的分组快照与当前单图修改，使用配方所设图幅。临时图形在退出上下文时释放，
+        原批次、窗口显示状态与会话通知均不受影响。
+
+        Parameters
+        ----------
+        batch_id : int
+            批次编号。
+
+        Yields
+        ------
+        figures : MatplotlibFigures or PlotlyFigures
+            图键、顺序和 ``Batch.figures`` 相同。
+        pages : PlotlyPages or None
+            「全部页」的翻页结果；没有翻页，或单图修改让各页合成不了时为 None。
+
+        Raises
+        ------
+        DesktopKeyError
+            没有这个批次。
+
+        Examples
+        --------
+        >>> from pathlib import Path
+        >>> from tempfile import TemporaryDirectory
+        >>> from plotlib_gui.requests import CurveRequest
+        >>> from plotlib_gui.session import Session
+        >>> with TemporaryDirectory() as folder:
+        ...     source = Path(folder) / 'sample.csv'
+        ...     _ = source.write_text('A,Time,Voltage\\n,0,1\\n,1,2\\n', encoding='utf-8')
+        ...     session = Session()
+        ...     dataset_id = session.load(source, columns_per_sample=3)
+        ...     batch_id = session.plot(CurveRequest(dataset_id=dataset_id))
+        ...     with session.redrawn_batch(batch_id) as (figures, pages):
+        ...         _ = figures.save(Path(folder) / 'figures', format='png', dpi=300)
+        ...     session.delete_batch(batch_id)
+        """
+        figures, pages, _, mismatch = self._draw_recipe(self._batch(batch_id).recipe)
+        try:
+            yield figures, None if mismatch is not None else pages
+        finally:
+            _release(figures)
 
     def delete_batch(self, batch_id: int) -> None:
         """删除一批结果并释放它的图。接线层应先关掉这批图的窗口。"""

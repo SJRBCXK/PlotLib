@@ -23,11 +23,12 @@ from plotlib.editdataset import EditParameter, edit_operations
 from plotlib.errors import PlotlibError
 from plotlib.formula import FormulaError, parse_formula
 from plotlib.group import Group, GroupBuilder
+from plotlib.output_table import OutputTable
 from plotlib.plan import channel_unit, sample_name
 from plotlib.plot_spec import AxisStyle, FigureRef
 
-from .editdataset import (DatasetDraft, DatasetSnapshot, EditOperation, EditStep, EditTable, FromDataset, RowBound,
-                          RowsFromPoints, RowsSnapshot)
+from .editdataset import (ConvertTable, DatasetDraft, DatasetSnapshot, EditOperation, EditStep, EditTable, FromDataset,
+                          RowBound, RowsFromPoints, RowsSnapshot)
 from .errors import DesktopError
 from .forms import bar_values, curve_values, edit_param_value, figure_ref_values
 from .i18n import ui_count, ui_text
@@ -35,14 +36,16 @@ from .records import Batch, ComputePreview, DatasetEntry, DerivedSource, EditIss
 from .requests import (BarRequest, ComputeRequest, FormulaRowsStep, FormulaStep, OperationStep, PerSampleValues,
                        PlotRequest)
 from .session import Session
-from .view_types import (AxisRangeMode, BatchEditDataValues, BatchEditViewValues, ChannelItem, ComputeGapChannelItem,
+from .view_types import (AxisRangeMode, BatchEditDataValues, BatchEditViewValues, ChannelItem, ChannelTitlesItem,
+                         ComputeGapChannelItem,
                          ComputeGapItem, ComputeMode, ComputeNonfiniteItem, ComputeX, ComputeOperationItem, ComputeParameterItem,
                          ComputePreviewColumnItem, ComputePreviewValues, ComputeResampledItem, DatasetItem,
                          FormulaCheckValues, FormulaDiagnosticValues,
-                         FormulaMissingChannelsItem,
+                         FormulaMissingChannelsItem, DataExportFormat, DataExportLayout, DataExportScopeValues,
                          DatasetOption, EditAxisKey, EditDraftState, EditIssueTarget, EditIssueValues,
                          EditOperationItem, EditParameterItem,
                          EditPointCoverage, EditPointSourceItem, EditResultValues, EditTableErrorValues,
+                         EditTitleIssueValues,
                          FigureEditViewValues, FigureKey,
                          GroupConfigValues, GroupItem, GroupOptions, GroupPlanner, GroupSchemeItem,
                          OnsetDiagnosisErrorValues, OnsetDiagnosisValues, PointSourceItem, PreviewColumnItem,
@@ -613,11 +616,20 @@ def figure_titles(batch: Batch) -> dict[FigureKey, str]:
     return {key: drawn.spec.name or kind for key, drawn in batch.figures.items()}
 
 
+def batch_title(session: Session, batch: Batch) -> str:
+    """一批的完整标题：编号、数据集名和图数（Plotly 写后端名）。"""
+    return ui_text('result.batch_title', id=batch.id, dataset=session.entry(batch.recipe.dataset_id).name,
+                   detail=_batch_detail(batch))
+
+
+def _batch_detail(batch: Batch) -> str:
+    plotly = batch.recipe.request.backend == 'plotly'
+    return 'Plotly' if plotly else ui_count('result.figure_count', len(figure_titles(batch)))
+
+
 def _result_item(session: Session, batch: Batch, windows: Mapping[WindowKey, WindowState],
                  active: WindowKey | None) -> ResultItem:
     titles = figure_titles(batch)
-    plotly = batch.recipe.request.backend == 'plotly'
-    detail = 'Plotly' if plotly else ui_count('result.figure_count', len(titles))
     figures: list[ResultFigureItem] = []
     for key, title in titles.items():
         state = windows.get((batch.id, key), 'closed')
@@ -627,11 +639,11 @@ def _result_item(session: Session, batch: Batch, windows: Mapping[WindowKey, Win
     name = session.entry(dataset_id).name
     # title 是拼好的整行（提示、无障碍和兼容用）；dataset_name、detail_label 给目录分开绘制正文和副标签
     return {'id': batch.id,
-            'title': ui_text('result.batch_title', id=batch.id, dataset=name, detail=detail),
+            'title': batch_title(session, batch),
             'dataset': dataset_id,
             'figures': figures,
             'dataset_name': name,
-            'detail_label': detail}
+            'detail_label': _batch_detail(batch)}
 
 
 # ============================================================================
@@ -809,18 +821,77 @@ def edit_draft_state(session: Session, draft: DatasetDraft) -> EditDraftState:
     每项带源通道和各样品参与检测的通道（含没检出的）。不可用时列表为空，``points_reason`` 给出原因。
     拼接的候选（``datasets``）是底数据集以外的已登记数据集，写法同 `dataset_options`。
     历史包含可重做的步骤，说明见 `edit_step_summary`；``history_index`` 是已应用的步数。
+    ``table_type``、``title_issue``、``channel_titles`` 始终提供，分别表示当前表类型、
+    已提交结果的首处标题冲突及输出表的多标题通道候选。尚未提交的格编辑由工作台独立维护。
     """
     current = draft.current
     usable = draft.points_usable
+    issue = current.dataset_error() if isinstance(current, OutputTable) else None
     return {'base': {'id': draft.base_id, 'name': draft.base_name}, 'locked': draft.locked, 'dirty': draft.dirty,
             'can_undo': draft.can_undo, 'can_redo': draft.can_redo,
             'samples': sample_items(current), 'channels': channel_items(current),
             'point_sources': _edit_point_sources(session, draft.base_id, current) if usable else [],
-            'points_reason': None if usable else ui_text('editdataset.points_changed'),
+            'points_reason': None if usable else ui_text('editdataset.points_output' if draft.table_type == 'output'
+                                                         else 'editdataset.points_changed'),
             'datasets': [option for option in dataset_options(session) if option['id'] != draft.base_id],
             'history': [{'kind': step.kind, 'summary': edit_step_summary(step)}  # type: ignore[typeddict-item]
                         for step in draft.history],
-            'history_index': draft.position}
+            'history_index': draft.position,
+            'table_type': draft.table_type,
+            'title_issue': title_issue_values(issue) if issue is not None else None,
+            'channel_titles': _channel_titles(current) if isinstance(current, OutputTable) else []}
+
+
+def title_issue_values(error: PlotlibError) -> EditTitleIssueValues:
+    """同一通道标题不一致的报错（``dataset.unit_mismatch``）给窗口说明和定位；列位置从 0 数，文字里从 1 数。"""
+    values = error.values
+    return {'message': _table_error_text(error) or str(error), 'column': cast(int, values['column']),
+            'sample': cast(int, values['sample']), 'channel': cast(int, values['channel']),
+            'expected': str(values['expected']), 'unit': str(values['unit'])}
+
+
+def _channel_titles(dataset: DataSet) -> list[ChannelTitlesItem]:
+    """输出表的通道候选：每个通道有哪些标题、各是哪些样品用的，以及没有这个通道的样品。"""
+    samples = list(dict.fromkeys(dataset.sample_idx))
+    titles: dict[int, dict[str, list[int]]] = {}
+    for sample, channel, unit in zip(dataset.sample_idx, dataset.channel_idx, dataset.units):
+        titles.setdefault(channel, {}).setdefault(unit, []).append(sample)
+    return [{'id': channel, 'titles': list(found.items()),
+             'missing': [sample for sample in samples if not any(sample in used for used in found.values())]}
+            for channel, found in sorted(titles.items())]
+
+
+def data_export_scope(dataset: DataSet) -> DataExportScopeValues:
+    """
+    一份要导出的数据：行列数、样品数，以及各布局、格式写不写得出（原因按界面语言，能写为 None）。
+
+    资格由库的 `plotlib.DataSet.save_error` 判断；报错文字换成界面的说法，行号、列号从 1 数。
+    """
+    def reason(layout: DataExportLayout, table_format: DataExportFormat) -> str | None:
+        error = dataset.save_error(layout, format=table_format)
+        return None if error is None else _save_error_text(error)
+
+    return {'rows': int(dataset.data.shape[0]), 'columns': len(dataset.names), 'samples': len(set(dataset.sample_idx)),
+            'issues': {layout: {table_format: reason(layout, table_format) for table_format in DATA_EXPORT_FORMATS}
+                       for layout in DATA_EXPORT_LAYOUTS}}
+
+
+DATA_EXPORT_LAYOUTS: tuple[DataExportLayout, ...] = ('standard', 'plain')
+DATA_EXPORT_FORMATS: tuple[DataExportFormat, ...] = ('csv', 'xlsx')
+
+
+def _save_error_text(error: PlotlibError) -> str:
+    """写不出文件的原因：有界面文案的（``data_export.issue_*``）用它，其余用表格报错的文案或库的原文。"""
+    values = dict(error.values)
+    for name in ('row', 'column'):
+        if isinstance(position := values.get(name), int):
+            values[name] = position + 1
+    if (row_name := _TABLE_ROW_NAMES.get(str(values.get('field')))) is not None:
+        values['field'] = ui_text(row_name)
+    try:
+        return ui_text(f"data_export.issue_{error.key.removeprefix('save.')}", **values)
+    except KeyError:
+        return _table_error_text(error) or str(error)
 
 
 def _edit_point_sources(session: Session, base_id: int, current: DataSet) -> list[EditPointSourceItem]:
@@ -970,6 +1041,10 @@ def edit_step_summary(step: EditStep) -> str:
     几项内置操作的模板要拼条件或分情况，由 `_SUMMARY_COMPOSERS` 组句；没有模板的（脚本登记的）写成
     「登记名：参数 = 值，…」，只列写了的参数。
     """
+    if isinstance(step, ConvertTable):
+        if step.step is not None:
+            return ui_text('editdataset.summary_convert_then', step=edit_step_summary(step.step))
+        return ui_text(f'editdataset.summary_to_{step.to}')
     if isinstance(step, EditTable):
         if step.cells is not None and step.rows is not None:
             return ui_text('editdataset.summary_edit_cells', count=len(step.cells), rows=step.rows)

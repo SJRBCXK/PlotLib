@@ -395,6 +395,8 @@ write_fit_html(pages, "pages.html", initial_page=2)    # 打开时停在样品 2
 
 绘图后可以从 `plotlib.figure_editor` 导入 `FigureEditor`，按图键修改指定结果的轴标题、图幅或样式等设置。桌面程序也提供批次与单图编辑。 [绘图指南](docs/api/plotting.rst) · [桌面程序指南](docs/api/desktop.rst)
 
+桌面正式导出支持按当前批次配方重画并写出 Matplotlib 图片或 Plotly HTML，也可从数据集目录及工作台将整表或当前可见列导出为 CSV、XLSX。工作台支持转换输出表，整理不同通道标题的列并导出。 [桌面程序指南](docs/api/desktop.rst)
+
 ### 后端限制
 
 Plotly 支持 `'linear'` 和 `'log'`，刻度格式支持 `.Nf`、`.Ne`、`.Ng` 和 `.N%`，其中 `N` 为精度。`scaler` 和单独设置次刻度标签样式仅由 Matplotlib 支持。Plotly 图例的拖动设置通过 `fig.show(config=...)` 或导出时的 `config` 传入显示端。

@@ -11,8 +11,12 @@ type LineStyleValue = str | list[float] | tuple[float, ...]
 type FigureKey = int | str | None  # None 表示 Plotly 的「全部页」条目。
 type ResultWindowKey = tuple[int, FigureKey]  # 批次编号和图键。
 type WindowState = Literal["visible", "hidden", "closed"]
-type ExportScope = Literal["figure", "batch"]
+type ExportScope = Literal["figure", "batch", "selected"]
 type ExportFormat = Literal["png", "svg", "pdf", "html"]
+type EditTableType = Literal["dataset", "output"]
+type DataExportScope = Literal["all", "visible"]
+type DataExportLayout = Literal["standard", "plain"]
+type DataExportFormat = Literal["csv", "xlsx"]
 
 
 class DatasetOption(TypedDict):
@@ -355,7 +359,7 @@ class OperationEditValues(TypedDict):
 # 工作台处理只提交登记式参数，表格编辑由独立信号直接提交 TableData 或 TSV。
 type EditFormValues = OperationEditValues
 type EditStepKind = str  # 实际登记名，或 edit_table；允许脚本扩展的操作。
-type EditCloseChoice = Literal["save", "discard", "keep"]
+type EditCloseChoice = Literal["save", "export", "discard", "keep"]
 
 
 class EditPointCoverage(TypedDict):
@@ -378,8 +382,25 @@ class EditHistoryItem(TypedDict):
     summary: str  # 接线按当前语言生成的步骤摘要。
 
 
+class EditTitleIssueValues(TypedDict):
+    """同号通道标题不一致的首处冲突和零基物理列位置。"""
+    message: str
+    column: int
+    sample: int
+    channel: int
+    expected: str
+    unit: str
+
+
+class ChannelTitlesItem(TypedDict):
+    """同号通道的标题变体、覆盖样品与缺失样品。"""
+    id: int
+    titles: list[tuple[str, list[int]]]
+    missing: list[int]
+
+
 class EditDraftState(TypedDict):
-    """当前草稿的底数据集、状态、表单候选和历史位置。操作描述通过独立登记表提供。"""
+    """当前草稿的底数据集、表类型、保存资格、表单候选和历史位置。"""
 
     base: DatasetOption
     locked: bool  # 草稿处于表格编辑期，对应界面解锁。
@@ -393,6 +414,9 @@ class EditDraftState(TypedDict):
     points_reason: str | None  # 起始点候选不可用的本地化原因。
     history: list[EditHistoryItem]  # 按时间排列，包含可重做的步骤。
     history_index: int  # 已应用的步数，0 表示初始状态。
+    table_type: EditTableType
+    title_issue: EditTitleIssueValues | None  # 已提交结果的首处标题冲突，无冲突时为 None。
+    channel_titles: list[ChannelTitlesItem]  # 输出表的标题变体；严格数据集为空列表。
 
 
 class WorkbenchTableValues(TypedDict):
@@ -458,7 +482,7 @@ class OnsetDiagnosisErrorValues(TypedDict):
 
 
 class ResultExportSelection(TypedDict):
-    """目录批量导出的顺序与范围。按批次导出时图键为 None。"""
+    """目录多选的目标及原始范围（figure 或 batch）。按批次导出时图键为 None。"""
     scope: ExportScope
     targets: list[ResultWindowKey]
 
@@ -468,7 +492,23 @@ class ExportValues(TypedDict):
     scope: ExportScope
     format: ExportFormat
     dpi: int | None  # 仅 PNG 使用。
-    path: str  # 单张图用文件路径，整批用目录路径。
+    path: str  # 单图用文件路径，整批与所选项目用目录路径。
+
+
+class DataExportScopeValues(TypedDict):
+    """选定列范围的表尺寸和各布局、格式组合的写出资格。"""
+    rows: int
+    columns: int
+    samples: int
+    issues: dict[DataExportLayout, dict[DataExportFormat, str | None]]  # None 表示组合可写，否则为本地化原因。
+
+
+class DataExportValues(TypedDict):
+    """数据导出请求，范围选取和写出均由接线层执行。"""
+    scope: DataExportScope
+    layout: DataExportLayout
+    format: DataExportFormat
+    path: str
 
 
 class ScatterMapValues(TypedDict):

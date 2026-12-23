@@ -150,7 +150,8 @@ class FigureWindows(QObject):
 
     图窗右键的「编辑单图」、Matplotlib 画布和两侧留白处的左键双击均发出 ``edit_requested(key)``；
     右键「定位编辑」的某一类发出 ``edit_section_requested(key, 大类)``，可选的大类由接线用 `set_edit_sections` 给；
-    右键「隐藏窗口」由这里直接隐藏。「全部页」的「打开独立页」发出 ``open_page_requested(key)``，
+    右键「隐藏窗口」由这里直接隐藏。「导出此图」发出 ``export_requested(key)``，
+    「全部页」的「打开独立页」发出 ``open_page_requested(key)``，
     修改后用 `update` 原位替换窗口内容。窗口的批号徽标按键里的批次编号给，标题只放图名。
     """
 
@@ -158,6 +159,7 @@ class FigureWindows(QObject):
     edit_requested = Signal(object)             # WindowKey
     edit_section_requested = Signal(object, str)    # WindowKey, 大类（'page'、'axes'、'appearance' 等）
     open_page_requested = Signal(object)        # WindowKey
+    export_requested = Signal(object)           # WindowKey
 
     def __init__(self, area: QMdiArea, limit: int = WINDOW_LIMIT, parent: QObject | None = None):
         super().__init__(parent)
@@ -314,7 +316,7 @@ class FigureWindows(QObject):
             lambda window_id, section: self.edit_section_requested.emit(self._keys[window_id], section))
         window.hide_requested.connect(lambda window_id: self.hide(self._keys[window_id]))
         window.open_page_requested.connect(lambda window_id: self.open_page_requested.emit(self._keys[window_id]))
-        # export_requested 等 D05 正式导出再连：没连时右键「导出此图」不可用
+        window.export_requested.connect(lambda window_id: self.export_requested.emit(self._keys[window_id]))
         self._windows[key] = window
         self._keys[window_id] = key
         self._area.addSubWindow(window)

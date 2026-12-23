@@ -295,6 +295,7 @@ class DataSetList(QWidget):
     preview_requested = Signal(int)
     reorder_requested = Signal(int)
     edit_dataset_requested = Signal(int)
+    export_requested = Signal(int)
     manage_groups_requested = Signal(int)
     create_group_requested = Signal(int)
     compute_requested = Signal(int)
@@ -545,6 +546,8 @@ class DataSetList(QWidget):
         compute = menu.addAction(ui_text("catalog.compute"), lambda: self.compute_requested.emit(dataset_id))
         compute.setEnabled(_connected(self, self.compute_requested))
         menu.addSeparator()
+        export = menu.addAction(ui_text("catalog.export_data"), lambda: self.export_requested.emit(dataset_id))
+        export.setEnabled(_connected(self, self.export_requested))
         menu.addAction(ui_text("catalog.delete_dataset"), lambda: self._confirm_delete(dataset_id))
         return menu
 

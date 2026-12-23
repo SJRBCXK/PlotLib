@@ -330,8 +330,12 @@ def test_edit_figure_recomposes_plotly_pages(tmp_path):
     outcome = session.edit_figure(batch_id, 1, ref, FigurePatch(figure=FigureChanges(figsize=(5.0, 3.0))))
     assert outcome.mismatch == batch.page_mismatch == PageMismatch(pages=(1,), fields=('figsize',))
     assert batch.pages is stale and batch.figures[1].figsize == (5.0, 3.0)
+    with session.redrawn_batch(batch_id) as (_, pages):
+        assert pages is None        # 合成不了，不给过时的
     session.restore_figure(batch_id, 2, ref)
     assert batch.page_mismatch is None and batch.pages is not stale and batch.pages.labels[1] == 'S1'
+    with session.redrawn_batch(batch_id) as (_, pages):
+        assert pages is not None and pages is not batch.pages and pages.labels == batch.pages.labels
 
     single = session.plot(CurveRequest(dataset_id=1, backend='plotly', accumulate=True))
     session.edit_figure(single, 0, FigureRef('all', 'main'), FigurePatch(members=(MemberChanges(sample=0, rows=2),)))
@@ -967,9 +971,32 @@ def test_batch_redraws_with_groups_at_plot_time(tmp_path):
 
     recipe = session.batches[batch_id].recipe
     assert recipe.groups_config == {'A': {'num': [0, 1], 'linestyle': 'dash'}}     # 快照没有跟着变
-    entry = session.entry(recipe.dataset_id)
-    redrawn, _ = draw_request(entry.dataset, Group(entry.dataset, recipe.groups_config), recipe.request)
-    assert summary(redrawn) == drawn_then
+    with session.redrawn_batch(batch_id) as (redrawn, pages):
+        assert summary(redrawn) == drawn_then and pages is None
+
+
+def test_redrawn_batch_ignores_what_the_window_shows(tmp_path):
+    """导出用的重画带着单图修改，不受窗口里缩放的影响；批次不变、不通知，用完（含中途出错）就释放。"""
+    from plotlib.figure_editor import FigureChanges, FigurePatch
+    from plotlib.plot_spec import FigureRef
+
+    session, batch_id, heard = sample_batch(tmp_path)
+    session.edit_figure(batch_id, 0, FigureRef('sample', 1), FigurePatch(figure=FigureChanges(name='乙')))
+    batch = session.batches[batch_id]
+    expected = summary(batch.figures)
+    batch.figures[1].axes['left'].set_xlim(1, 2)        # 工具条放大
+    heard.clear()
+    before = plt.get_fignums()
+    with session.redrawn_batch(batch_id) as (redrawn, _):
+        assert summary(redrawn) == expected and redrawn[1].spec.name == '乙'
+        assert all(redrawn[key].fig is not batch.figures[key].fig for key in batch.figures)
+    assert plt.get_fignums() == before
+    with pytest.raises(OSError), session.redrawn_batch(batch_id):
+        raise OSError
+    assert plt.get_fignums() == before
+    assert (batch.revision, heard, batch.figures[1].axes['left'].get_xlim()) == (1, [], (1, 2))
+    with pytest.raises(DesktopKeyError), session.redrawn_batch(99):
+        pass
 
 
 def test_plot_snapshots_the_chosen_scheme_and_batch_keeps_it(tmp_path):

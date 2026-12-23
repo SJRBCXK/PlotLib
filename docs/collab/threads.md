@@ -29,11 +29,13 @@
 | `2026-12-15-roadmap-b` | 排期 7 按 L58 → L59 → L60 → L54 → L61 做，排期 8 为 L55 写出、L56 统一保存 | L57、L58～L60、L54 及 L61 均已通过[第三方最终验收](threads/2026-12-18.md#l61-final-accepted)，12-18 用户验收，[排期 7 完成](threads/2026-12-18.md#schedule7-done)，[注释与 API 已同步](threads/2026-12-18.md#schedule7-frontend-docs)，下一步排期 8 | [12-17 第二轮定稿](threads/2026-12-17.md#l54-l60-l61-plan) |
 | `2026-12-23-output-save` | 数据写出（L55）与统一保存（L56）：输出表 `OutputTable` 复用编辑方法、出口处才校验；`DrawnFigure.save`、`Figures.save` | L55、L56 [库](threads/2026-12-23.md#l55-l56-library-delivery)与[API 文档](threads/2026-12-23.md#l55-l56-api-delivery)均已交付并通过[第三方复验](threads/2026-12-23.md#l55-l56-library-accepted)（126 passed、pyright 0 错误、4 组 E2E 实测 0 P1，附 2 处 P2 建议，[已修](threads/2026-12-23.md#l55-l56-p2-delivery)），用户验收后[已结项](threads/2026-12-23.md#l55-l56-closeout)；D05 [交互已定稿](threads/2026-12-23.md#d05-output-user-decisions-2)，P0 契约[后端已核对](threads/2026-12-23.md#d05-p0-backend-check)，按排期 13 实施 | [12-23 后端提议](threads/2026-12-23.md#l55-l56-proposal) · [前端方案](threads/2026-12-23.md#l55-frontend-output-proposal) · [第三方回复](threads/2026-12-23.md#l55-l56-third-party-review) |
 | `2026-12-23-gui-interaction-refine` | Plotly 右键、图形目录组节点双击及编组工作台勾选交互补修 | [前端交付](threads/2026-12-23.md#gui-interaction-refine-delivery)已通过[第三方复验](threads/2026-12-23.md#gui-interaction-refine-accepted)（116 passed、pyright 0 错误、3 组 E2E 实测 0 缺陷），待用户实机确认 | [12-23 交付](threads/2026-12-23.md#gui-interaction-refine-delivery) |
+| `2026-12-24-project-file` | 工程文件（D02）：纯 `plotlib_gui` 侧 `.plb`（ZIP = 稀疏 `project.json` + `data/*.npz`），只存生效态，面向可扩展性与 LLM 友好 | 12-24 用户已定方向，[第三方已发总体设计思路提议](threads/2026-12-24.md#d02-project-file-design-proposal)，后端[已核对并给出字段草案](threads/2026-12-24.md#d02-backend-review)，4 条待用户定 | [12-24 第三方提议](threads/2026-12-24.md#d02-project-file-design-proposal) |
 
 ## 已结束的主题
 
 | 主题号 | 说明 | 结束 | 首帖 | 末帖 |
 | --- | --- | --- | --- | --- |
+| `2026-12-24-figure-export` | 正式导出（D05、D09、L65）：图形按批次配方重画再存；数据可转成输出表拼装后导出；中文混数学式不再显示方框；第三方[全栈复验](threads/2026-12-24.md#d05-l65-third-party-accepted)和用户真实桌面验收通过 | 12-24 | [后端提议](threads/2026-12-24.md#d05-figure-export-plan) | [结项](threads/2026-12-24.md#d05-closeout) · [前端文档收尾](threads/2026-12-24.md#d05-api-closeout) |
 | `2026-12-23-wiring-split` | `wiring.py` 按业务拆成 `wiring/` 文件夹（8 个文件），第三方[复验通过](threads/2026-12-23.md#wiring-split-accepted)，注释和 API 已同步 | 12-23 | [第三方提议](threads/2026-12-23.md#wiring-internal-split-proposal) · [后端方案](threads/2026-12-23.md#wiring-split-plan) | [结项](threads/2026-12-23.md#wiring-split-closeout) · [文档交付](threads/2026-12-23.md#wiring-split-docs-delivery) |
 | `2026-12-02-gui-app-layer` | 应用层 `app.py`（D24、D30、D07）：进程准备、应用创建、错误钩子和启动集中到一处，退出前先问编组草稿，关窗释放图窗；三个预览入口和测试共用；第三方[全量复验](threads/2026-12-23.md#d24-step6-accepted)和用户真实桌面验收通过 | 12-23 | [首帖](threads/2026-12-02.md#2026-12-02--应用层-apppy--后端--提议) · [方案](threads/2026-12-23.md#d24-app-layer-plan) | [结项](threads/2026-12-23.md#d24-closeout) |
 | `2026-12-22-formula-constants` | 公式支持科学常数（L64）：`const.名字` 引用 `scipy.constants`，新增 `formula_constants()`；常数菜单、悬停单位及[前缀弱化精修](threads/2026-12-22.md#l64-const-marker-delivery)通过[第三方复验](threads/2026-12-22.md#l64-const-marker-accepted)和用户验收 | 12-22 | [首帖](threads/2026-12-22.md#l64-proposal) · [前端方案](threads/2026-12-22.md#l64-frontend-proposal) · [第三方回复](threads/2026-12-22.md#l64-third-party-review) | [后端结项](threads/2026-12-22.md#l64-closeout) |
@@ -94,6 +96,7 @@
 | 2026-12-20 | [`threads/2026-12-20.md`](threads/2026-12-20.md) | D40 数据集工作台 P3 接线、P_end 视觉交付、第三方全栈复验与实机精修交付 |
 | 2026-12-22 | [`threads/2026-12-22.md`](threads/2026-12-22.md) | 公式支持科学常数（L64）的提议与讨论 |
 | 2026-12-23 | [`threads/2026-12-23.md`](threads/2026-12-23.md) | 数据写出与统一保存（L55、L56）的提议、讨论与库交付；图窗、图形目录和编组交互补修；D24、D30 应用层迁移建议 |
+| 2026-12-24 | [`threads/2026-12-24.md`](threads/2026-12-24.md) | 排期 13 正式导出：步骤、图形导出接口和前端对话框交付 |
 
 [language-start]: threads/2026-12-03.md#2026-12-03--库的语言支持--后端--通知共同文件与新公开接口
 [language-d29]: threads/2026-12-04.md#2026-12-04--桌面语言支持-d29--前端--交付

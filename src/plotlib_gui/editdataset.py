@@ -7,6 +7,9 @@
 处理操作的步骤是冻结的 `EditOperation`：库登记表（`plotlib.edit_operations`）里的登记名加参数，套用时按名字调库函数；
 表格编辑是 `EditTable`。引用点结果的裁切（`RowsFromPoints`）和拼接引用的数据集（`FromDataset`）在草稿应用时
 换成快照（`RowsSnapshot`、`DatasetSnapshot`），之后重放只用快照，原数据集删掉也不影响。
+
+草稿默认使用严格的数据集，也可以通过 `ConvertTable` 转成 `~plotlib.OutputTable`。
+输出表允许同号通道使用不同标题，仍可继续编辑、撤销、重做及导出；保存为子数据集时需要通过严格校验。
 """
 
 from __future__ import annotations
@@ -14,7 +17,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any, ClassVar, Self
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
 
 import numpy as np
 
@@ -22,8 +25,10 @@ from plotlib import editdataset as lib
 from plotlib.compute import point_rows, points
 from plotlib.dataset import DataSet
 from plotlib.editdataset import TableData
+from plotlib.errors import PlotlibError
+from plotlib.output_table import OutputTable
 
-from .errors import DesktopValueError
+from .errors import DesktopError, DesktopValueError
 from .records import EditPreview
 
 if TYPE_CHECKING:
@@ -310,7 +315,7 @@ class EditTable(_Plain):
     def apply(self, dataset: DataSet) -> DataSet:
         """重放完整表格或数值差量；仅为来源说明保留的步骤不可重放。"""
         if self.table is not None:
-            return lib.from_table_data(self.table)
+            return _parsed(self.table, output=isinstance(dataset, OutputTable))
         if self.cells is None or self.rows is None:
             raise DesktopValueError('error.editdataset.not_replayable')
         table = lib.to_table_data(dataset)
@@ -321,12 +326,73 @@ class EditTable(_Plain):
         values[:kept] = table.values[:kept]
         for row, column, value in self.cells:
             values[row, column] = value
-        return lib.from_table_data(replace(table, values=values))
+        return _parsed(replace(table, values=values), output=isinstance(dataset, OutputTable))
 
 
+type TableType = Literal['dataset', 'output']
 
-type EditStep = EditOperation | EditTable
+
+@dataclass(frozen=True)
+class ConvertTable(_Plain):
+    """
+    转换草稿的表类型，执行时检查目标类型的结构约束。
+
+    标题不一致的操作可以在转换为输出表后应用。转换和操作作为同一历史步骤，撤销一次即恢复两者之前的状态。
+
+    Attributes
+    ----------
+    to : {'dataset', 'output'}
+        转换后的表类型。
+    step : EditOperation or EditTable or None
+        转换后立即应用的可选处理或表格编辑步骤。
+    """
+
+    to: TableType
+    step: EditOperation | EditTable | None = None
+
+    kind: ClassVar[str] = 'convert_table'
+
+    @property
+    def keeps_rows(self) -> bool:
+        """转换不动数据，看接着做的一步。"""
+        return self.step is None or self.step.keeps_rows
+
+    @property
+    def keeps_ids(self) -> bool:
+        """转换不动编号，看接着做的一步。"""
+        return self.step is None or self.step.keeps_ids
+
+    def resolved(self, session: Session, dataset: DataSet) -> ConvertTable:
+        """接着做的一步换成快照。"""
+        return self if self.step is None else replace(self, step=self.step.resolved(session, dataset))
+
+    def apply(self, dataset: DataSet) -> DataSet:
+        """换类型，再套用接着做的一步。"""
+        if self.to == 'output':
+            dataset = OutputTable.from_dataset(dataset)
+        elif isinstance(dataset, OutputTable):
+            dataset = dataset.to_dataset()
+        return dataset if self.step is None else self.step.apply(dataset)
+
+
+type EditStep = EditOperation | EditTable | ConvertTable
 """草稿的一步，见 `_Plain` 的说明。"""
+
+
+def display_step(step: EditStep) -> EditStep:
+    """生成用于派生来源说明的步骤，省略完整表格编辑的数值副本，保留形状及操作元数据。"""
+    if isinstance(step, EditTable) and step.table is not None:
+        return replace(step, table=None)
+    if isinstance(step, ConvertTable) and isinstance(step.step, EditTable) and step.step.table is not None:
+        return replace(step, step=replace(step.step, table=None))
+    return step
+
+
+def _parsed(table: TableData | str, *, output: bool) -> DataSet:
+    """解析表格对象或制表符文本；输出表仅放宽同号通道标题一致性约束。"""
+    if isinstance(table, str):
+        return OutputTable.from_table(table) if output else lib.from_table(table)
+    return OutputTable.from_table_data(table) if output else lib.from_table_data(table)
 
 def table_step(before: TableData, after: TableData) -> EditTable | None:
     """
@@ -395,6 +461,9 @@ class DatasetDraft:
     打开时给底数据集套一层壳（不复制数值）：``father_idx`` 是各列在底数据集里的位置，``initial_idx`` 不变。
     库的编辑函数原样带着来源，所以保存出的派生数据集的 ``father_idx`` 指向它的父数据集。
 
+    表的类型记在历史里：`convert` 或带 ``as_output=True`` 的动作转成输出表，之后的步骤和表格编辑都沿用，
+    撤销、重做时跟着历史位置变。
+
     Parameters
     ----------
     session : Session
@@ -456,26 +525,85 @@ class DatasetDraft:
         return not self.locked and self._position < len(self._history)
 
     @property
+    def table_type(self) -> TableType:
+        """当前结果是数据集还是输出表。"""
+        return 'output' if isinstance(self.current, OutputTable) else 'dataset'
+
+    @property
     def points_usable(self) -> bool:
-        """已应用的步骤都保留行和编号时，底数据集的点结果还能对上当前结果。"""
-        return all(step.keeps_rows and step.keeps_ids for step in self.steps)
+        """已应用的步骤都保留行和编号时，底数据集的点结果还能对上当前结果；输出表不能引用点结果。"""
+        return self.table_type == 'dataset' and all(step.keeps_rows and step.keeps_ids for step in self.steps)
 
     # ── 动作 ──
-    def apply(self, step: EditStep) -> EditPreview:
+    def apply(self, step: EditStep, *, as_output: bool = False) -> EditPreview:
         """
         应用一步（撤销过的部分丢掉），返回新的预览。
 
         引用先换成快照（点结果、拼接的数据集）；起始点已经不可用时报错。库报错时草稿不变。
+
+        Parameters
+        ----------
+        step : EditStep
+            要应用的步骤。
+        as_output : bool, default False
+            先转成输出表再应用，两件事记成一步；已经是输出表时没有区别。用在 `output_issue` 说明可以放宽之后。
         """
         self._check_unlocked()
-        if isinstance(step, EditOperation) and any(isinstance(value, RowsFromPoints) for _, value in step.params):
-            if not self.points_usable:
-                raise DesktopValueError('error.editdataset.points_unusable')
-        before = self.current
-        resolved = step.resolved(self._session, before)
-        result = resolved.apply(before)
+        resolved, result = self._applied(step, as_output=as_output)
         self._commit(resolved, result)
         return self.preview()
+
+    def convert(self, to: TableType) -> EditPreview:
+        """
+        转换表类型并记录历史。类型已经一致时直接返回当前预览。
+
+        Parameters
+        ----------
+        to : {'dataset', 'output'}
+            目标表类型。
+
+        Returns
+        -------
+        EditPreview
+            转换后的草稿预览。
+
+        Raises
+        ------
+        DesktopValueError
+            草稿正在进行表格编辑。
+        PlotlibError
+            转回数据集时仍有标题冲突（``dataset.unit_mismatch``），草稿保持原状态。
+        """
+        self._check_unlocked()
+        return self.preview() if to == self.table_type else self.apply(ConvertTable(to))
+
+    def output_issue(self, change: EditStep | TableData | str) -> PlotlibError | None:
+        """
+        *change* 不能用在数据集上时，查是不是只因为同一通道的标题不一致，能不能改成输出表继续。
+
+        在输出表上试算同一个改动，草稿不变。
+
+        Parameters
+        ----------
+        change : EditStep or TableData or str
+            没能应用的步骤，或没能完成的表格编辑。
+
+        Returns
+        -------
+        PlotlibError or None
+            可以放宽时是第一处标题冲突（``dataset.unit_mismatch``，列位置、样品号按改动后的表）；
+            已经是输出表，或在输出表上也不行时是 None，照原来的报错处理。
+        """
+        if self.table_type == 'output':
+            return None
+        try:
+            if isinstance(change, (TableData, str)):
+                result = _parsed(change, output=True)
+            else:
+                _, result = self._applied(change, as_output=True)
+        except (PlotlibError, DesktopError):
+            return None
+        return result.dataset_error() if isinstance(result, OutputTable) else None
 
     def undo(self) -> EditPreview:
         """撤销一步。"""
@@ -514,19 +642,19 @@ class DatasetDraft:
         self._editing = table
         return replace(table, values=table.values.copy())          # 交出去的是副本，表格控件可以直接改
 
-    def finish_table_edit(self, table: TableData | str) -> EditPreview:
+    def finish_table_edit(self, table: TableData | str, *, as_output: bool = False) -> EditPreview:
         """
         完成表格编辑：库校验通过后和编辑前比较，有改动就加一步 `EditTable`，然后解锁。
 
         *table* 是表格控件的 `TableData` 或制表符文本。校验不过时库报错（带出错位置），草稿保持锁定、不加步骤。
+        当前是输出表时结果也是输出表；*as_output* 为真时先转成输出表，和这次编辑记成一步。
         """
         if self._editing is None:
             raise DesktopValueError('error.editdataset.not_editing')
-        edited = lib.from_table(table) if isinstance(table, str) else lib.from_table_data(table)
+        edited = _parsed(table, output=as_output or self.table_type == 'output')
         step = table_step(self._editing, lib.to_table_data(edited))
         if step is not None:
-            result = step.apply(self.current)
-            self._commit(step, result)
+            self._commit(*self._applied(step, as_output=as_output))
         self._editing = None
         return self.preview()
 
@@ -538,16 +666,32 @@ class DatasetDraft:
         return self.preview()
 
     def steps_to_save(self) -> tuple[EditStep, ...]:
-        """保存要用的步骤；锁定时或没有步骤时报错。底数据集是 `base`。"""
+        """
+        保存要用的步骤；锁定时或没有步骤时报错。底数据集是 `base`。
+
+        当前是输出表时附加一步转回数据集。调用方重放步骤时执行严格校验，草稿自身历史保持原样。
+        """
         self._check_unlocked()
         if not self.dirty:
             raise DesktopValueError('error.editdataset.unchanged')
-        return self.steps
+        return self.steps if self.table_type == 'dataset' else (*self.steps, ConvertTable('dataset'))
 
     # ── 内部 ──
     def _check_unlocked(self) -> None:
         if self._editing is not None:
             raise DesktopValueError('error.editdataset.locked')
+
+    def _applied(self, step: EditStep, *, as_output: bool) -> tuple[EditStep, DataSet]:
+        """在当前结果上试算一步，返回换成快照的步骤和结果；不改草稿。"""
+        if isinstance(step, EditOperation) and any(isinstance(value, RowsFromPoints) for _, value in step.params):
+            if not self.points_usable:
+                raise DesktopValueError('error.editdataset.points_output' if self.table_type == 'output'
+                                        else 'error.editdataset.points_unusable')
+        before = self.current
+        if as_output and self.table_type == 'dataset' and not isinstance(step, ConvertTable):
+            step = ConvertTable('output', step)
+        resolved = step.resolved(self._session, before)
+        return resolved, resolved.apply(before)
 
     def _commit(self, step: EditStep, result: DataSet) -> None:
         """记下新的一步：丢掉可重做的部分和它们的缓存。"""

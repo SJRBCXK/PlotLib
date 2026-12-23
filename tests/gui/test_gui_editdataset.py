@@ -16,7 +16,7 @@ import pytest
 
 from conftest import raises_key
 
-from plotlib import (DataSet, EditParameter, OutputTable, delete_channels, delete_rows, drop_empty_rows, edit_operations,
+from plotlib import (DataSet, EditParameter, OutputTable, TableData, delete_channels, delete_rows, drop_empty_rows, edit_operations,
                      from_table, from_table_data, insert_index, mask_rows, pick_channels, pick_samples, point_rows,
                      points, register_edit, rename_samples, set_units, sort_rows, split_channels, to_table,
                      to_table_data, trim_rows)
@@ -30,7 +30,7 @@ from plotlib_gui.i18n import ui_text
 from plotlib_gui.records import DatasetEntry, DerivedSource, FileSource
 from plotlib_gui.requests import ComputeRequest, OperationStep
 from plotlib_gui.session import Session
-from plotlib_gui.views import (channel_items, dataset_items, dataset_options, edit_draft_state, edit_operation_items,
+from plotlib_gui.views import (channel_items, data_export_scope, dataset_items, dataset_options, edit_draft_state, edit_operation_items,
                               edit_result_values, edit_step_summary, edit_table_error_values, preview_column_items,
                               sample_items, workbench_table_values)
 
@@ -685,3 +685,128 @@ def test_views_use_interface_row_numbers(session):
     saved = session.add_edited_dataset(1, draft.base, draft.steps_to_save())
     [item] = [item for item in dataset_items(session) if item['id'] == saved]
     assert item.get('source', '').splitlines()[-1] == shown
+
+
+def test_draft_converts_to_an_output_table(session):
+    """草稿转成输出表：转换记成一步，之后的处理和表格编辑沿用类型，撤销、重做跟着历史位置变；
+    转回时标题要一致，否则草稿不变。输出表不能引用点结果，转回后又可以。保存时自动转回，草稿历史不变。"""
+    found = onset_points(session)
+    from_points = edit_operation('trim_rows', start=RowsFromPoints(found), channels=(1, 2), x=0)
+    draft = DatasetDraft(session, 1)
+    assert draft.table_type == 'dataset'
+    draft.convert('dataset')                                                    # 已经是数据集：不加步骤
+    assert draft.position == 0
+    draft.convert('output')
+    assert (draft.steps, draft.table_type) == ((editdataset.ConvertTable('output'),), 'output')
+    assert draft.current.father_idx == [0, 1, 2, 3, 4, 5] and not draft.points_usable
+    state = edit_draft_state(session, draft)
+    assert (state['point_sources'], state['points_reason']) == ([], ui_text('editdataset.points_output'))
+    with desktop_key('error.editdataset.points_output'):
+        draft.apply(from_points)
+
+    draft.apply(edit_operation('pick_channels', channels=(0, 1)))
+    table = draft.begin_table_edit()                                            # 改格、改标题都沿用输出表
+    values = table.values.copy()
+    values[0, 1] = 9.0
+    draft.finish_table_edit(replace(table, values=values))
+    assert isinstance(draft.current, OutputTable) and draft.current.data[0, 1] == 9.0
+    table = draft.begin_table_edit()
+    draft.finish_table_edit(replace(table, units=('t(s)', 'V1', 'max', 'V1')))
+    assert draft.table_type == 'output' and draft.current.units == ['t(s)', 'V1', 'max', 'V1']
+    position = draft.position
+    with raises_key(PlotlibError, 'dataset.unit_mismatch', column=2, sample=1, channel=0):
+        draft.convert('dataset')
+    with raises_key(PlotlibError, 'dataset.unit_mismatch'):
+        session.add_edited_dataset(1, draft.base, draft.steps_to_save())
+    assert (draft.position, draft.table_type, len(session.datasets)) == (position, 'output', 2)
+
+    draft.undo()                                                                # 标题又一致了
+    history = draft.history
+    saved = session.entry(session.add_edited_dataset(1, draft.base, draft.steps_to_save()))
+    assert type(saved.dataset) is DataSet and same(saved.dataset, draft.current)
+    assert isinstance(saved.source, DerivedSource) and saved.source.edits is not None
+    assert edit_step_summary(saved.source.edits[-1]) == ui_text('editdataset.summary_to_dataset')
+    assert draft.history == history and draft.table_type == 'output'
+    draft.convert('dataset')
+    assert draft.table_type == 'dataset' and type(draft.current) is DataSet
+    for _ in range(draft.position):
+        draft.undo()
+    assert draft.table_type == 'dataset' and draft.position == 0
+    draft.redo()
+    assert draft.table_type == 'output'
+    draft.convert('dataset')
+    assert draft.points_usable and draft.apply(from_points).undetected == ((1, 2),)
+
+
+def test_draft_relaxes_only_title_conflicts(session):
+    """只因为标题不一致失败的改动可以改成输出表继续，和转换记成一步，撤销一次就回到转换前；
+    别的错误、已经是输出表时不能放宽。查询不改草稿；整表改动存进来源时只留形状。"""
+    other = base_dataset()
+    other.units = ['T', 'V1', 'V2'] * 2
+    session.datasets[2] = DatasetEntry(2, 'other.csv', other.update_attributes(), {}, FileSource('other.csv', 3))
+    session._next_dataset_id = 3
+    draft = DatasetDraft(session, 1)
+    join = edit_operation('join_samples', other=2)
+    with raises_key(PlotlibError, 'dataset.unit_mismatch'):
+        draft.apply(join)
+    issue = draft.output_issue(join)
+    assert issue is not None and issue.key == 'dataset.unit_mismatch'
+    assert (issue.values['column'], issue.values['expected'], issue.values['unit']) == (6, 't(s)', 'T')
+    assert draft.output_issue(edit_operation('pick_channels', channels=(9,))) is None
+    assert draft.output_issue(edit_operation('split_channels', x=0)) is not None    # V1、V2 标题不同，拆不进一个通道
+    assert draft.position == 0
+
+    draft.apply(join, as_output=True)
+    session.delete_dataset(2)                                                   # 引用的数据集已经存成快照
+    assert draft.position == 1 and draft.current.units[6] == 'T' and draft.output_issue(join) is None
+    assert edit_step_summary(draft.steps[0]) == ui_text(
+        'editdataset.summary_convert_then', step=edit_step_summary(edit_operation('join_samples', other=2)))
+    draft.undo()
+    assert draft.table_type == 'dataset' and draft.position == 0
+    draft.redo()
+    assert draft.table_type == 'output' and draft.current.units[6] == 'T'
+    draft.undo()
+
+    draft.begin_table_edit()
+    bad = to_table(draft.current).replace('\tt(s)\t', '\tT\t', 1)
+    with raises_key(PlotlibError, 'dataset.unit_mismatch', column=3):
+        draft.finish_table_edit(bad)
+    assert draft.locked and draft.output_issue(bad) is not None and draft.locked
+    assert draft.output_issue(bad.replace('\t0.0\t', '\tx\t', 1)) is None       # 还有不是数字的格子
+    draft.finish_table_edit(bad, as_output=True)
+    assert (draft.position, draft.locked, draft.current.units[0]) == (1, False, 'T')
+    kept = editdataset.display_step(draft.steps[0])
+    assert isinstance(kept, editdataset.ConvertTable) and isinstance(kept.step, EditTable)
+    assert kept.step.table is None and kept.step.shape == (41, 6)
+
+
+def test_output_state_and_export_reasons(session):
+    """输出表的状态：标题冲突的位置和说明、每个通道的标题变体与缺失样品；数据集时都为空。
+    写不出的原因按布局、格式分别给，用界面的说法（行号、列号从 1 数，不提脚本参数）。"""
+    draft = DatasetDraft(session, 1)
+    state = edit_draft_state(session, draft)
+    assert (state.get('table_type'), state.get('title_issue'), state.get('channel_titles')) == ('dataset', None, [])
+    draft.convert('output')
+    table = draft.begin_table_edit()
+    draft.finish_table_edit(TableData(samples=(0, 0, 0, 1, 1), names=('S0',) * 3 + ('S1',) * 2,
+                                      units=('t(s)', 'V1', 'V2', 't(s)', 'max'), father=None, initial=None,
+                                      values=table.values[:, :5]))
+    state = edit_draft_state(session, draft)
+    assert state.get('title_issue') == {
+        'message': ui_text('editdataset.error_unit_mismatch', channel=1, expected='V1', column=5, sample=1, unit='max'),
+        'column': 4, 'sample': 1, 'channel': 1, 'expected': 'V1', 'unit': 'max'}
+    assert state.get('channel_titles') == [{'id': 0, 'titles': [('t(s)', [0, 1])], 'missing': []},
+                                           {'id': 1, 'titles': [('V1', [0]), ('max', [1])], 'missing': []},
+                                           {'id': 2, 'titles': [('V2', [0])], 'missing': [1]}]
+    scope = data_export_scope(draft.current)
+    counts = ui_text('data_export.issue_channel_counts', sample=1, count=2, first=0, expected=3)
+    assert scope == {'rows': 41, 'columns': 5, 'samples': 2,
+                     'issues': {'standard': {'csv': counts, 'xlsx': counts}, 'plain': {'csv': None, 'xlsx': None}}}
+
+    data = DataSet().form_array(np.array([[0, 1j]]), ['A', 'A'], ['t', 'V\x01'], 0, 2)
+    issues = data_export_scope(data)['issues']
+    assert issues['standard']['csv'] == ui_text('data_export.issue_complex', sample=0, channel=1, row=1)
+    assert issues['plain'] == {'csv': None, 'xlsx': ui_text('data_export.issue_excel_text', column=2,
+                                                            field=ui_text('editdataset.header_unit'))}
+    unnamed = DataSet().form_array(np.array([[0., 1.]]), [' ', 'A'], ['t', 'V'], 0, 2)
+    assert data_export_scope(unnamed)['issues']['standard']['csv'] == ui_text('data_export.issue_sample_name', sample=0)

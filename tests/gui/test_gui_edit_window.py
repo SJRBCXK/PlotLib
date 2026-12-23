@@ -25,7 +25,7 @@ from plotlib_gui.panels.data_views import _CheckFilterButton
 from plotlib_gui.panels.editdataset import EditDatasetDialog, _BoundField, _Ranges, _RegisteredOperationFields
 from plotlib_gui.panels.edit_table import EditTableModel, EditTablePanel
 from plotlib_gui.session import Session
-from plotlib_gui.view_types import EditDraftState, EditOperationItem, EditResultValues, EditTableErrorValues, WorkbenchTableValues
+from plotlib_gui.view_types import EditDraftState, EditOperationItem, EditResultValues, EditTableErrorValues, EditTitleIssueValues, WorkbenchTableValues
 from plotlib_gui.views import dataset_items, edit_operation_items
 from plotlib_gui.wiring import Wiring
 
@@ -51,6 +51,7 @@ def _state(*, locked=False, dirty=False) -> EditDraftState:
         "can_undo": dirty, "can_redo": False, "samples": [{"id": 4, "name": "A"}],
         "channels": [{"id": 0, "unit": "V"}], "point_sources": [], "datasets": [], "points_reason": None,
         "history": [], "history_index": 0,
+        "table_type": "dataset", "title_issue": None, "channel_titles": [],
     }
 
 
@@ -62,6 +63,78 @@ def _result() -> EditResultValues:
 
 def _table() -> TableData:
     return TableData((4,), ("A",), ("V",), (0,), (0,), np.array([[1.], [2.]]))
+
+
+def test_output_table_workbench_conversion_and_title_variants(app, monkeypatch):
+    """工作台保留列筛选，标题冲突限制保存与转换，改格后允许校验，撤回后恢复限制。"""
+    state, result = _state(dirty=True), _result()
+    state["samples"].append({"id": 7, "name": "B"})
+    result["columns"].append({"sample": 7, "channel": 0, "title": "I", "sample_name": "B"})
+    result["column_names"].append("B")
+    result["father"].append(1)
+    result["initial"].append(1)
+    dialog = EditDatasetDialog()
+    dialog.set_preview(3, "Runs", result, selected_samples=[4])
+    converts, exports = [], []
+    dialog.convert_requested.connect(converts.append)
+    dialog.export_requested.connect(lambda: exports.append(True))
+    dialog._convert.click()
+    assert converts == ["output"] and dialog.visible_columns() == [0]
+    issue: EditTitleIssueValues = {"message": "V and I differ", "column": 1, "sample": 7, "channel": 0,
+                                   "expected": "V", "unit": "I"}
+    state.update(table_type="output", title_issue=issue,
+                 channel_titles=[{"id": 0, "titles": [("V", [4]), ("I", [7])], "missing": []}])
+    dialog.set_draft(state, result)
+    assert dialog._table_type_label.text() == ui_text("editdataset.table_type_output")
+    assert not dialog._save.isEnabled() and dialog._export.isEnabled() and not dialog._convert.isEnabled()
+    dialog._export.click()
+    assert exports == [True]
+    dialog._locate_issue.click()
+    assert dialog.visible_columns() is None and dialog._editor.table.currentIndex().column() == 1
+    assert dialog._editor.table.currentIndex().row() == 2
+
+    state["locked"] = True
+    dialog.set_draft(state, result)
+    dialog.set_table(TableData((4, 7), ("A", "B"), ("V", "I"), (0, 1), (0, 1), np.array([[1., 2.], [3., 4.]])))
+    model = dialog._editor.model
+    assert model is not None
+    assert not dialog._save.isEnabled() and not dialog._convert.isEnabled()
+    assert model.setData(model.index(2, 1), "V", Qt.ItemDataRole.EditRole)
+    assert dialog._save.isEnabled() and dialog._convert.isEnabled()
+    assert model.setData(model.index(2, 1), "I", Qt.ItemDataRole.EditRole)
+    assert not dialog._save.isEnabled() and not dialog._convert.isEnabled()
+    state["locked"] = False
+    dialog.set_draft(state, result)
+
+    op = next(item for item in edit_operation_items() if item["name"] == "set_units")
+    fields = _RegisteredOperationFields(op, state, result)
+    _, title, unify = next(iter(next(iter(fields._mappings.values())).values()))
+    assert unify is not None and not unify.isChecked() and not title.isEnabled() and fields.value() is None
+    unify.setChecked(True)
+    payload = fields.value()
+    assert payload is not None and next(iter(payload["params"].values())) == {0: ""}
+    title.setText("Voltage")
+    payload = fields.value()
+    assert payload is not None and next(iter(payload["params"].values())) == {0: "Voltage"}
+    state["title_issue"] = None
+    dialog.set_draft(state, result)
+    assert dialog._save.isEnabled() and dialog._convert.isEnabled()
+    dialog._convert.click()
+    assert converts[-1] == "dataset"
+
+    expected = QMessageBox.ButtonRole.RejectRole
+
+    def choose(box):
+        button = next(button for button in box.buttons() if box.buttonRole(button) == expected)
+        button.click()
+        return 0
+
+    monkeypatch.setattr(QMessageBox, "exec", choose)
+    assert not dialog.confirm_output(issue)
+    expected = QMessageBox.ButtonRole.AcceptRole
+    assert dialog.confirm_output(issue)
+    expected = QMessageBox.ButtonRole.YesRole
+    assert dialog.confirm_close(False, True) == "export"
 
 
 def test_registered_processing_form(app):

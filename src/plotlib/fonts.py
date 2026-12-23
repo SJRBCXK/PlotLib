@@ -1,6 +1,7 @@
 """查询 Matplotlib 可用的字体族，并为图形选择默认的回退顺序。
 
-字体按序用于绘图。当前字体缺少某个字形时，渲染器继续检查后面的字体。
+普通文字按字体列表逐字回退。Matplotlib 的数学排版混合普通文字时，
+需对该段文字优先选择覆盖字符较多的字体。
 字体清单来自 Matplotlib 的字体管理器。新装的字体需等 Matplotlib 刷新字体缓存后才会出现在清单中。
 """
 from functools import cache
@@ -76,6 +77,52 @@ def _has_chinese(family: str) -> bool:
         except (OSError, RuntimeError):
             continue
     return False
+
+
+@cache
+def _codepoints(path: str) -> frozenset[int]:
+    """字体文件能写出的字符编码。"""
+    return frozenset(FT2Font(path).get_charmap())
+
+
+def fullest_first(text: str, font: font_manager.FontProperties) -> list[str]:
+    """
+    按文字的字形覆盖数量调整字体列表的首选字体。
+
+    数学排版只用列表里的第一个字体写 ``$…$`` 以外的文字，不逐字回退，所以要把写得全的排前面。
+    一样全时保持原顺序；没安装的字体按一个字都写不出算。
+
+    Parameters
+    ----------
+    text : str
+        数学式之外的普通文字，包含中文、标点及数字。
+    font : matplotlib.font_manager.FontProperties
+        当前文字的字体属性；查找文件时保留已有字重、字形等设置。
+
+    Returns
+    -------
+    list of str
+        调整后的字体族名列表；原字体属性不修改。
+
+    Examples
+    --------
+    >>> from matplotlib.font_manager import FontProperties
+    >>> from plotlib.fonts import fullest_first
+    >>> fullest_first('Stress (MPa)', FontProperties(family=['DejaVu Sans']))
+    ['DejaVu Sans']
+    """
+    def written(family: str) -> int:
+        single = font.copy()
+        single.set_family(family)
+        try:
+            glyphs = _codepoints(str(font_manager.findfont(single, fallback_to_default=False)))
+        except (ValueError, OSError, RuntimeError):
+            return 0
+        return sum(ord(char) in glyphs for char in text)
+
+    families = font.get_family()
+    best = max(families, key=written)       # 一样多时取靠前的
+    return [best, *(family for family in families if family != best)]
 
 
 def _default_family() -> tuple[str, ...]:

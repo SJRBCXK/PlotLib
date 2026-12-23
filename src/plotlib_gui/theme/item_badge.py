@@ -20,6 +20,7 @@ class BadgeLabel:
     number: str
     name: str
     reserve_badge_space: bool = False
+    tooltip: str | None = None  # 有补充语义时保留完整提示，正文仍用于绘制。
 
     @property
     def text(self) -> str:

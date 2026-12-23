@@ -14,7 +14,7 @@ from conftest import raises_key
 from plotlib.compute import butterworth, derivative, merge, norm, onset, sample_views
 from plotlib.dataset import DataSet
 from plotlib.errors import PlotlibKeyError, PlotlibTypeError, PlotlibValueError
-from plotlib.formula import FormulaError, formula_functions, parse_formula, run_formula
+from plotlib.formula import FormulaError, formula_constants, formula_functions, parse_formula, run_formula
 from plotlib.i18n import tr
 from plotlib.selection import select
 
@@ -219,6 +219,70 @@ def test_formula_index_gives_row_numbers():
     one = DataSet().form_array(np.column_stack([t, step]), ['A'] * 2, ['t(s)', 'y(V)'], 0, repeat_times=2)
     found = run_formula(one, 'onset(c1, index(c1), 161, 25, 25)').data[0, 2]
     assert found == onset(step, x='index', smooth=161, window=25, threshold=25)[0] and found == round(found)
+
+
+def test_formula_science_constants(eis_dataset):
+    """``const.名字`` 查只读的科学常数表：数值和 scipy 一致，e 仍是自然常数，除此之外的属性写法都拒绝。"""
+    constants = formula_constants()
+    expected = {    # 定义值写死；补充的几个按定义由别的常数算出来核对
+        'k': 1.380649e-23, 'e': 1.602176634e-19, 'h': 6.62607015e-34, 'N_A': 6.02214076e23, 'c': 299792458,
+        'zero_Celsius': 273.15, 'milli': 1e-3, 'hour': 3600, 'R': constants['N_A'] * constants['k'],
+        'F': constants['N_A'] * constants['e'], 'tau': 2 * np.pi,
+        'mu_B': constants['e'] * constants['hbar'] / (2 * constants['m_e']),
+        'mu_N': constants['e'] * constants['hbar'] / (2 * constants['m_p']),
+        'a_0': constants['hbar'] / (constants['m_e'] * constants['c'] * constants['alpha']),
+        'Z_0': constants['mu_0'] * constants['c'], 'Phi_0': constants['h'] / (2 * constants['e']),
+        'G_0': 2 * constants['e'] ** 2 / constants['h'], 'R_K': constants['h'] / constants['e'] ** 2,
+        'k_e': 1 / (4 * np.pi * constants['epsilon_0']),
+    }
+    for name, value in expected.items():
+        np.testing.assert_allclose(constants[name], value, rtol=1e-8, err_msg=name)
+    assert all(type(value) is np.float64 and np.isfinite(value) for value in constants.values())
+    assert not {'find', 'value', 'physical_constants', 'convert_temperature', 'codata', 'inf', 'nan'} & set(constants)
+    with pytest.raises(TypeError):
+        constants['k'] = 1.0  # type: ignore[index]
+
+    cases = [   # (公式, 样品 S0 的结果)
+        ('c1 / const.milli', [1e4, 2e4, 3e4]),
+        ('c1 + const.zero_Celsius', [283.15, 293.15, 303.15]),
+        ('e + 0 * c1', [np.e] * 3),                             # 不带前缀的 e 还是自然常数
+        ('const.e / 1e-19 + 0 * c1', [1.602176634] * 3),
+        ('const.g / const.G * 1e-11 + 0 * c1', [constants['g'] / constants['G'] * 1e-11] * 3),    # 区分大小写
+        ([('k', '2'), ('R', 'k * c1'), ('out', 'R * const.hour')], [72000, 144000, 216000]),      # 变量名不受影响
+    ]
+    for formula, result in cases:
+        np.testing.assert_allclose(next(sample_views(run_formula(eis_dataset, formula)))[3], result, err_msg=str(formula))
+    formula = parse_formula('c1 * const.k + const.c')
+    assert (formula.channels, formula.default_title({1: 'T(K)'})) == ((1,), 'T(K) * const.k + const.c')
+
+    rejected = [    # (公式, 键, 起, 止)
+        ('c1 + const.nope', 'formula.const_unknown', 5, 15),
+        ('const.K', 'formula.const_unknown', 0, 7),
+        ('const.__class__', 'formula.const_unknown', 0, 15),
+        ('const.__dict__', 'formula.const_unknown', 0, 14),
+        ('const.physical_constants', 'formula.const_unknown', 0, 24),
+        ('const.codata', 'formula.const_unknown', 0, 12),
+        ("const.find('k')", 'formula.unsupported', 0, 15),
+        ('const.convert_temperature(c1)', 'formula.unsupported', 0, 29),
+        ('const.k()', 'formula.unsupported', 0, 9),
+        ('const.k.real', 'formula.unsupported', 0, 12),
+        ("const['k']", 'formula.unsupported', 0, 10),
+        ('c0.real', 'formula.unsupported', 0, 7),
+        ('pi.real', 'formula.unsupported', 0, 7),
+        ('y.shape', 'formula.unsupported', 0, 7),
+        ('1 + const', 'formula.const_name', 4, 9),              # 只写了前缀
+        ('sin(const)', 'formula.const_name', 4, 9),
+    ]
+    for text, key, start, end in rejected:
+        with raises_key(FormulaError, key, position=start + 1) as caught:
+            parse_formula(text)
+        assert isinstance(caught.value, FormulaError) and (caught.value.start, caught.value.end) == (start, end), text
+    with raises_key(FormulaError, 'formula.variable_reserved') as caught:
+        parse_formula([('const', '1')])
+    assert isinstance(caught.value, FormulaError) and (caught.value.row, caught.value.field) == (1, 'variable')
+    with raises_key(FormulaError, 'formula.const_name') as caught:
+        parse_formula([('a', 'const')])
+    assert isinstance(caught.value, FormulaError) and (caught.value.row, caught.value.field) == (1, 'expression')
 
 
 def test_parse_formula_accepts_only_whitelist():

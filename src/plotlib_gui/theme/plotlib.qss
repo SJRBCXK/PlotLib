@@ -548,7 +548,7 @@ QListWidget#appearanceSections::item {
     padding: 0 8px;
 }
 
-QTreeWidget#datasetTree:focus, QTreeWidget#resultTree:focus, QTreeWidget#groupSchemeTree:focus, QTableView#dataPreviewTable:focus,
+QTreeWidget#resultTree:focus, QTreeWidget#groupSchemeTree:focus, QTableView#dataPreviewTable:focus,
 QListWidget#layerOrder:focus, QListWidget#barChannelOrder:focus, QListWidget#editTargets:focus,
 QListWidget[role="reorderChecklist"]:focus, QTableWidget[role="reorderTable"]:focus,
 QTableWidget[role="collectChannels"]:focus {
@@ -846,6 +846,10 @@ QPushButton[density="compact"] {
     padding: 4px 10px;
     font-size: 13px;
     min-height: 20px;
+}
+
+QPushButton[role="formulaInsert"] {
+    padding: 4px 4px;
 }
 
 QPushButton[role="browseButton"] {

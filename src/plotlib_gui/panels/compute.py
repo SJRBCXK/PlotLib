@@ -14,6 +14,7 @@ from plotlib import formula_functions
 from plotlib_gui.i18n import ui_count, ui_text
 from plotlib_gui.panels.data_views import FilteredNumericPreview, _CheckFilterButton
 from plotlib_gui.panels.form_fields import ChoiceField, ComputeXField, IntegerField, NumberField
+from plotlib_gui.panels.formula_constants import constant_menu
 from plotlib_gui.panels.formula_editor import FormulaEditor
 from plotlib_gui.panels.plot_style_dialog import scroll_plot_options
 from plotlib_gui.panels.resample_fields import ResampleFields
@@ -37,6 +38,8 @@ _EXAMPLES = (
     "c0 > 0 and not isnan(c1)",
     "where(c1 > 0, log10(c1), nan)",
     "c1 if isfinite(c1) else 0",
+    "c0 + const.zero_Celsius",
+    "c1 / const.milli",
 )
 
 
@@ -250,7 +253,9 @@ class ComputeDialog(QDialog):
 
     def _build_formula_tab(self) -> QWidget:
         self._formula_editor = FormulaEditor()
-        self._insert_channel = make_action_button(ui_text("compute.insert_channel"), compact=True)
+        self._insert_channel = make_action_button(ui_text("common.channel"), compact=True)
+        self._insert_channel.setAccessibleName(ui_text("compute.insert_channel"))
+        self._insert_channel.setToolTip(plain_tooltip(ui_text("compute.insert_channel")))
         channel_menu = QMenu(self._insert_channel)
         channel_menu.aboutToShow.connect(self._update_channel_menu)
         self._insert_channel.setMenu(channel_menu)
@@ -258,6 +263,11 @@ class ComputeDialog(QDialog):
         functions = make_action_button(ui_text("compute.functions"), compact=True)
         functions.setAccessibleName(ui_text("compute.functions_accessible"))
         functions.setMenu(self._function_menu(functions))
+        self._insert_constant = make_action_button(ui_text("compute.constants"), compact=True)
+        self._insert_constant.setAccessibleName(ui_text("compute.constants_accessible"))
+        self._insert_constant.setMenu(constant_menu(self._insert_constant, self._insert))
+        for button in (self._insert_channel, functions, self._insert_constant):
+            button.setProperty("role", "formulaInsert")
         self._add_formula_row = make_action_button("+", compact=True)
         self._add_formula_row.setAccessibleName(ui_text("compute.add_formula_row"))
         self._add_formula_row.setToolTip(plain_tooltip(ui_text("compute.add_formula_row")))
@@ -284,7 +294,7 @@ class ComputeDialog(QDialog):
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(8)
         layout.addWidget(self._formula_editor, 1)
-        layout.addLayout(make_input_row((self._insert_channel, 1), (functions, 1), (self._add_formula_row, 0)))
+        layout.addLayout(make_input_row((self._insert_channel, 1), (functions, 1), (self._insert_constant, 1), (self._add_formula_row, 0)))
         layout.addLayout(form)
         layout.addWidget(self._formula_status)
         self._sync_formula_fields()
@@ -346,7 +356,8 @@ class ComputeDialog(QDialog):
         names = self._formula_editor.variables()
         if self._check is not None:
             names = self._check.get("variables", names)
-        previous = dict.fromkeys(name for name in names[:self._formula_editor.active_index] if name.isidentifier())
+        previous = dict.fromkeys(name for name in names[:self._formula_editor.active_index]
+                                 if name.isidentifier() and name != "const")
         if previous:
             menu.addSeparator()
             for name in previous:
@@ -481,7 +492,7 @@ class ComputeDialog(QDialog):
     def _sync_formula_outputs(self):
         """从草稿提取候选变量，同时保留待用户修正的已选输出。"""
         names = self._formula_editor.variables()
-        choices = {name: BadgeLabel("", name) for name in names if name.isidentifier()}
+        choices = {name: BadgeLabel("", name) for name in names if name.isidentifier() and name != "const"}
         if self._outputs_explicit is None:
             selected = [names[-1]] if names[-1] in choices else []
         else:

@@ -15,7 +15,8 @@
 'A_d'
 
 标准库 `ast` 解析表达式，随后逐个检查节点，构造供求值的函数。表达式可以引用固定通道 ``cN``、
-当前套用通道 ``y``、前面已定义的变量，以及预置常数和函数。分行公式中的每组输入按顺序求值，
+当前套用通道 ``y``、前面已定义的变量，以及预置常数和函数。科学常数写成 ``const.名字``，如 ``const.k``，
+数值取自 `scipy.constants`，都是 SI 单位。分行公式中的每组输入按顺序求值，
 变量名和输出名均按 Python 标识符规则解析。
 比较和逻辑按点计算，条件表达式的两边都会求值。布尔结果作为列输出时写成 1、0。
 """
@@ -29,6 +30,7 @@ from types import MappingProxyType
 from typing import Any
 
 import numpy as np
+from scipy import constants as _scipy_constants
 
 from .compute import (_REDUCTIONS, ResultColumns, _checked_selection, _merge, _view_gaps, _warn_gaps, butterworth,
                       derivative, integrate, onset, sample_views, smooth)
@@ -46,6 +48,7 @@ MAX_TOTAL_NODES = 500       # 分行公式各行加起来最多多少个表达�
 _CHANNEL = re.compile(r'c(0|[1-9][0-9]*)')               # c0、c1……：只认 ASCII 数字，不收前导零
 _CONSTANTS = {'pi': np.float64(np.pi), 'e': np.float64(np.e), 'inf': np.float64(np.inf),
               'nan': np.float64(np.nan)}
+_CONST = 'const'                                         # 科学常数的前缀：const.k、const.F……
 _BINARY = {ast.Add: np.add, ast.Sub: np.subtract, ast.Mult: np.multiply, ast.Div: np.divide, ast.Pow: np.power}
 _UNARY = {ast.UAdd: np.positive, ast.USub: np.negative, ast.Not: np.logical_not}
 _COMPARE = {ast.Lt: np.less, ast.LtE: np.less_equal, ast.Gt: np.greater, ast.GtE: np.greater_equal,
@@ -345,6 +348,72 @@ _FUNCTIONS: dict[str, tuple[Callable[..., object], int, int]] = {
 }
 
 
+def _science_constants() -> Mapping[str, float]:
+    """
+    建科学常数表 ``{名字: 数值}``：`scipy.constants` 直接提供的全部数值，加上它没给短名字的几个常用常数。
+
+    只在导入时建一次。公式里的 ``const.名字`` 只查这张表，不访问 scipy 模块。
+    """
+    table: dict[str, float] = {
+        name: np.float64(value) for name, value in vars(_scipy_constants).items()
+        if not name.startswith('_') and isinstance(value, (int, float)) and not isinstance(value, bool)
+        and math.isfinite(value)}
+    codata = {
+        'F': 'Faraday constant',
+        'mu_B': 'Bohr magneton',
+        'mu_N': 'nuclear magneton',
+        'a_0': 'Bohr radius',
+        'Z_0': 'characteristic impedance of vacuum',
+        'Phi_0': 'mag. flux quantum',
+        'G_0': 'conductance quantum',
+        'R_K': 'von Klitzing constant',
+    }
+    table.update({name: np.float64(_scipy_constants.physical_constants[key][0]) for name, key in codata.items()})
+    table['k_e'] = np.float64(1 / (4 * np.pi * _scipy_constants.epsilon_0))      # 库仑常数
+    table['tau'] = np.float64(2 * np.pi)
+    return MappingProxyType(table)
+
+
+_SCIENCE = _science_constants()
+
+
+def formula_constants() -> Mapping[str, float]:
+    """
+    公式里能用的科学常数，``{名字: 数值}``；只读。
+
+    名字不带前缀，公式里要写成 ``const.名字``，如 ``const.k`` 是玻尔兹曼常数。名字区分大小写：
+    ``const.g`` 是标准重力加速度，``const.G`` 是万有引力常数。不带前缀的 ``pi``、``e``、``inf``、``nan``
+    不在这里；``e`` 是自然常数，``const.e`` 是元电荷。
+
+    包含 `scipy.constants` 直接提供的全部数值（物理常数、单位换算和 ``milli`` 等词头），另外补充：
+    ``F`` 法拉第常数、``mu_B`` 玻尔磁子、``mu_N`` 核磁子、``a_0`` 玻尔半径、``Z_0`` 真空波阻抗、
+    ``Phi_0`` 磁通量子、``G_0`` 电导量子、``R_K`` 冯·克里青常数、``k_e`` 库仑常数、``tau`` （2π）。
+
+    Returns
+    -------
+    mapping of str to float
+        只读映射。数值都是 SI 单位；单位换算是「一个该单位等于多少 SI 单位」，如 ``hour`` 为 3600。
+
+    Notes
+    -----
+    数值随安装的 SciPy 版本走。``k``、``h``、``e``、``N_A``、``c`` 是 SI 的定义值，不会变；
+    ``epsilon_0``、``m_e``、``G`` 等测量值的末几位可能随版本更新。
+
+    ``zero_Celsius`` 是 273.15，摄氏温度加上它得开尔文。``degree_Fahrenheit`` 是 5/9，只换算温差；
+    华氏温度换成开尔文要写 ``(c0 - 32) * const.degree_Fahrenheit + const.zero_Celsius``。
+
+    Examples
+    --------
+    >>> from plotlib import formula_constants
+    >>> constants = formula_constants()
+    >>> float(constants['zero_Celsius']), float(constants['hour'])
+    (273.15, 3600.0)
+    >>> round(float(constants['F']), 3)
+    96485.332
+    """
+    return _SCIENCE
+
+
 def formula_functions() -> Mapping[str, tuple[int, int]]:
     """
     公式里能用的函数，``{函数名: (最少参数个数, 最多参数个数)}``；只读。
@@ -357,7 +426,8 @@ def formula_functions() -> Mapping[str, tuple[int, int]]:
     ``min max mean median std var sem rms first last sum prod ptp percentile trapz`` 是样品内汇总（跳过 NaN，``std``、``var``
     是样本统计量），结果是一个数，再和整列一起运算，如 ``c1 / max(c1)``、``c1 - first(c1)``。
     ``maximum``、``minimum`` 是逐点取大、取小。``where(条件, 是, 否)``、``xor``、``isnan``、``isinf``、
-    ``isfinite`` 和比较、``and``、``or``、``not`` 一起做筛选和分段。常数有 ``pi``、``e``、``inf``、``nan``。
+    ``isfinite`` 和比较、``and``、``or``、``not`` 一起做筛选和分段。常数有 ``pi``、``e``、``inf``、``nan``，
+    科学常数见 `formula_constants`。
 
     Returns
     -------
@@ -500,7 +570,8 @@ def parse_formula(formula: str | Iterable[tuple[str, str]], *,
 
     公式可以是一个表达式字符串，也可以是有序的 ``[(变量, 表达式), ...]``。
     后面的行可以引用前面定义的变量。表达式可以使用数字、原通道 ``cN``、当前套用通道 ``y``、
-    常数 ``pi``、``e``、``inf``、``nan``，以及 ``+ - * / **``、正负号、括号、
+    常数 ``pi``、``e``、``inf``、``nan``、科学常数 ``const.名字`` （见 `formula_constants` ），
+    以及 ``+ - * / **``、正负号、括号、
     比较 ``< <= > >= == !=`` （可以连写，如 ``10 <= c0 <= 1000`` ），``and``、``or``、``not``，
     ``a if 条件 else b``，以及 `formula_functions` 里的函数（按位置传参）。别的写法一律报错；
     写成 ``&``、``|``、``~`` 时提示逻辑运算用 ``and``、``or``、``not``。
@@ -509,7 +580,7 @@ def parse_formula(formula: str | Iterable[tuple[str, str]], *,
     ----------
     formula : str or iterable of (str, str)
         公式，如 ``'sqrt(c1**2 + c2**2)'``，或 ``[('base', 'first(c1)'), ('d', 'c1 - base')]``。
-        变量名按 Python 的规则只能是单个名字，不能是 ``cN``、``y``、函数名、常数，各行不重复；
+        变量名按 Python 的规则只能是单个名字，不能是 ``cN``、``y``、函数名、常数或 ``const``，各行不重复；
         只能用前面行的变量。最多 32 行，各行合起来最多 500 个数和运算。
     outputs : str or iterable of str, optional
         分行公式要输出的变量。可传一个名字或有序、非空且无重复的名字列表。
@@ -747,8 +818,8 @@ def _identifier(text: str) -> tuple[str | None, int, int]:
 
 
 def _reserved(name: str) -> bool:
-    """变量不能用的名字：通道 ``cN``、``y``、函数名、常数。"""
-    return bool(_CHANNEL.fullmatch(name)) or name == 'y' or name in _FUNCTIONS or name in _CONSTANTS
+    """变量不能用的名字：通道 ``cN``、``y``、函数名、常数、科学常数的前缀 ``const``。"""
+    return bool(_CHANNEL.fullmatch(name)) or name in ('y', _CONST) or name in _FUNCTIONS or name in _CONSTANTS
 
 
 def _variable(text: str, row: int, earlier: Mapping[str, int]) -> str:
@@ -874,6 +945,12 @@ def _compile(node: ast.expr, box: _Box) -> _Calc:
             return lambda env: number
         case ast.Name(id=name):
             return _name(node, name, box)
+        case ast.Attribute(value=ast.Name(id=prefix), attr=name) if prefix == _CONST:    # 取属性只放行这一种，且只查表
+            if name not in _SCIENCE:
+                start, end, _ = _locate(box, node)
+                raise FormulaError('formula.const_unknown', start, end, name=name, position=start + 1)
+            science = _SCIENCE[name]
+            return lambda env: science
         case ast.BinOp(left=left, op=op, right=right):
             if type(op) not in _BINARY:
                 start, end, text = _locate(box, node)
@@ -955,6 +1032,8 @@ def _name(node: ast.Name, name: str, box: _Box) -> _Calc:
         constant = _CONSTANTS[name]
         return lambda env: constant
     start, end, _ = _locate(box, node)
+    if name == _CONST:                                  # 只写了前缀
+        raise FormulaError('formula.const_name', start, end, position=start + 1)
     if name in box.later:
         raise FormulaError('formula.variable_later', start, end, name=name, defined=box.later[name],
                            position=start + 1)

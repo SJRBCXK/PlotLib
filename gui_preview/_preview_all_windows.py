@@ -486,6 +486,22 @@ def _capture_variants(window: MainWindow, state: str, capture: Callable[[str, QW
         sheet.rows[1].expression.setPlainText("max(y) - missing")
         sheet.rows[1].expression.setFocus()
         capture("compute-formula-row-error", dialog)
+        dialog.set_formula_rows([("scale", "const.milli"), ("result", "c1 / scale")])
+        capture("compute-formula-constants", dialog)
+        button = dialog._insert_constant
+        menu = button.menu()
+        assert menu is not None
+        menu.popup(button.mapToGlobal(QPoint(0, button.height())))
+        capture("compute-constants-menu", menu)
+        menu.close()
+        actions = menu.actions()
+        thermal = next(action.menu() for action in actions if action.text() == ui_text("compute.constants_group.thermal"))
+        assert isinstance(thermal, QMenu)
+        thermal.popup(button.mapToGlobal(QPoint(0, button.height())))
+        capture("compute-constants-thermal-menu", thermal)
+        thermal.close()
+        dialog.set_formula_rows([("scale", "const.milli"), ("result", "c1 / const.K")])
+        capture("compute-constants-invalid", dialog)
     elif state == "compute-checklist":
         dialog = _child(window, ComputeDialog)
         _capture_checklist(dialog._channels, (0, 2, 3), "compute-channel-filter", capture)

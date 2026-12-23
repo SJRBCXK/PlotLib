@@ -33,6 +33,7 @@
 
 | 主题号 | 说明 | 结束 | 首帖 | 末帖 |
 | --- | --- | --- | --- | --- |
+| `2026-12-22-formula-constants` | 公式支持科学常数（L64）：`const.名字` 引用 `scipy.constants`，新增 `formula_constants()`；常数菜单、悬停单位及[前缀弱化精修](threads/2026-12-22.md#l64-const-marker-delivery)通过[第三方复验](threads/2026-12-22.md#l64-const-marker-accepted)和用户验收 | 12-22 | [首帖](threads/2026-12-22.md#l64-proposal) · [前端方案](threads/2026-12-22.md#l64-frontend-proposal) · [第三方回复](threads/2026-12-22.md#l64-third-party-review) | [后端结项](threads/2026-12-22.md#l64-closeout) |
 | `2026-12-19-dataset-workbench` | D40 统一数据集工作台及实机精修通过第三方和用户验收，D39 兼容外壳与前后端过渡接口已清理，注释与 API 同步 | 12-20 | [前端提议](threads/2026-12-19.md#dataset-workbench-proposal) | [前端结项](threads/2026-12-20.md#d40-cleanup-api-closeout) · [后端清理交付](threads/2026-12-20.md#d40-backend-cleanup-delivery) |
 | `2026-12-20-processing-layer-phase2` | 数据集处理第二期 L63 与工作台登记式迁移 D42：14 个操作进登记表，按参数类型接入；第三方全栈复验、用户实机验收通过，前后端旧表单已清理 | 12-20 | [首帖](threads/2026-12-20.md#l63-proposal) | [后端结项](threads/2026-12-20.md#l63-closeout) |
 | `2026-12-20-catalog-sidebar-redesign` | D41 等高目录栏、三等分页签、可折叠侧栏及图钉、预留区精修通过第三方及用户验收 | 12-20 | [需求方案](threads/2026-12-20.md#catalog-sidebar-redesign-spec) | [前端结项](threads/2026-12-20.md#d41-closed) |
@@ -88,6 +89,7 @@
 | 2026-12-18 | [`threads/2026-12-18.md`](threads/2026-12-18.md) | L54 裁剪交付，L58～L60、L54 最终复验，L61 重采样库、表单及预览联调，D38 派生来源验收与文档收尾 |
 | 2026-12-19 | [`threads/2026-12-19.md`](threads/2026-12-19.md) | L62 数据集处理层的讨论与规划定稿；P1～P3 交付与复验；D40 数据集工作台的讨论、定稿、P0～P2 交付及后端第一步 |
 | 2026-12-20 | [`threads/2026-12-20.md`](threads/2026-12-20.md) | D40 数据集工作台 P3 接线、P_end 视觉交付、第三方全栈复验与实机精修交付 |
+| 2026-12-22 | [`threads/2026-12-22.md`](threads/2026-12-22.md) | 公式支持科学常数（L64）的提议与讨论 |
 
 [language-start]: threads/2026-12-03.md#2026-12-03--库的语言支持--后端--通知共同文件与新公开接口
 [language-d29]: threads/2026-12-04.md#2026-12-04--桌面语言支持-d29--前端--交付

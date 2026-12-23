@@ -3,13 +3,17 @@
 from math import ceil
 from unicodedata import normalize
 
-from PySide6.QtCore import QMimeData, QSignalBlocker, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QEnterEvent, QFocusEvent, QKeyEvent, QMouseEvent, QResizeEvent, QTextCharFormat, QTextCursor
+from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, QSignalBlocker, Qt, QTimer, Signal
+from PySide6.QtGui import (
+    QColor, QEnterEvent, QFocusEvent, QHelpEvent, QKeyEvent, QMouseEvent, QResizeEvent, QSyntaxHighlighter,
+    QTextCharFormat, QTextCursor, QTextDocument, QTextFormat,
+)
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QLayout, QScrollArea, QSizePolicy, QTextEdit, QToolButton, QVBoxLayout, QWidget,
+    QFrame, QHBoxLayout, QLabel, QLayout, QScrollArea, QSizePolicy, QTextEdit, QToolButton, QToolTip, QVBoxLayout, QWidget,
 )
 
 from plotlib_gui.i18n import ui_text
+from plotlib_gui.panels.formula_constants import constant_at, constant_references
 from plotlib_gui.theme.qt_theme import make_label, plain_tooltip
 from plotlib_gui.view_types import FormulaDiagnosticValues, FormulaRows
 
@@ -24,6 +28,31 @@ def _polish_state(widget: QWidget, name: str, active: bool):
         widget.style().unpolish(widget)
         widget.style().polish(widget)
         widget.update()
+
+
+class _ConstantPrefixHighlighter(QSyntaxHighlighter):
+    """弱化有效常数引用的命名空间前缀，只改变文档布局格式。"""
+
+    def __init__(self, document: QTextDocument):
+        super().__init__(document)
+        self.enabled = True
+
+    def highlightBlock(self, text: str):
+        document = self.document()
+        if not self.enabled or document is None:
+            return
+        font = document.defaultFont()
+        formatting = QTextCharFormat()
+        formatting.setForeground(QColor("#94a3b8"))
+        if font.pixelSize() > 0:
+            formatting.setProperty(QTextFormat.Property.FontPixelSize, max(1, round(font.pixelSize() * 0.76)))
+        elif font.pointSizeF() > 0:
+            formatting.setFontPointSize(font.pointSizeF() * 0.76)
+        for match in constant_references(text):
+            # QSyntaxHighlighter 的范围是块内 UTF-16 单元，正则匹配使用 Python 字符位置。
+            start = len(text[:match.start()].encode("utf-16-le")) // 2
+            length = len(text[match.start():match.start(1)].encode("utf-16-le")) // 2
+            self.setFormat(start, length, formatting)
 
 
 class _FormulaInput(QTextEdit):
@@ -41,6 +70,7 @@ class _FormulaInput(QTextEdit):
     def __init__(self, *, expression: bool):
         super().__init__()
         self._expression = expression
+        self._constant_highlighter: _ConstantPrefixHighlighter | None = None
         self._hint = ""
         self.setObjectName("formulaInput")
         self.setAcceptRichText(False)
@@ -55,6 +85,20 @@ class _FormulaInput(QTextEdit):
         document_layout = self.document().documentLayout()
         document_layout.documentSizeChanged.connect(self._fit_height)
         self.setFixedHeight(22)
+        if self._expression:
+            self._constant_highlighter = _ConstantPrefixHighlighter(self.document())
+
+    def _refresh_constant_markers(self):
+        highlighter = getattr(self, "_constant_highlighter", None)
+        if highlighter is not None:
+            # 重新排版是视觉变化，不能使接线层把既有预览当作草稿被编辑而作废。
+            with QSignalBlocker(self):
+                highlighter.rehighlight()
+
+    def changeEvent(self, event: QEvent):
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self._refresh_constant_markers()
 
     def _fit_height(self):
         height = self.document().size().height() if self._expression else self.fontMetrics().lineSpacing()
@@ -81,6 +125,30 @@ class _FormulaInput(QTextEdit):
         if source.hasText():
             text = source.text()
             self.insertPlainText(text if self._expression else " ".join(text.splitlines()))
+
+    def _constant_tooltip_at(self, point: QPoint) -> str:
+        """用文档的实际字符命中位置查询当前常数，软折行及 UTF-16 偏移均由 Qt 布局处理。"""
+        position = self.document().documentLayout().hitTest(
+            QPointF(point.x() + self.horizontalScrollBar().value(), point.y() + self.verticalScrollBar().value()),
+            Qt.HitTestAccuracy.ExactHit,
+        )
+        if position < 0:
+            return ""
+        text = self.toPlainText()
+        index = len(text.encode("utf-16-le")[:position * 2].decode("utf-16-le", errors="ignore"))
+        info = constant_at(text, index)
+        return plain_tooltip(info.tooltip()) if info is not None else ""
+
+    def viewportEvent(self, event: QEvent) -> bool:
+        if self._expression and isinstance(event, QHelpEvent) and event.type() == QEvent.Type.ToolTip:
+            tooltip = self._constant_tooltip_at(event.pos())
+            if tooltip:
+                QToolTip.showText(event.globalPos(), tooltip, self.viewport())
+            else:
+                QToolTip.hideText()
+                event.ignore()
+            return True
+        return super().viewportEvent(event)
 
     def keyPressEvent(self, event: QKeyEvent):
         key, modifiers = event.key(), event.modifiers()
@@ -132,6 +200,10 @@ class _FormulaInput(QTextEdit):
             hint = ui_text("compute.formula" if self._expression else "compute.formula_variable")
         self.setPlaceholderText(hint)
         self.setAccessibleDescription(diagnostic["message"] if diagnostic is not None else "")
+        highlighter = self._constant_highlighter
+        if highlighter is not None and highlighter.enabled != (diagnostic is None):
+            highlighter.enabled = diagnostic is None
+            self._refresh_constant_markers()
         _polish_state(self, "invalid", diagnostic is not None)
 
     def set_hint(self, text: str):

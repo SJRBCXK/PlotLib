@@ -643,6 +643,34 @@ X 的有效值须严格单调，可递增或递减，也可不等距。下例先
 :func:`~plotlib.parse_formula` 只检查公式。能定位的错误通过 :class:`~plotlib.FormulaError` 的
 ``start`` 和 ``end`` 给出对应输入内的字符范围，从 0 起计，含起点、不含终点。
 
+科学常数与单位换算
+~~~~~~~~~~~~~~~~~~
+
+:func:`~plotlib.formula_constants` 返回科学常数的只读名称与数值映射。公式中用 ``const.名字`` 引用，名称区分大小写。
+其中 ``const.k`` 为玻尔兹曼常数（J/K），``const.F`` 为法拉第常数（C/mol），``const.e`` 为元电荷（C）。
+直接写 ``e`` 仍表示自然常数。``pi``、``inf`` 和 ``nan`` 的原写法也继续有效。
+
+常数来自当前安装的 SciPy，少数测量值可能随版本更新。单位换算常数给出从对应单位到 SI 单位的倍率，例如
+``const.eV`` 为一个电子伏对应的焦耳数，``const.milli`` 为毫的倍率，``const.hour`` 为一小时的秒数。
+公式按数值计算，输入列的单位及结果标题由调用者确定。
+
+.. testcode:: data
+
+   from plotlib import formula_constants, run_formula
+
+   constants = formula_constants()
+   print(float(constants['hour']), float(constants['milli']))
+   voltage_mv = run_formula(selected, 'c1 / const.milli', units='电压 (mV)')
+   print([sample[3].tolist() for sample in sample_views(voltage_mv)])
+
+.. testoutput:: data
+
+   3600.0 0.001
+   [[3000.0, 0.0], [6000.0, 5000.0]]
+
+温标换算需考虑偏移量。摄氏度转开尔文可写 ``c0 + const.zero_Celsius``，华氏度转开尔文可写
+``(c0 - 32) * const.degree_Fahrenheit + const.zero_Celsius``；``const.degree_Fahrenheit`` 仅表示温差倍率。
+
 分行公式与逐通道套用
 ~~~~~~~~~~~~~~~~~~~~
 

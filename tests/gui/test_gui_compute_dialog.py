@@ -7,10 +7,10 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 
-from PySide6.QtCore import QEvent, QItemSelectionModel, Qt
-from PySide6.QtGui import QColor, QImage
+from PySide6.QtCore import QEvent, QItemSelectionModel, QPoint, Qt
+from PySide6.QtGui import QColor, QHelpEvent, QImage, QTextCursor, QTextFormat
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLineEdit, QStyleFactory
+from PySide6.QtWidgets import QApplication, QLineEdit, QMenu, QStyleFactory, QToolTip
 
 from plotlib_gui.i18n import ui_text
 from plotlib_gui.theme.item_badge import BADGE_LABEL_ROLE, BadgeLabel
@@ -145,6 +145,148 @@ def test_formula_rows_keyboard_diagnostic_and_submission():
     finally:
         dialog.close()
         dialog.deleteLater()
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def test_formula_constants_menu_and_text_tooltip(monkeypatch):
+    """完整登记、双语单位、精确插入及软折行中的常数悬停共用真实库值。"""
+    from plotlib import formula_constants
+    from plotlib_gui import i18n
+    from plotlib_gui.panels.compute import ComputeDialog
+    from plotlib_gui.panels.formula_constants import constant_at, constant_info
+
+    app = QApplication.instance() or QApplication([])
+    registry = formula_constants()
+    hints = []
+    monkeypatch.setattr(QToolTip, "showText", lambda _position, text, *_args: hints.append(text))
+
+    def leaves(menu: QMenu):
+        for action in menu.actions():
+            child = action.menu()
+            if isinstance(child, QMenu):
+                yield from leaves(child)
+            elif not action.isSeparator():
+                yield action
+
+    for language in ("zh-CN", "en"):
+        monkeypatch.setattr(i18n, "_language", language)
+        dialog = ComputeDialog()
+        try:
+            apply_theme(dialog)
+            dialog.set_mode("formula")
+            dialog.resize(dialog.minimumSize())
+            dialog.show()
+            app.processEvents()
+            menu = dialog._insert_constant.menu()
+            assert menu is not None
+            top_actions = menu.actions()
+            complete = next(action.menu() for action in top_actions if action.text() == ui_text("compute.constants_group.all"))
+            assert isinstance(complete, QMenu)
+            actions = {action.data(): action for action in leaves(complete)}
+            assert set(actions) == {f"const.{name}" for name in registry}
+            for token, action in actions.items():
+                info = constant_info(token)
+                assert info is not None and info.value == registry[token.removeprefix("const.")]
+                assert info.unit != ui_text("compute.constant_unit_unknown")
+                assert info.unit in action.text() and str(float(info.value)) in action.toolTip()
+                assert action.text().startswith(token.removeprefix("const.") + " (")
+                assert token in action.toolTip()
+            assert {action.data() for action in leaves(menu)} >= {"pi", "e", "inf", "nan", "const.F", "const.k_e", "const.tau"}
+            assert all(not action.text().startswith("const.") for action in leaves(menu))
+            gravity, acceleration = constant_info("const.G"), constant_info("const.g")
+            assert gravity is not None and gravity.unit == "m³/(kg·s²)"
+            assert acceleration is not None and acceleration.unit == "m/s²"
+            assert "K/°F" in actions["const.degree_Fahrenheit"].text()
+            assert "J/eV" in actions["const.eV"].text()
+            assert "Pa/mmHg" in actions["const.mmHg"].text()
+
+            dialog.set_formula_rows([("const", "1"), ("k", "c0 + old")])
+            editor = dialog._formula_editor.rows[-1].expression
+            editor.setFocus()
+            app.processEvents()
+            cursor = editor.textCursor()
+            cursor.setPosition(5)
+            cursor.setPosition(8, QTextCursor.MoveMode.KeepAnchor)
+            editor.setTextCursor(cursor)
+            actions["const.F"].trigger()
+            assert editor.toPlainText() == "c0 + const.F"
+            dialog._update_channel_menu()
+            channel_menu = dialog._insert_channel.menu()
+            assert channel_menu is not None and "const" not in [action.text() for action in channel_menu.actions()]
+
+            editor.setPlainText("𝛼 + const.k + const.degree_Fahrenheit + const.not_available")
+            app.processEvents()
+            text = editor.toPlainText()
+            for token, unit in (("const.k", "J/K"), ("const.degree_Fahrenheit", "K/°F"), ("const.not_available", "")):
+                for offset in (1, len(token) - 1):
+                    index = text.index(token) + offset
+                    cursor = editor.textCursor()
+                    cursor.setPosition(len(text[:index].encode("utf-16-le")) // 2)
+                    rect = editor.cursorRect(cursor)
+                    position = QPoint(rect.x() + 1, rect.center().y())
+                    hints.clear()
+                    QApplication.sendEvent(editor.viewport(), QHelpEvent(QEvent.Type.ToolTip, position, editor.viewport().mapToGlobal(position)))
+                    if unit:
+                        assert hints and token in hints[-1] and unit in hints[-1]
+                    else:
+                        assert not hints
+            assert constant_at("otherconst.k", 8) is None
+            assert constant_at("const.k.real", 5) is None
+            assert constant_at("const.K", 3) is None
+        finally:
+            dialog.close()
+            dialog.deleteLater()
+            app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def test_formula_constant_prefix_format_preserves_source_and_diagnostics():
+    """仅有效常数前缀缩小，复制原文、字号变化及诊断清除不影响草稿。"""
+    from plotlib_gui.panels.formula_editor import _FormulaInput
+
+    app = QApplication.instance() or QApplication([])
+    editor = _FormulaInput(expression=True)
+    try:
+        editor.setStyleSheet("QTextEdit#formulaInput { font-size: 13px; }")
+        editor.resize(180, 100)
+        editor.show()
+        editor.setPlainText("𝛼 + const . F + const.K + const.k.real + const.milli")
+        app.processEvents()
+        text = editor.toPlainText()
+        invalid_start = text.index("const.K")
+        changes = []
+        editor.textChanged.connect(lambda: changes.append(editor.toPlainText()))
+
+        def formats():
+            return editor.document().firstBlock().layout().formats()
+
+        marks = formats()
+        assert [(mark.start, mark.length) for mark in marks] == [
+            (len(text[:text.index("const . F")].encode("utf-16-le")) // 2, len("const . ")),
+            (len(text[:text.index("const.milli")].encode("utf-16-le")) // 2, len("const.")),
+        ]
+        assert all(mark.format.foreground().color().name() == "#94a3b8" for mark in marks)
+        assert all(mark.format.property(QTextFormat.Property.FontPixelSize) == 10 for mark in marks)
+
+        editor.selectAll()
+        editor.copy()
+        assert QApplication.clipboard().text() == text
+        editor.set_diagnostic({"key": "formula.const_unknown", "message": "Unknown constant", "start": invalid_start,
+                               "end": invalid_start + len("const.K"), "row": 1, "field": "expression"})
+        assert not formats() and editor.extraSelections()[0].cursor.selectedText() == "const.K"
+        editor.set_diagnostic(None)
+        assert len(formats()) == 2 and not editor.extraSelections()
+        editor.setStyleSheet("QTextEdit#formulaInput { font-size: 20px; }")
+        app.processEvents()
+        assert all(mark.format.property(QTextFormat.Property.FontPixelSize) == 15 for mark in formats())
+        assert editor.toPlainText() == text and changes == []
+        editor.clear()
+        editor.paste()
+        app.processEvents()
+        assert editor.toPlainText() == text and len(formats()) == 2
+        assert changes == ["", text]
+    finally:
+        editor.close()
+        editor.deleteLater()
         app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 

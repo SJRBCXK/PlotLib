@@ -514,7 +514,8 @@ QWidget[role="catalogPage"], QLabel[role="canvasPlaceholder"] {
 
 QTreeWidget#datasetTree, QTreeWidget#resultTree, QTreeWidget#groupSchemeTree, QTableView#sampleTable, QTableView#dataPreviewTable,
 QListWidget#layerOrder, QListWidget#barChannelOrder, QListWidget#editTargets, QListWidget[role="editHistory"],
-QListWidget[role="reorderChecklist"], QTableWidget[role="reorderTable"], QTableWidget[role="collectChannels"] {
+QListWidget[role="reorderChecklist"], QTableWidget[role="reorderTable"], QTableWidget[role="collectChannels"],
+QTreeWidget[role="exportTargets"], QTableWidget[role="exportBatches"] {
     background-color: #f8fafc;
     border: 1px solid #e5e7eb;
     border-radius: 0;
@@ -526,6 +527,11 @@ QListWidget[role="reorderChecklist"], QTableWidget[role="reorderTable"], QTableW
 }
 
 QListWidget[role="reorderChecklist"] { outline: none; }
+
+QTreeWidget[role="exportTargets"]::item {
+    min-height: 23px;
+    padding: 0 6px;
+}
 
 QListWidget[role="reorderChecklist"]::item:focus {
     border-bottom-color: #3b82f6;
@@ -626,7 +632,7 @@ QTableWidget[role="collectChannels"]::item:selected {
 }
 
 QTableView#sampleTable::item, QTableView#dataPreviewTable::item, QTableWidget[role="reorderTable"]::item,
-QTableWidget[role="collectChannels"]::item {
+QTableWidget[role="collectChannels"]::item, QTableWidget[role="exportBatches"]::item {
     padding: 0 6px;
     border: 1px solid transparent;
 }
@@ -641,7 +647,8 @@ QTableWidget[role="collectChannels"]::item:focus {
 }
 
 QTableView#sampleTable QHeaderView::section, QTableView#dataPreviewTable QHeaderView::section,
-QTableWidget[role="reorderTable"] QHeaderView::section, QTableWidget[role="collectChannels"] QHeaderView::section {
+QTableWidget[role="reorderTable"] QHeaderView::section, QTableWidget[role="collectChannels"] QHeaderView::section,
+QTableWidget[role="exportBatches"] QHeaderView::section {
     background-color: #f1f5f9;
     color: #0f172a;
     border: 0;

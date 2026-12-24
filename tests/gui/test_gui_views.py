@@ -235,6 +235,20 @@ def test_result_items_titles_and_window_states(tmp_path):
     # 批次行分开绘制的正文和副标签（批号由前端从 id 生成）：数据集名，张数或 Plotly
     assert [(item.get('dataset_name'), item.get('detail_label')) for item in items.values()] ==         [('a.csv', '2 张'), ('a.csv', '1 张'), ('a.csv', '1 张'), ('a.csv', 'Plotly'), ('a.csv', '1 张')]
 
+    # 起过名、删掉的图：标题用新名字，张数只算列出的；「全部页」也能起名
+    session.rename_batch(1, '对比')
+    session.rename_figure(1, session.batches[1].ref(1), '甲')
+    session.remove_figures([(1, session.batches[1].ref(0))])
+    session.rename_batch(4, '网页')
+    session.rename_figure(4, None, '总览')
+    items = {item['id']: item for item in result_items(session, {}, None)}
+    assert [(items[i]['title'], [f['title'] for f in items[i]['figures']]) for i in (1, 4)] == [
+        ('#1 对比 · 1 张', ['甲']), ('#4 网页 · Plotly', ['总览'])]
+    assert [(item.get('custom_name'), item.get('dataset_name'), item.get('removed_count'))
+            for item in (items[1], items[2])] == [('对比', 'a.csv', 1), (None, 'a.csv', 0)]
+    assert [(f.get('custom_name'), f.get('default_title')) for i in (1, 4) for f in items[i]['figures']] \
+        == [('甲', 'S1'), ('总览', '全部页')]
+
 
 def test_figure_edit_view_fills_effective_values(tmp_path):
     """

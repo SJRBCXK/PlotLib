@@ -554,13 +554,20 @@ def populate_results_preview(window: MainWindow, export_preview: str | None = No
             return
         window.mdi_area.tileSubWindows()
         if export_preview == "export":
-            open_export(1, "figure", 0).set_path("G:/exports/piezo-S0.png")
+            dialog = open_export(1, "figure", 0)
+            dialog.set_location("G:/exports", "piezo-S0")
+            dialog.set_plan({"folder": "G:/exports", "files": [{"path": "piezo-S0.png", "exists": True}],
+                             "new_folders": [], "issue": None})
         elif export_preview == "export-plotly":
             dialog = open_export(2, "batch", None)
-            dialog.set_format("html")
-            dialog.set_path("G:/exports")
+            dialog.set_plan({"folder": "G:/exports", "files": [{"path": "B2/All pages.html", "exists": False}],
+                             "new_folders": ["B2"], "issue": None})
         elif export_preview == "export-mixed":
-            open_many_export({"scope": "figure", "targets": [(1, 0), (2, None)]}).set_path("G:/exports")
+            dialog = open_many_export({"scope": "figure", "targets": [(1, 0), (2, None)]})
+            dialog.set_plan({"folder": "G:/exports",
+                             "files": [{"path": "B1/piezo-S0.png", "exists": True},
+                                       {"path": "B2/All pages.html", "exists": False}],
+                             "new_folders": ["B2"], "issue": None})
         elif export_preview == "results-hidden":
             hide_figure(1, 0)
 
@@ -569,7 +576,7 @@ def populate_results_preview(window: MainWindow, export_preview: str | None = No
         dialog.set_target(title, backend, has_figure=scope == "figure", scope=scope, count=count)
 
         def complete(values: ExportValues):
-            window.status_strip.show_message(ui_text("demo.export_request", format=values["format"].upper(), path=values["path"]))
+            window.status_strip.show_message(ui_text("demo.export_request", format=values["format"].upper(), path=values["folder"]))
             dialog.done(QDialog.DialogCode.Accepted)
 
         dialog.export_requested.connect(complete)
@@ -581,10 +588,15 @@ def populate_results_preview(window: MainWindow, export_preview: str | None = No
         plotly = any(figure["key"] is None for figure in batch["figures"])
         has_figure = scope == "figure"
         title = batch["title"]
+        name = ""
         if has_figure:
             figure_title = next(figure["title"] for figure in batch["figures"] if figure["key"] == key)
             title = f"{title} · {figure_title}"
-        return show_export(title, "plotly" if plotly else "matplotlib", scope)
+            name = f"B{batch_id} {figure_title}"
+        dialog = show_export(title, "plotly" if plotly else "matplotlib", scope)
+        dialog.set_batches([{"id": batch_id, "title": batch["title"], "folder_name": f"B{batch_id}"}])
+        dialog.set_location("G:/exports", name)
+        return dialog
 
     def open_many_export(selection: ResultExportSelection) -> ExportDialog:
         targets = selection["targets"]
@@ -593,7 +605,11 @@ def populate_results_preview(window: MainWindow, export_preview: str | None = No
                     else "matplotlib" for batch_id in ids}
         backend = next(iter(backends)) if len(backends) == 1 else "mixed"
         title = " · ".join(batches[batch_id]["title"] for batch_id in ids)
-        return show_export(title, backend, "selected", len(targets))
+        dialog = show_export(title, backend, "selected", len(targets))
+        dialog.set_batches([{"id": batch_id, "title": batches[batch_id]["title"], "folder_name": f"B{batch_id}"}
+                            for batch_id in ids])
+        dialog.set_location("G:/exports")
+        return dialog
 
     def export_active():
         active = window.mdi_area.activeSubWindow()
@@ -718,15 +734,18 @@ def _preview_edit_dataset(window: MainWindow, *, editing: bool = False,
 def _preview_data_export(window: MainWindow, *, output: bool = False, invalid: bool = False):
     """演示同一快照的范围与写出资格，不执行文件操作。"""
     issue = ui_text("data_export.demo_title_issue") if output else None
-    all_values: DataExportScopeValues = {"rows": 60, "columns": 6, "samples": 2,
+    all_values: DataExportScopeValues = {"rows": 11_468, "columns": 165, "samples": 33,
         "issues": {"standard": {"csv": issue, "xlsx": issue}, "plain": {"csv": None, "xlsx": None}}}
     visible: DataExportScopeValues = {"rows": 60, "columns": 3, "samples": 1,
         "issues": {"standard": {"csv": None, "xlsx": None}, "plain": {"csv": None, "xlsx": None}}}
     dialog = DataExportDialog(window)
-    dialog.set_target("piezo.csv", "output" if output else "dataset", {"all": all_values, "visible": visible})
-    dialog.set_path("G:/exports/piezo.csv")
+    dialog.set_target("piezo.csv", "output" if output else "dataset",
+                      {"all": all_values} if output and not invalid else {"all": all_values, "visible": visible})
+    dialog.set_location("G:/exports", "piezo")
     if invalid:
         dialog._layout.set_value("standard")
+    dialog.set_plan({"folder": "G:/exports", "files": [{"path": "piezo.csv", "exists": False}],
+                     "new_folders": ["G:/exports"], "issue": None})
     dialog.export_requested.connect(lambda _values: dialog.done(QDialog.DialogCode.Accepted))
     dialog.open()
 

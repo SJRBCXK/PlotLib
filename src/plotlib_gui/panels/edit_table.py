@@ -23,7 +23,7 @@ from plotlib_gui.i18n import ui_text
 from plotlib_gui.panels.data_views import _CheckFilterButton
 from plotlib_gui.theme.item_badge import BadgeLabel, draw_number_badge, number_badge_width
 from plotlib_gui.theme.qt_theme import ContextToolbar, make_label
-from plotlib_gui.view_types import ChannelTitlesItem, EditTableErrorValues, WorkbenchTableValues
+from plotlib_gui.view_types import ChannelTitlesItem, EditTableErrorValues, EditTableType, WorkbenchTableValues
 
 _HEADERS = ("sample", "name", "unit", "father", "initial")
 _DATA_START = len(_HEADERS)
@@ -220,12 +220,14 @@ class EditTableModel(_TableModel):
 
     结构变更产生新的数值缓冲区，旧缓冲区保留在本次编辑的撤销栈中。
     原始数组始终保持不变，元数据与数据格共用零基列位置。
+    数据集保护全部元数据和物理列结构。输出表保留来源行保护，允许编辑其他元数据和调整列结构。
     """
 
     cells_changed = Signal(object)
 
-    def __init__(self, table: TableData, parent=None):
+    def __init__(self, table: TableData, parent=None, *, table_type: EditTableType = "output"):
         super().__init__(parent)
+        self._table_type = table_type
         self._initial = table
         self._buffer = _Buffer(table, {}, tuple(range(len(table.samples))))
         self._next_column_id = len(table.samples)
@@ -296,20 +298,41 @@ class EditTableModel(_TableModel):
 
     def flags(self, index):
         flags = super().flags(index)
-        return flags | Qt.ItemFlag.ItemIsEditable if index.isValid() and index.row() not in (3, 4) else flags
+        return flags | Qt.ItemFlag.ItemIsEditable if index.isValid() and index.row() not in self.protected_rows else flags
+
+    def data(self, index, role: int = Qt.ItemDataRole.DisplayRole):
+        if index.isValid() and index.row() < _SOURCE_ROWS[0] and not self.allows_column_edits:
+            if role == Qt.ItemDataRole.BackgroundRole:
+                return QColor("#f1f5f9")
+            if role == Qt.ItemDataRole.ToolTipRole:
+                return f'{self.text(index.row(), index.column())}\n{ui_text("editdataset.table_structure_protected")}'
+        return super().data(index, role)
+
+    @property
+    def protected_rows(self) -> tuple[int, ...]:
+        """严格数据集保护全部元数据，输出表只保护来源行。"""
+        return tuple(range(_DATA_START)) if self._table_type == "dataset" else _SOURCE_ROWS
+
+    @property
+    def allows_column_edits(self) -> bool:
+        """仅输出表允许改变物理列结构。"""
+        return self._table_type == "output"
 
     def setData(self, index, value, role: int = Qt.ItemDataRole.EditRole) -> bool:
-        if role != Qt.ItemDataRole.EditRole or not index.isValid() or index.row() in (3, 4):
+        if role != Qt.ItemDataRole.EditRole or not index.isValid() or index.row() in self.protected_rows:
             return False
         self.edit_cells({(index.row(), index.column()): str(value)})
         return True
 
     def edit_cells(self, changes: dict[Cell, str]):
-        """将一批物理格编辑合并为一次撤销操作，跳过只读来源行及无变化的格。"""
+        """将一批物理格编辑合并为一次撤销操作；涉及受保护行时拒绝整批。"""
+        protected = self.protected_rows
+        if any(row in protected for row, _ in changes):
+            return
         before: dict[Cell, str | None] = {}
         after: dict[Cell, str | None] = {}
         for (row, column), value in changes.items():
-            if row in (3, 4) or not (0 <= row < self.rowCount() and 0 <= column < self.columnCount()):
+            if not (0 <= row < self.rowCount() and 0 <= column < self.columnCount()):
                 continue
             if self.text(row, column) == value:
                 continue
@@ -343,7 +366,9 @@ class EditTableModel(_TableModel):
         return bool(self._buffer.edits) or self._buffer.table is not self._initial
 
     def resize_axis(self, axis: int, position: int, count: int, *, insert: bool, anchor: int | None = None):
-        """在数值区增删行或数据列，来源行与列一同移动。"""
+        """在数值区增删行；允许列结构编辑时，元数据与列一同移动。"""
+        if axis == 1 and not self.allows_column_edits:
+            return
         table = self._buffer.table
         size = table.values.shape[axis]
         if count <= 0 or not 0 <= position <= size or (not insert and position + count > size):
@@ -402,7 +427,9 @@ class EditTableModel(_TableModel):
         self.undo_stack.push(_StructureCommand(self, before, _Buffer(new, shifted, ids)))
 
     def delete_columns(self, columns: list[int]):
-        """一次删除指定物理列，保留未选及隐藏列、文本和来源。"""
+        """输出表一次删除指定物理列，保留未选及隐藏列、文本和来源。"""
+        if not self.allows_column_edits:
+            return
         table = self._buffer.table
         removed = set(columns)
         keep = [column for column in range(self.columnCount()) if column not in removed]
@@ -791,6 +818,9 @@ class _TableDelegate(QStyledItemDelegate):
             option.font = font
             option.fontMetrics = QFontMetrics(font)
             option.palette.setColor(QPalette.ColorRole.Text, QColor("#0f172a" if index.row() == 2 else "#475569"))
+        model = self._panel.model
+        if model is not None and index.row() in model.protected_rows:
+            option.palette.setColor(QPalette.ColorRole.Text, QColor("#64748b"))
         if self._panel._error_cell == (index.row(), index.column()) and not option.state & QStyle.StateFlag.State_Selected:
             option.backgroundBrush = QBrush(QColor("#fef2f2"))
 
@@ -1196,9 +1226,9 @@ class EditTablePanel(QFrame):
         self._sync_entry()
         self._selection_updated()
 
-    def set_table(self, table: TableData):
+    def set_table(self, table: TableData, *, table_type: EditTableType = "output"):
         """用完整表格进入可写状态，尽可能保留筛选、来源行、列宽与选区。"""
-        self._install_model(EditTableModel(table, self.table), preserve=True)
+        self._install_model(EditTableModel(table, self.table, table_type=table_type), preserve=True)
 
     def clear_table(self):
         """释放当前模型，清空筛选、列宽记忆及错误定位。"""
@@ -1223,6 +1253,7 @@ class EditTablePanel(QFrame):
 
     def _menu(self, groups: tuple[tuple[str, ...], ...]) -> QMenu:
         menu = QMenu(self)
+        menu.setToolTipsVisible(True)
         for group in groups:
             if not menu.isEmpty():
                 menu.addSeparator()
@@ -1395,6 +1426,7 @@ class EditTablePanel(QFrame):
         index = self.table.currentIndex()
         self._entry_index = QPersistentModelIndex(index)
         self._entry_dirty = False
+        self._cell_entry.setToolTip("")
         valid = model is not None and index.isValid()
         with QSignalBlocker(self._cell_entry):
             if valid and model is not None:
@@ -1402,6 +1434,9 @@ class EditTablePanel(QFrame):
                 self._cell_entry.setText(model.display_text(index.row(), index.column()) if index.row() in _SOURCE_ROWS
                                          else model.text(index.row(), index.column()))
                 self._cell_entry.setReadOnly(not bool(model.flags(index) & Qt.ItemFlag.ItemIsEditable))
+                if self.model is not None and index.row() in self.model.protected_rows:
+                    key = "editdataset.table_protected" if self.model.allows_column_edits else "editdataset.table_structure_protected"
+                    self._cell_entry.setToolTip(ui_text(key))
             else:
                 self._coordinate.setText(ui_text("editdataset.table_empty"))
                 self._cell_entry.clear()
@@ -1550,6 +1585,11 @@ class EditTablePanel(QFrame):
             return
         self._show_sources.setEnabled(True)
         self._whole_action.setEnabled(True)
+        structure_protected = isinstance(model, EditTableModel) and not model.allows_column_edits
+        hint = ui_text("editdataset.table_structure_protected") if structure_protected else ""
+        self._menu_buttons["columns"].setToolTip(hint)
+        for command in ("insert_columns", "insert_columns_right", "delete_columns"):
+            self._actions[command].setToolTip(hint)
         top, left, bottom, right = self._bounds()
         visible_count = len(self._visible_columns(0, model.columnCount() - 1))
         title = (ui_text("editdataset.workbench_filter_active", visible=visible_count, total=model.columnCount())
@@ -1571,11 +1611,12 @@ class EditTablePanel(QFrame):
         assert isinstance(model, EditTableModel)
         for button in self._menu_buttons.values():
             button.setEnabled(True)
+        self._menu_buttons["columns"].setEnabled(model.allows_column_edits or bool(visible_count))
         hidden = visible_count < model.columnCount()
         for command in ("insert_rows", "insert_rows_below", "delete_rows"):
             label = ui_text(f"editdataset.table_{command}")
             self._actions[command].setText(ui_text("editdataset.workbench_hidden_rows", action=label) if hidden else label)
-        protected = any(top <= row <= bottom and not self.table.isRowHidden(row) for row in _SOURCE_ROWS)
+        protected = any(top <= row <= bottom and not self.table.isRowHidden(row) for row in model.protected_rows)
         data_selection = has_cells and top >= _DATA_START
         empty = not model.columnCount() or model.rowCount() == _DATA_START
         mime = QApplication.clipboard().mimeData()
@@ -1587,7 +1628,8 @@ class EditTablePanel(QFrame):
             "copy_table": True, "paste_table": has_text,
             "insert_rows": data_selection or empty, "insert_rows_below": data_selection or empty,
             "delete_rows": data_selection, "clear_rows": data_selection, "copy_row": has_cells,
-            "insert_columns": True, "insert_columns_right": True, "delete_columns": has_cells,
+            "insert_columns": model.allows_column_edits, "insert_columns_right": model.allows_column_edits,
+            "delete_columns": has_cells and model.allows_column_edits,
             "copy_column": has_cells, "fit_column": has_cells, "fit_all": bool(visible_count),
         }
         for command, action in self._actions.items():
@@ -1695,12 +1737,16 @@ class EditTablePanel(QFrame):
             if self._show_sources.isChecked() or row not in _SOURCE_ROWS:
                 targets.append(row)
             row += 1
-        if any(row in _SOURCE_ROWS for row in targets):
-            self._set_status(ui_text("editdataset.table_protected"), error=True)
+        if any(row in model.protected_rows for row in targets):
+            key = "editdataset.table_protected" if model.allows_column_edits else "editdataset.table_structure_protected"
+            self._set_status(ui_text(key), error=True)
             return
         extra_rows = max(0, targets[-1] + 1 - model.rowCount())
         columns = self._visible_columns(left, model.columnCount() - 1)
         extra_columns = max(0, max(map(len, rows)) - len(columns))
+        if extra_columns and not model.allows_column_edits:
+            self._set_status(ui_text("editdataset.table_structure_protected"), error=True)
+            return
         if extra_rows or extra_columns:
             model.undo_stack.beginMacro(ui_text("editdataset.table_paste"))
         try:
@@ -1724,10 +1770,15 @@ class EditTablePanel(QFrame):
         self.commit_editor()
         self._sync_actions()
         if not self._actions[command].isEnabled():
-            if command in ("cut", "clear", "paste") and any(
-                self._bounds()[0] <= row <= self._bounds()[2] and not self.table.isRowHidden(row) for row in _SOURCE_ROWS
-            ):
-                self._set_status(ui_text("editdataset.table_protected"), error=True)
+            if isinstance(model, EditTableModel):
+                top, _, bottom, _ = self._bounds()
+                if command in ("cut", "clear", "paste") and any(
+                    top <= row <= bottom and not self.table.isRowHidden(row) for row in model.protected_rows
+                ):
+                    key = "editdataset.table_protected" if model.allows_column_edits else "editdataset.table_structure_protected"
+                    self._set_status(ui_text(key), error=True)
+                elif command in ("insert_columns", "insert_columns_right", "delete_columns") and not model.allows_column_edits:
+                    self._set_status(ui_text("editdataset.table_structure_protected"), error=True)
             return
         top, left, bottom, right = self._bounds()
         clipboard = QApplication.clipboard()

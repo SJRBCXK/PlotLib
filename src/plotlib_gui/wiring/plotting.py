@@ -11,7 +11,7 @@ from PySide6.QtCore import QEventLoop, QObject, Qt
 from PySide6.QtWidgets import QApplication
 
 from plotlib.backends.plotly_backend import PlotlyPages
-from plotlib.plot_spec import CurveKind
+from plotlib.plot_spec import CurveKind, FigureRef
 from plotlib_gui.errors import DesktopKeyError
 from plotlib_gui.figure_windows import WINDOW_LIMIT, FigureWindows
 from plotlib_gui.forms import (
@@ -21,11 +21,14 @@ from plotlib_gui.i18n import ui_count, ui_text
 from plotlib_gui.main_window import MainWindow
 from plotlib_gui.panels.bar_plot_form import BarPlotForm
 from plotlib_gui.panels.curve_plot_form import CurvePlotForm
+from plotlib_gui.records import Batch
 from plotlib_gui.requests import PlotRequest
 from plotlib_gui.session import Session
 from plotlib_gui.view_types import BarFormValues, CurveFormValues, FigureKey
-from plotlib_gui.views import channel_items, dataset_options, figure_titles, group_scheme_items, sample_items, WindowKey
-from .common import bring_up, edit_sections, page_mismatch, PlotForm, window_title, WiringPart
+from plotlib_gui.views import (
+    channel_items, dataset_options, figure_title, figure_titles, group_scheme_items, sample_items, WindowKey,
+)
+from .common import bring_up, edit_sections, page_mismatch, PlotForm, WiringPart
 
 
 class PlotWiring(WiringPart):
@@ -52,6 +55,10 @@ class PlotWiring(WiringPart):
         results.close_many_requested.connect(figures.close_many)
         results.delete_batch_requested.connect(self._delete_batch)
         results.delete_batches_requested.connect(self._delete_batches)
+        results.rename_batch_requested.connect(self._rename_batch)
+        results.rename_figure_requested.connect(self._rename_figure)
+        results.delete_figures_requested.connect(self._delete_figures)
+        results.restore_figures_requested.connect(self._restore_figures)
 
     def refresh_datasets(self, _dataset_id: int | None) -> None:
         """目录变化时更新已打开的绘图表单的数据集候选。"""
@@ -202,7 +209,7 @@ class PlotWiring(WiringPart):
                 shown = batch.pages
             else:
                 shown = (batch.figures[key] if key is not None else next(iter(batch.figures.values()))).fig
-            items.append(((batch_id, key), window_title(batch, key), shown))
+            items.append(((batch_id, key), figure_title(batch, key), shown))
         opened = items[:WINDOW_LIMIT]
         self._figures.show_many(opened)
         for (batch_id, key), _title, shown in opened:
@@ -241,3 +248,63 @@ class PlotWiring(WiringPart):
             self._report_failure('error.delete_failed', exc)
             return
         self._report_success(ui_text('status.batch_deleted', id=batch_id))
+
+    def _rename_batch(self, batch_id: int, name: str | None) -> None:
+        """给一批起名，None 恢复默认名。目录和图窗标题靠「目录状态变了」的通知刷新，不重画。"""
+        try:
+            self._session.rename_batch(batch_id, name)
+        except Exception as exc:
+            self._report_failure('error.rename_failed', exc)
+            return
+        batch = self._session.batches[batch_id]
+        self._report_success(ui_text('status.renamed',
+                                     name=batch.name or self._session.entry(batch.recipe.dataset_id).name))
+
+    def _rename_figure(self, batch_id: int, key: FigureKey, name: str | None) -> None:
+        """给一张图或 Plotly 的「全部页」（*key* 为 None）起名，*name* 为 None 恢复默认名。"""
+        try:
+            batch = self._existing(batch_id)
+            self._session.rename_figure(batch_id, None if key is None else batch.ref(key), name)
+        except Exception as exc:
+            self._report_failure('error.rename_failed', exc)
+            return
+        self._report_success(ui_text('status.renamed', name=figure_title(batch, key)))
+
+    def _delete_figures(self, keys: list[WindowKey]) -> None:
+        """
+        从目录删掉选中的图（前端已确认过）。列出的图全选中的批次整批删掉，先关掉它的全部窗口再让 Session 释放图；
+        其余的只标记，窗口靠通知关掉。Plotly 的「全部页」算选中整批。有一项不对时什么都不改。
+        """
+        try:
+            targets: list[tuple[int, FigureRef]] = []
+            for batch_id, key in keys:
+                batch = self._existing(batch_id)
+                targets += [(batch_id, batch.ref(one)) for one in (batch.listed if key is None else [key])]
+            emptied = self._session.emptied_batches(targets)
+            self._figures.close_many([key for batch_id in emptied for key in self._figures.batch_keys(batch_id)])
+            self._session.remove_figures(targets)
+        except Exception as exc:
+            self._report_failure('error.delete_failed', exc)
+            return
+        marked = {target for target in targets if target[0] not in emptied}
+        done = [ui_count('status.batches_deleted', len(emptied))] if emptied else []
+        if marked:
+            done.append(ui_count('status.figures_deleted', len(marked)))
+        self._report_success(' · '.join(done))
+
+    def _restore_figures(self, batch_id: int) -> None:
+        """恢复一批里从目录删掉的全部图；窗口不自动打开。"""
+        try:
+            count = sum(entry.removed for entry in self._existing(batch_id).entries.values())
+            self._session.restore_figures(batch_id)
+        except Exception as exc:
+            self._report_failure('error.restore_failed', exc)
+            return
+        self._report_success(ui_count('status.figures_restored', count))
+
+    def _existing(self, batch_id: int) -> Batch:
+        """取批次；目录过期、批次已经不在时报错。"""
+        batch = self._session.batches.get(batch_id)
+        if batch is None:
+            raise DesktopKeyError('error.session.batch_missing', batch_id=batch_id)
+        return batch

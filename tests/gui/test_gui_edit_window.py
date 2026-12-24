@@ -678,9 +678,52 @@ def test_edit_model_preserves_raw_values_and_undo(app):
     assert not model.changed()
 
 
+def test_edit_model_protects_dataset_structure_and_rejects_partial_paste(app):
+    """严格数据集保护元数据和列结构，局部粘贴失败时不产生部分改动或撤销项。"""
+    panel = EditTablePanel()
+    panel.set_table(_table(), table_type="dataset")
+    model = panel.model
+    assert model is not None
+    for row in range(5):
+        index = model.index(row, 0)
+        assert not model.flags(index) & Qt.ItemFlag.ItemIsEditable
+        assert not model.setData(index, "7")
+    model.edit_cells({(2, 0): "Other", (5, 0): "9"})
+    model.resize_axis(1, 1, 1, insert=True)
+    model.resize_axis(1, 0, 1, insert=False)
+    model.delete_columns([0])
+    panel._paste("3\t4\n5\t6", 6, 0)
+    panel._paste("Other\n9", 2, 0)
+    assert not model.changed() and model.undo_stack.count() == 0
+    assert model.columnCount() == 1 and model.rowCount() == 7
+
+    panel._paste("3\n5", 6, 0)
+    value = model.table_value()
+    assert isinstance(value, TableData)
+    assert value.units == ("V",) and value.father == (0,)
+    np.testing.assert_array_equal(value.values[:, 0], [1., 3., 5.])
+    model.undo_stack.undo()
+    assert not model.changed()
+
+    panel.set_table(_table(), table_type="output")
+    output = panel.model
+    assert output is not None
+    assert output.setData(output.index(2, 0), "Other")
+    assert not output.setData(output.index(3, 0), "7")
+    output.resize_axis(1, 1, 1, insert=True)
+    assert output.columnCount() == 2
+    output.delete_columns([0])
+    assert output.columnCount() == 1
+    output.undo_stack.undo()
+    output.undo_stack.undo()
+    output.undo_stack.undo()
+    assert not output.changed()
+
+
 def test_clipboard_can_extend_table(app):
-    """普通及空表粘贴可追加结构。"""
+    """输出表的普通及空表粘贴可追加结构。"""
     state, result = _state(), _result()
+    state["table_type"] = "output"
     dialog = EditDatasetDialog()
     dialog.set_operations(edit_operation_items())
     dialog.set_preview(3, "A.csv", result)
@@ -706,6 +749,47 @@ def test_clipboard_can_extend_table(app):
     assert isinstance(table, TableData)
     np.testing.assert_array_equal(table.values, [[9., 10.], [11., 12.]])
     assert table.father == (-1, -1)
+
+
+def test_workbench_table_type_controls_editing_actions(app):
+    """真实工作台按当前表类型联动表头、公式栏、列命令及整表交换。"""
+    state, result = _state(locked=True), _result()
+    dialog = EditDatasetDialog()
+    dialog.set_preview(3, "A.csv", result)
+    dialog.set_draft(state, result)
+    dialog.set_table(_table())
+    panel = dialog._editor
+    model = panel.model
+    assert model is not None
+    panel.table.setCurrentIndex(model.index(2, 0))
+    app.clipboard().setText("Other")
+    assert panel._cell_entry.isReadOnly()
+    assert panel._menu_buttons["columns"].isEnabled()
+    assert panel._actions["fit_all"].isEnabled()
+    assert all(not panel._actions[name].isEnabled() for name in ("cut", "clear", "paste", "insert_columns", "delete_columns"))
+    assert panel._actions["copy_table"].isEnabled() and panel._actions["paste_table"].isEnabled()
+    QTest.keyClick(panel.table, Qt.Key.Key_Delete)
+    assert not model.changed()
+    assert model.setData(model.index(5, 0), "42")
+    dialog.set_base_name("Renamed dataset.csv")
+    assert "Renamed dataset.csv" in dialog._source.toolTip()
+    assert panel.model is model and model.text(5, 0) == "42" and dialog.table_changed()
+
+    state["table_type"] = "output"
+    dialog.set_draft(state, result)
+    dialog.set_table(_table())
+    output = panel.model
+    assert output is not None
+    panel.table.setCurrentIndex(output.index(2, 0))
+    assert not panel._cell_entry.isReadOnly()
+    assert panel._menu_buttons["columns"].isEnabled()
+    assert all(panel._actions[name].isEnabled() for name in ("cut", "clear", "paste", "insert_columns", "delete_columns"))
+    panel._show_sources.setChecked(True)
+    panel.table.setCurrentIndex(output.index(3, 0))
+    assert panel._cell_entry.isReadOnly() and not panel._actions["clear"].isEnabled()
+    state["locked"] = False
+    dialog.set_draft(state, result)
+    assert panel.model is None and panel._cell_entry.isReadOnly()
 
 
 def test_workbook_hidden_metadata_clipboard_and_reset(app):

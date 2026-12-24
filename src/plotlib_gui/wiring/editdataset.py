@@ -175,10 +175,12 @@ class EditDatasetWiring(WiringPart):
             dialog.set_preview(entry.id, self._dataset_label(entry.id), workbench_table_values(entry.dataset),
                                selected_samples=samples)
 
-    def refresh_clean(self, dataset_id: int | None) -> None:
-        """目录变化时刷新未建立草稿的窗口，更新标题或清空已删除数据集的投影。"""
+    def refresh_datasets(self, dataset_id: int | None) -> None:
+        """目录变化时：有草稿的窗口只换底数据集的名字；没有草稿的更新标题，或清空已删除数据集的投影。"""
         for dialog, bench in list(self._benches.items()):
-            if bench.draft is None and bench.dataset_id is not None and dataset_id in (None, bench.dataset_id):
+            if bench.draft is not None:
+                dialog.set_base_name(bench.draft.base_name)
+            elif bench.dataset_id is not None and dataset_id in (None, bench.dataset_id):
                 self._show_registered(dialog, bench.dataset_id)
 
     def _ensure_draft(self, dialog: EditDatasetDialog) -> DatasetDraft | None:
@@ -367,11 +369,6 @@ class EditDatasetWiring(WiringPart):
             dataset = entry.dataset
         dialog.set_clipboard_text(to_table(dataset))
 
-    def _base_name(self, draft: DatasetDraft) -> str:
-        """底数据集现在的名字：改过名就用新名，已经删掉时用建草稿时的名字。"""
-        entry = self._session.datasets.get(draft.base_id)
-        return entry.name if entry is not None else draft.base_name
-
     def _save_edit(self, dialog: EditDatasetDialog) -> bool:
         """保存成子数据集（名字、来源说明跟界面语言；底数据集删了也能存），成功后关窗、设为当前。返回是否保存了。
 
@@ -388,7 +385,7 @@ class EditDatasetWiring(WiringPart):
         try:
             dataset_id = self._session.add_edited_dataset(
                 draft.base_id, draft.base, draft.steps_to_save(),
-                name=ui_text('editdataset.dataset_name', name=self._base_name(draft)),
+                name=ui_text('editdataset.dataset_name', name=draft.base_name),
                 description=ui_text('editdataset.source_description'))
         except Exception as exc:
             self._report_failure('error.editdataset_failed', exc)
@@ -434,7 +431,7 @@ class EditDatasetWiring(WiringPart):
         table, table_type = shown
         bench = self._benches[dialog]
         dataset_id = cast(int, bench.dataset_id)
-        name = self._base_name(bench.draft) if bench.draft is not None else self._dataset_label(dataset_id)
+        name = bench.draft.base_name if bench.draft is not None else self._dataset_label(dataset_id)
 
         def exported() -> None:
             bench.exported = table

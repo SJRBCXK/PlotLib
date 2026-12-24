@@ -5,14 +5,14 @@
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from plotlib.dataset import DataSet, _require_dataset
 from plotlib.group import Group
 from plotlib.plot_spec import FigureRef
 
 if TYPE_CHECKING:
-    from plotlib.figure_editor import FigurePatch, SkippedChange
+    from plotlib.figure_editor import BarOrigin, CurveOrigin, FigurePatch, SkippedChange
     from plotlib.operators import OnsetDetails
     from plotlib.backends.matplotlib_backend import MatplotlibFigures
     from plotlib.backends.plotly_backend import PlotlyFigures, PlotlyPages
@@ -267,14 +267,36 @@ class BatchProposal:
     mismatch: PageMismatch | None
 
 
+@dataclass(frozen=True)
+class FigureEntry:
+    """
+    一张图在结果目录里的状态：叫什么、列不列出来。只影响显示和导出的名字，不影响怎么画。
+
+    Attributes
+    ----------
+    name : str or None
+        用户起的名字；None 表示用默认名，默认名随数据和界面语言现算。
+    removed : bool
+        用户从目录删掉了。图仍在批次的结果里，重画时也照画，恢复时不用重画。
+    """
+
+    name: str | None = None
+    removed: bool = False
+
+
 @dataclass
 class Batch:
-    """一批绘图结果：身份、配方和结果。
+    """一批绘图结果：身份、配方、目录状态和结果。
 
     ``figures`` 是库返回的结果容器，``pages`` 是 Plotly 多张图时的翻页结果（「全部页」窗口显示它），其余情况为 None。
     两者都是内存中的渲染结果，重画依赖 ``recipe``。释放这批图时由各图的 ``renderer.close`` 处理。
     ``revision`` 是这批的版本号，每次成功的批次或单图修改加一；编辑窗口提交时带着读取时的版本，过期的提交不接受。
     ``page_mismatch`` 不为 None 时，有页的单图修改让累积翻页合成失败，``pages`` 还是修改前的合成（已过时）。
+
+    ``name`` 是用户给这批起的名字，None 表示用数据集名。``entries`` 是各图的目录状态，只存改过的，按图的身份记：
+    换了分图方式后暂时不在的图，状态留着，换回来照常生效。``pages_name`` 是 Plotly「全部页」的名字，它不是某一张图，
+    所以单独记，None 表示用默认名。三者不属于配方，改动不重画、不增加 ``revision``。
+    字典只读，改动时换一份新的。
     """
 
     id: int
@@ -284,3 +306,19 @@ class Batch:
     pages: PlotlyPages | None = field(default=None, repr=False)
     revision: int = 0
     page_mismatch: PageMismatch | None = None
+    name: str | None = None
+    entries: dict[FigureRef, FigureEntry] = field(default_factory=dict)
+    pages_name: str | None = None
+
+    def ref(self, key: int | str) -> FigureRef:
+        """图 *key* 的身份（分图方式加图键）；这批现在没有这张图时报 `KeyError`。"""
+        return cast('CurveOrigin | BarOrigin', self.figures.origin).ref(key)
+
+    def entry(self, key: int | str) -> FigureEntry:
+        """图 *key* 的目录状态，没改过时是默认值。"""
+        return self.entries.get(self.ref(key), FigureEntry())
+
+    @property
+    def listed(self) -> list[int | str]:
+        """没从目录删掉的图键，按结果里的顺序。"""
+        return [key for key in self.figures if not self.entry(key).removed]

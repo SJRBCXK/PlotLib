@@ -13,7 +13,6 @@ from PySide6.QtCore import QEventLoop, QObject, Qt
 from PySide6.QtWidgets import QApplication
 
 from plotlib.errors import PlotlibError
-from plotlib.figure_editor import BarOrigin, CurveOrigin
 from plotlib.plot_spec import FigureRef
 from plotlib_gui.figure_windows import FigureWindows
 from plotlib_gui.forms import bar_request, curve_request, figure_patch, figure_ref, figure_ref_values
@@ -30,8 +29,10 @@ from plotlib_gui.view_types import (
     BarFormValues, BatchEditConflictValues, BatchEditSubmitValues, BatchEditTargetValues, CurveFormValues,
     EditIssueTarget, EditIssueValues, FigureEditSubmitValues, FigureEditTargetValues, FigureKey,
 )
-from plotlib_gui.views import batch_edit_view, edit_issue_values, figure_edit_view, WindowKey
-from .common import bring_up, edit_sections, page_mismatch, page_titles, PlotForm, window_title, WiringPart
+from plotlib_gui.views import (
+    batch_edit_view, dataset_options, edit_issue_values, figure_edit_view, figure_title, WindowKey,
+)
+from .common import bring_up, edit_sections, page_mismatch, PlotForm, WiringPart
 
 
 class FigureEditWiring(WiringPart):
@@ -84,11 +85,11 @@ class FigureEditWiring(WiringPart):
             for key in self._figures.batch_keys(batch_id):
                 if key[1] is None:
                     shown = batch.pages if batch.pages is not None else next(iter(batch.figures.values())).fig
-                    self._figures.update(key, window_title(batch, None), shown, initial_page=self._edited_page)
+                    self._figures.update(key, figure_title(batch, None), shown, initial_page=self._edited_page)
                     self._figures.set_page_mismatch(key, page_mismatch(batch))
                     self._figures.set_edit_sections(key, edit_sections(batch, shown))  # 翻页和单张可能互换
                 elif key[1] in batch.figures:
-                    self._figures.update(key, window_title(batch, key[1]), batch.figures[key[1]].fig)
+                    self._figures.update(key, figure_title(batch, key[1]), batch.figures[key[1]].fig)
                 else:
                     self._figures.close(key)
         for (owner, ref), dialog in list(self._figure_editors.items()):
@@ -106,6 +107,30 @@ class FigureEditWiring(WiringPart):
                 form.reject()
             else:
                 cast(Any, form).set_batch_view(batch_edit_view(self._session, batch_id))
+
+    def refresh_entries(self, batch_id: int | None) -> None:
+        """
+        目录状态变了（*batch_id* 为 None 时可能是几批）：开着的图窗换标题，不重画；
+        从目录删掉的图关掉图窗和单图编辑窗口。其他编辑窗口不动，草稿保留。
+        """
+        batches = self._session.batches
+        for batch in (batches.values() if batch_id is None else [batches[batch_id]]):
+            for key in self._figures.batch_keys(batch.id):
+                if key[1] is not None and batch.entry(key[1]).removed:
+                    self._figures.close(key)
+                else:
+                    self._figures.set_title(key, figure_title(batch, key[1]))
+            for (owner, ref), dialog in list(self._figure_editors.items()):
+                if owner == batch.id and ref in batch.entries and batch.entries[ref].removed:
+                    dialog.reject()
+
+    def refresh_datasets(self, _dataset_id: int | None) -> None:
+        """数据集目录变了：批次编辑表单里的数据集换成现在的名字，草稿不动。"""
+        options = {option['id']: option for option in dataset_options(self._session)}
+        for batch_id, form in self._batch_editors.items():
+            option = options.get(self._session.batches[batch_id].recipe.dataset_id)
+            if option is not None:
+                form.set_datasets([option])
 
     def _open_batch_editor(self, batch_id: int) -> None:
         """打开这批的批次编辑表单（曲线或柱状图表单的批次模式），已经开着就提到前面。"""
@@ -163,7 +188,8 @@ class FigureEditWiring(WiringPart):
             batch = self._session.batches[batch_id]
             conflict: BatchEditConflictValues = {'confirmation': confirmation,
                                                  'issues': [edit_issue_values(issue) for issue in proposal.issues]}
-            dialog = BatchEditConflictDialog(conflict, form, titles=page_titles(batch))
+            dialog = BatchEditConflictDialog(conflict, form,
+                                             titles={key: figure_title(batch, key) for key in batch.figures})
             try:
                 accepted = bool(dialog.exec())
             finally:
@@ -191,7 +217,7 @@ class FigureEditWiring(WiringPart):
             key = self._choose_page(batch, for_edit=True)
             if key is None:
                 return None
-        ref = cast(CurveOrigin | BarOrigin, batch.figures.origin).ref(key)
+        ref = batch.ref(key)
         dialog = self._figure_editors.get((batch_id, ref))
         if dialog is None:
             dialog = FigureEditDialog(figure_edit_view(self._session, batch_id, ref), self._window)
@@ -216,16 +242,17 @@ class FigureEditWiring(WiringPart):
         request = batch.recipe.request if batch is not None else None
         kinds = {layer.id: layer.kind for layer in getattr(request, 'layers', ()) if layer.id is not None}
         ref = figure_ref(values['ref'])
-        self._run_figure_action(dialog, ref, lambda: self._session.edit_figure(
+        self._run_figure_action(dialog, values['batch_id'], ref, lambda: self._session.edit_figure(
             values['batch_id'], values['revision'], ref, figure_patch(values['patch'], kinds)))
 
     def _figure_history(self, dialog: FigureEditDialog, which: str, target: FigureEditTargetValues) -> None:
         """撤销或恢复目标单图的修改，沿用版本校验和图窗刷新流程。"""
         ref = figure_ref(target['ref'])
         action = self._session.undo_figure if which == 'undo' else self._session.restore_figure
-        self._run_figure_action(dialog, ref, lambda: action(target['batch_id'], target['revision'], ref))
+        self._run_figure_action(dialog, target['batch_id'], ref,
+                                lambda: action(target['batch_id'], target['revision'], ref))
 
-    def _run_figure_action(self, dialog: FigureEditDialog, ref: FigureRef,
+    def _run_figure_action(self, dialog: FigureEditDialog, batch_id: int, ref: FigureRef,
                            act: Callable[[], FigureEditOutcome]) -> None:
         """
         执行一次单图动作。库指出了目标和字段的报错交给编辑窗口定位（草稿保留），其余失败报「编辑失败」。
@@ -247,7 +274,8 @@ class FigureEditWiring(WiringPart):
             return
         finally:
             self._edited_page = None
-        self._report_success(ui_text('status.figure_edited', figure=ref.key))
+        title = figure_title(self._session.batches[batch_id], ref.key)
+        self._report_success(ui_text('status.figure_edited', figure=title))
 
     def _open_page(self, batch_id: int) -> None:
         """「全部页」的累积画面过时时，选一页打开它的独立窗口。"""
@@ -263,7 +291,7 @@ class FigureEditWiring(WiringPart):
         keys = list(batch.figures)
         if len(keys) == 1:
             return keys[0]
-        dialog = FigurePageDialog(list(page_titles(batch).items()), self._window, for_edit=for_edit)
+        dialog = FigurePageDialog([(key, figure_title(batch, key)) for key in keys], self._window, for_edit=for_edit)
         try:
             return dialog.selected_key() if dialog.exec() else None
         finally:

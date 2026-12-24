@@ -41,7 +41,7 @@ from plotlib.selection import Selection
 from .editdataset import EditStep, anchored, display_step
 from .errors import DesktopKeyError, DesktopTypeError, DesktopValueError
 from .records import (Batch, BatchProposal, BatchRecipe, ComputePreview, DatasetEntry, DerivedSource, EditIssue,
-                      FigureEditOutcome, FileSource, OnsetPreview, PageMismatch)
+                      FigureEditOutcome, FigureEntry, FileSource, OnsetPreview, PageMismatch)
 from .requests import (BarRequest, ComputeRequest, CurveRequest, FormulaRowsStep, FormulaStep, OperationStep,
                        PerSampleValues, PlotRequest, PointOffsets, uses_groups)
 from .translate import compose_pages, draw_request
@@ -50,7 +50,7 @@ from .translate import compose_pages, draw_request
 # Session：程序状态 + 动作 + 通知
 # ============================================================================
 
-type Topic = Literal['datasets', 'groups', 'batches', 'request']
+type Topic = Literal['datasets', 'groups', 'batches', 'entries', 'request']
 type Listener = Callable[[Topic, int | None], None]
 
 
@@ -592,7 +592,7 @@ class Session:
         batch = self._batch(batch_id)
         editor = FigureEditor.from_figures(batch.figures, ref.key, batch.recipe.figure_patches.get(ref, ()))
         if editor.ref != ref:
-            raise DesktopKeyError('error.session.figure_missing', batch_id=batch_id, kind=ref.kind, figure=ref.key)
+            raise _figure_missing(batch_id, ref)
         return editor
 
     def edit_figure(self, batch_id: int, revision: int, ref: FigureRef, patch: FigurePatch) -> FigureEditOutcome:
@@ -868,22 +868,165 @@ class Session:
         """
         # ① 先算好：去重，确认每批都在
         ids = list(dict.fromkeys(batch_ids))
-        batches = [self._batch(batch_id) for batch_id in ids]
-        if not batches:
+        for batch_id in ids:
+            self._batch(batch_id)
+        if not ids:
             return
-        # ② 再提交：移出 Session，再释放图（借了要还；每张图交给画它的后端，Plotly 的图不占资源，关闭什么也不做）
-        for batch in batches:
-            del self.batches[batch.id]
-            _release(batch.figures)
-            self._drop_candidates(batch.id)
+        # ② 再提交
+        self._drop_batches(ids)
         # ③ 再通知：只删一批时带它的编号，几批时为 None
         self._notify('batches', _single(ids))
 
+    def _drop_batches(self, ids: Iterable[int]) -> None:
+        """把批次移出 Session，再释放图（借了要还；每张图交给画它的后端，Plotly 的图不占资源，关闭什么也不做）。"""
+        for batch_id in ids:
+            _release(self.batches.pop(batch_id).figures)
+            self._drop_candidates(batch_id)
+
+    # 目录状态：名字和删除标记。只改显示，不重画、不增加批次版本，所以开着的编辑窗口不受影响。
+
+    def rename_batch(self, batch_id: int, name: str | None) -> None:
+        """
+        给一批起名，去掉首尾空白后使用；None 或空白恢复默认名。名字没变时什么也不做。
+
+        Raises
+        ------
+        KeyError
+            没有这个批次。
+        """
+        batch = self._batch(batch_id)
+        name = _display_name(name)
+        if name != batch.name:
+            batch.name = name
+            self._notify('entries', batch_id)
+
+    def rename_figure(self, batch_id: int, ref: FigureRef | None, name: str | None) -> None:
+        """
+        设置图 *ref* 的显示别名，名称为空或仅含空白时恢复默认。图内的标题和图例不变。
+        *ref* 为 None 时，改的是 Plotly「全部页」的别名，各页名称各自保留。别名用于目录、图窗标题和单独导出的默认文件名。
+
+        Raises
+        ------
+        KeyError
+            没有这个批次，或批次里现在没有这张图。
+        ValueError
+            *ref* 为 None，而批次不是 Plotly 图。
+        """
+        batch = self._batch(batch_id)
+        name = _display_name(name)
+        if ref is None:
+            if batch.recipe.request.backend != 'plotly':
+                raise DesktopValueError('error.session.no_pages', batch_id=batch_id)
+            if name != batch.pages_name:
+                batch.pages_name = name
+                self._notify('entries', batch_id)
+            return
+        _check_figure(batch, ref)
+        entry = batch.entries.get(ref, FigureEntry())
+        if name != entry.name:
+            batch.entries = _with_entries(batch, {ref: replace(entry, name=name)})
+            self._notify('entries', batch_id)
+
+    def emptied_batches(self, targets: Iterable[tuple[int, FigureRef]]) -> list[int]:
+        """
+        读：从目录删掉 *targets* 这些图时，哪些批次列出的图会一张不剩。`remove_figures` 会把它们整批删掉。
+
+        Parameters
+        ----------
+        targets : iterable of (int, FigureRef)
+            ``(批次编号, 图的身份)``，可以跨批次，重复的只算一次。
+
+        Raises
+        ------
+        KeyError
+            有批次不存在，或有图不在目录里（批次现在没有它，或已经删掉了）。
+        ValueError
+            只删 Plotly 批次里的部分页。
+        """
+        chosen: dict[int, set[FigureRef]] = {}
+        for batch_id, ref in targets:
+            batch = self._batch(batch_id)
+            _check_figure(batch, ref)
+            if batch.entries.get(ref, FigureEntry()).removed:
+                raise _figure_missing(batch_id, ref)
+            chosen.setdefault(batch_id, set()).add(ref)
+        emptied = [batch_id for batch_id, refs in chosen.items() if len(refs) == len(self.batches[batch_id].listed)]
+        for batch_id in chosen:
+            if batch_id not in emptied and self.batches[batch_id].recipe.request.backend == 'plotly':
+                raise DesktopValueError('error.session.plotly_pages_removed', batch_id=batch_id)
+        return emptied
+
+    def remove_figures(self, targets: Iterable[tuple[int, FigureRef]]) -> None:
+        """
+        从目录删掉几张图，可以跨批次。
+
+        按批次判断：列出的图全在 *targets* 里的批次整批删掉并释放，不能恢复；其余的只标记，图留在结果里，
+        重画后也不列出来，用 `restore_figures` 恢复。只是不列这张图，数据和别的图里的曲线都不变。
+
+        先校验全部目标，有一项不对就什么都不改。整批删掉的发 ``'batches'`` 通知，标记的发 ``'entries'`` 通知。
+        接线层应先关掉 `emptied_batches` 给出的批次的窗口。
+
+        Parameters
+        ----------
+        targets : iterable of (int, FigureRef)
+            同 `emptied_batches`，为空时什么也不做。
+
+        Raises
+        ------
+        KeyError, ValueError
+            同 `emptied_batches`。
+        """
+        # ① 先算好
+        targets = list(dict.fromkeys(targets))
+        emptied = self.emptied_batches(targets)
+        marked: dict[int, dict[FigureRef, FigureEntry]] = {}
+        for batch_id, ref in targets:
+            if batch_id not in emptied:
+                entry = self.batches[batch_id].entries.get(ref, FigureEntry())
+                marked.setdefault(batch_id, {})[ref] = replace(entry, removed=True)
+        # ② 再提交
+        self._drop_batches(emptied)
+        for batch_id, entries in marked.items():
+            self.batches[batch_id].entries = _with_entries(self.batches[batch_id], entries)
+        # ③ 再通知
+        if emptied:
+            self._notify('batches', _single(emptied))
+        if marked:
+            self._notify('entries', _single(list(marked)))
+
+    def restore_figures(self, batch_id: int) -> None:
+        """
+        恢复一批里从目录删掉的全部图，包括现在的分图方式下没有的；名字照旧。没有删掉的图时什么也不做。
+
+        Raises
+        ------
+        KeyError
+            没有这个批次。
+        """
+        batch = self._batch(batch_id)
+        removed = {ref: replace(entry, removed=False) for ref, entry in batch.entries.items() if entry.removed}
+        if removed:
+            batch.entries = _with_entries(batch, removed)
+            self._notify('entries', batch_id)
+
     def rename_dataset(self, dataset_id: int, name: str) -> None:
-        """给数据集改名：用 ``replace`` 换一个新条目。"""
-        renamed = replace(self.entry(dataset_id), name=name)
-        self.datasets[dataset_id] = renamed
-        self._notify('datasets', dataset_id)
+        """
+        给数据集改名，去掉首尾空白后使用；名字没变时什么也不做。
+
+        Raises
+        ------
+        KeyError
+            没有这个数据集。
+        ValueError
+            名字为空。
+        """
+        entry = self.entry(dataset_id)
+        name = name.strip()
+        if not name:
+            raise DesktopValueError('error.session.dataset_name_empty')
+        if name != entry.name:
+            self.datasets[dataset_id] = replace(entry, name=name)
+            self._notify('datasets', dataset_id)
 
     def delete_dataset(self, dataset_id: int) -> None:
         """删除数据集。还被批次引用时拒绝：配方只记了编号，删了这批图就再也画不出来。"""
@@ -1206,6 +1349,26 @@ def _release(figures: MatplotlibFigures | PlotlyFigures) -> None:
     """释放一个结果容器里的全部图（Plotly 的图不占资源，关闭什么也不做）。"""
     for drawn in figures.values():
         drawn.renderer.close(drawn)
+
+
+def _display_name(name: str | None) -> str | None:
+    """用户给批次、图起的名字：去掉首尾空白，空的换成 None（用默认名）。"""
+    return (name or '').strip() or None
+
+
+def _figure_missing(batch_id: int, ref: FigureRef) -> DesktopKeyError:
+    return DesktopKeyError('error.session.figure_missing', batch_id=batch_id, kind=ref.kind, figure=ref.key)
+
+
+def _check_figure(batch: Batch, ref: FigureRef) -> None:
+    """图 *ref* 要在这批现在的结果里：图键和分图方式都对得上。"""
+    if ref.key not in batch.figures or batch.ref(ref.key) != ref:
+        raise _figure_missing(batch.id, ref)
+
+
+def _with_entries(batch: Batch, changed: Mapping[FigureRef, FigureEntry]) -> dict[FigureRef, FigureEntry]:
+    """换上 *changed* 后的目录状态，全是默认值的不存。"""
+    return {ref: entry for ref, entry in {**batch.entries, **changed}.items() if entry != FigureEntry()}
 
 
 def _single(ids: list[int]) -> int | None:

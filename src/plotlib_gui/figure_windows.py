@@ -8,8 +8,11 @@ Matplotlib 后端和 ``plotlib://`` 网址前缀由 `plotlib_gui.app.prepare_pro
 Plotly 页面经 ``web_pages`` 从内存加载，不写磁盘。
 """
 
+import itertools
 from collections.abc import Callable, Generator, Iterable, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from matplotlib.backend_bases import MouseButton
@@ -137,6 +140,16 @@ class AspectHost(QWidget):
         return self._canvas.sizeHint()
 
 
+@dataclass
+class _Opened:
+    """一个还没关闭的图窗：窗口、正在显示的图，以及 Plotly 才有的网页视图和页面网址。"""
+
+    window: FigureWindow
+    figure: PlotFigure | None = None    # 换图时据此判断是不是同一张；内容已释放、还没装好新图时为 None
+    view: QWidget | None = None     # 主窗口状态变化后据此让它重新出画面
+    page: QUrl | None = None        # 换图或关窗时据此释放内存里的页面
+
+
 class FigureWindows(QObject):
     """主窗口绘图区里的图窗。每个窗口用 ``(批次编号, 图的键)`` 标识。
 
@@ -165,14 +178,10 @@ class FigureWindows(QObject):
         super().__init__(parent)
         self._area = area
         self._limit = limit
-        self._windows: dict[WindowKey, FigureWindow] = {}
-        self._keys: dict[int, WindowKey] = {}       # 窗口编号 → 键；FigureWindow 的信号只带编号
+        self._opened: dict[WindowKey, _Opened] = {}
         self._queue: list[WindowKey] = []           # 可见窗口，先打开的在前；隐藏的不在里面
-        self._next_id = 1
+        self._window_ids = itertools.count(1)
         area.subWindowActivated.connect(self._activated)
-        self._pages: dict[int, QUrl] = {}           # 窗口编号 → Plotly 页面的网址；关窗时据此释放内存里的页面
-        self._web_views: dict[int, QWidget] = {}    # 窗口编号 → Plotly 窗口里的网页视图；主窗口状态变化后据此让它们重新出画面
-        self._shown: dict[int, PlotFigure] = {}     # 窗口编号 → 正在显示的图；换图时据此判断是不是同一张
         self._watched: QWindow | None = None        # 已连上状态信号的主窗口（见 _watch_top_level）
         self._holding = 0                           # 正在进行的整批操作层数；大于 0 时通知先攒着
         self._held = False                          # 整批操作期间有没有攒下通知
@@ -183,7 +192,7 @@ class FigureWindows(QObject):
 
     def states(self) -> dict[WindowKey, WindowState]:
         """还活着的窗口的状态；没列出的就是关闭。"""
-        return {key: 'visible' if key in self._queue else 'hidden' for key in self._windows}
+        return {key: 'visible' if key in self._queue else 'hidden' for key in self._opened}
 
     def active(self) -> WindowKey | None:
         """当前图窗：绘图区的当前子窗口，须是这里管的、可见的窗口。
@@ -191,7 +200,7 @@ class FigureWindows(QObject):
         用 ``currentSubWindow`` 而不是 ``activeSubWindow``：程序失去焦点时后者变成空，前者保留。
         """
         current = self._area.currentSubWindow()
-        key = next((key for key, window in self._windows.items() if window is current), None)
+        key = next((key for key, opened in self._opened.items() if opened.window is current), None)
         return key if key in self._queue else None
 
     # ------------------------------------------------------------------
@@ -200,7 +209,7 @@ class FigureWindows(QObject):
 
     def show(self, key: WindowKey, title: str, figure: PlotFigure) -> None:
         """显示一张图并设为当前图窗：没有窗口就新建；隐藏着就恢复；最小化了就还原；已经可见就提到最前。"""
-        window = self._windows.get(key)
+        window = self._window(key)
         if window is None:
             window = self._create(key, title, figure)
         elif window.isHidden():
@@ -230,13 +239,13 @@ class FigureWindows(QObject):
                     self._queue.append(key)
             for key, title, figure in items:
                 self.show(key, title, figure)
-            first = self._windows.get(items[0][0])
+            first = self._window(items[0][0])
             if first is not None:
                 self._area.setActiveSubWindow(first)
 
     def hide(self, key: WindowKey) -> None:
         """隐藏一个可见窗口：窗口留着，让出名额。"""
-        window = self._windows.get(key)
+        window = self._window(key)
         if window is None or key not in self._queue:
             return
         self._queue.remove(key)
@@ -261,13 +270,13 @@ class FigureWindows(QObject):
 
     def close(self, key: WindowKey) -> None:
         """关掉一个窗口（比如批次修改后这张图不在了）；没有这个窗口时什么也不做。"""
-        window = self._windows.get(key)
+        window = self._window(key)
         if window is not None:
             window.close()
 
     def batch_keys(self, batch_id: int) -> list[WindowKey]:
         """一批里还开着（可见或隐藏）的窗口的键。"""
-        return [key for key in self._windows if key[0] == batch_id]
+        return [key for key in self._opened if key[0] == batch_id]
 
     def update(self, key: WindowKey, title: str, figure: PlotFigure, *, initial_page: int | str | None = None) -> None:
         """
@@ -277,25 +286,30 @@ class FigureWindows(QObject):
         若新内容为翻页结果，右键菜单提供选页入口。*initial_page* 是期望显示的图键，
         仅在新内容包含该页时使用。
         """
-        window = self._windows.get(key)
-        if window is None:
+        opened = self._opened.get(key)
+        if opened is None:
             return
-        window.setWindowTitle(title)
-        window_id = next(window_id for window_id, found in self._keys.items() if found == key)
-        if self._shown.get(window_id) is figure:
+        opened.window.setWindowTitle(title)
+        if opened.figure is figure:
             return
-        self._release_content(window, window_id)
-        self._fill(window, window_id, title, figure, initial_page)
+        self._release_content(opened)
+        self._fill(opened, title, figure, initial_page)
+
+    def set_title(self, key: WindowKey, title: str) -> None:
+        """只换窗口标题，不重新装图；没有这个窗口时什么也不做。"""
+        window = self._window(key)
+        if window is not None:
+            window.setWindowTitle(title)
 
     def set_page_mismatch(self, key: WindowKey, mismatch: PageMismatchValues | None) -> None:
         """在「全部页」窗口上标明累积合成已过时（受影响的页和设置），None 清掉；没有这个窗口时什么也不做。"""
-        window = self._windows.get(key)
+        window = self._window(key)
         if window is not None:
             window.set_page_mismatch(mismatch)
 
     def set_edit_sections(self, key: WindowKey, sections: Sequence[str]) -> None:
         """设置窗口右键「定位编辑」可直达的大类（翻页结果要先选页，给空序列）；没有这个窗口时什么也不做。"""
-        window = self._windows.get(key)
+        window = self._window(key)
         if window is not None:
             window.set_edit_sections(sections)
 
@@ -303,22 +317,24 @@ class FigureWindows(QObject):
     # 内部
     # ------------------------------------------------------------------
 
+    def _window(self, key: WindowKey) -> FigureWindow | None:
+        """键对应的窗口，没有或已经关闭时为 None。"""
+        opened = self._opened.get(key)
+        return None if opened is None else opened.window
+
     def _create(self, key: WindowKey, title: str, figure: PlotFigure) -> FigureWindow:
-        window_id = self._next_id
-        self._next_id += 1
         window = FigureWindow(title)
-        window.set_window_id(window_id)
+        window.set_window_id(next(self._window_ids))        # 窗口要有编号才发信号；这里按键连接，不用编号反查
         window.set_batch_tag(ui_text('figure.batch_tag', id=key[0]))     # 徽标和图名分开放，系统标题由窗口拼
-        self._fill(window, window_id, title, figure)
-        window.closed.connect(self._forget)
-        window.edit_requested.connect(lambda window_id: self.edit_requested.emit(self._keys[window_id]))
-        window.edit_section_requested.connect(
-            lambda window_id, section: self.edit_section_requested.emit(self._keys[window_id], section))
-        window.hide_requested.connect(lambda window_id: self.hide(self._keys[window_id]))
-        window.open_page_requested.connect(lambda window_id: self.open_page_requested.emit(self._keys[window_id]))
-        window.export_requested.connect(lambda window_id: self.export_requested.emit(self._keys[window_id]))
-        self._windows[key] = window
-        self._keys[window_id] = key
+        opened = _Opened(window)
+        self._fill(opened, title, figure)
+        window.closed.connect(partial(self._forget, key))
+        window.edit_requested.connect(lambda _id: self.edit_requested.emit(key))
+        window.edit_section_requested.connect(lambda _id, section: self.edit_section_requested.emit(key, section))
+        window.hide_requested.connect(lambda _id: self.hide(key))
+        window.open_page_requested.connect(lambda _id: self.open_page_requested.emit(key))
+        window.export_requested.connect(lambda _id: self.export_requested.emit(key))
+        self._opened[key] = opened
         self._area.addSubWindow(window)
         if not isinstance(figure, Figure):
             # 网页视图没有合适的默认大小：按图（翻页结果按初始页）的固定尺寸开窗口，不超出绘图区（页面自己随窗口等比缩放）
@@ -331,13 +347,13 @@ class FigureWindows(QObject):
             self._watch_top_level()
         return window
 
-    def _fill(self, window: FigureWindow, window_id: int, title: str, figure: PlotFigure,
-              initial_page: int | str | None = None) -> None:
+    def _fill(self, opened: _Opened, title: str, figure: PlotFigure, initial_page: int | str | None = None) -> None:
         """
-        把图装进窗口。Matplotlib 使用等比缩放的 Qt 画布，双击画布或周边留白可请求编辑，
+        把图装进窗口并记下。Matplotlib 使用等比缩放的 Qt 画布，双击画布或周边留白可请求编辑，
         平移或缩放工具激活时保留工具操作。Plotly 使用网页视图，翻页结果有有效的 *initial_page* 时从该页打开，
         其余情况从第一页开始。编辑翻页结果时由右键菜单进入选页。
         """
+        window = opened.window
         if isinstance(figure, Figure):
             # 把内存里的图改挂到 Qt 画布上，按窗口等比缩放；工具条给缩放、平移、保存
             canvas = ScaledCanvas(figure)
@@ -346,46 +362,44 @@ class FigureWindows(QObject):
             window.set_toolbar(NavigationToolbar2QT(canvas, None))
         else:
             page = initial_page if isinstance(figure, PlotlyPages) and initial_page in figure.keys else None
-            self._web_views[window_id] = view = self._web_view(window_id, title, figure, page)
+            opened.view = view = self._web_view(opened, title, figure, page)
             window.set_content(view)
         window.set_editing_enabled(True, choose_page=isinstance(figure, PlotlyPages))
-        self._shown[window_id] = figure
+        opened.figure = figure
 
-    def _release_content(self, window: FigureWindow, window_id: int) -> None:
+    @staticmethod
+    def _release_content(opened: _Opened) -> None:
         """窗口不再显示原来的图（换图或关窗）：Matplotlib 的图还给独立画布，Plotly 的页面从页面服务移除。"""
-        canvas = window.findChild(ScaledCanvas)
+        canvas = opened.window.findChild(ScaledCanvas)
         if canvas is not None:
             canvas.restore()
-        url = self._pages.pop(window_id, None)      # 只有 Plotly 窗口有页面和网页视图
-        if url is not None:
-            page_server().remove(url)
-        self._web_views.pop(window_id, None)
-        self._shown.pop(window_id, None)
+        if opened.page is not None:
+            page_server().remove(opened.page)
+        opened.figure = opened.view = opened.page = None
 
-    def _web_view(self, window_id: int, title: str, figure: go.Figure | PlotlyPages,
-                  initial_page: int | str | None = None) -> QWebEngineView:
-        """在共享 Plotly.js 的内存页面服务中发布图形，并加载指定的初始页。"""
-        html = build_fit_html(figure, title=title, include_plotlyjs='directory', initial_page=initial_page)
-        self._pages[window_id] = url = page_server().add(html)
+    def _web_view(self, opened: _Opened, title: str, figure: go.Figure | PlotlyPages,
+                  initial_page: int | str | None = None) -> QWidget:
+        """在共享 Plotly.js 的内存页面服务中发布图形，网址记进 *opened*，并加载指定的初始页。"""
+        opened.page = page_server().add(build_fit_html(figure, title=title, include_plotlyjs='directory',
+                                                       initial_page=initial_page))
         view = QWebEngineView()
-        view.load(url)
+        view.load(opened.page)
         return view
 
     def _evict(self) -> None:
         """可见窗口超过上限时，从最早打开的开始关。关闭会触发 ``_forget``，把它移出队列。"""
         while len(self._queue) > self._limit:
-            self._windows[self._queue[0]].close()
+            self._opened[self._queue[0]].window.close()
 
-    def _forget(self, window_id: int) -> None:
+    def _forget(self, key: WindowKey, _window_id: object) -> None:
         """窗口真正关闭（标题栏 ×、「关闭全部窗口」、先进先出、删批次）：从登记里移除。"""
-        key = self._keys.pop(window_id)
-        self._release_content(self._windows.pop(key), window_id)
+        self._release_content(self._opened.pop(key))
         if key in self._queue:
             self._queue.remove(key)
         self._notify()
 
     def _activated(self, window: QMdiSubWindow | None) -> None:
-        if window is None or window in self._windows.values():
+        if window is None or any(opened.window is window for opened in self._opened.values()):
             self._notify()
 
     def _notify(self) -> None:
@@ -439,10 +453,9 @@ class FigureWindows(QObject):
 
         每次调整后恢复窗口原尺寸。此操作重用已有图形和页面，跳过已经从可见队列移除的窗口。
         """
-        for window_id in self._web_views:
-            key = self._keys[window_id]
-            if key in self._queue:
-                window = self._windows[key]
+        for key, opened in self._opened.items():
+            if opened.view is not None and key in self._queue:
+                window = opened.window
                 size = window.size()
                 window.resize(size.width() + 1, size.height())
                 window.resize(size)

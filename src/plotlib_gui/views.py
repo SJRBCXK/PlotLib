@@ -602,24 +602,46 @@ def result_items(session: Session, windows: Mapping[WindowKey, WindowState],
     return [_result_item(session, batch, windows, active) for batch in session.batches.values()]
 
 
+def figure_title(batch: Batch, key: FigureKey) -> str:
+    """
+    一张图的名字：用户起的名字，没起过时用默认名。目录、图窗标题、选页框、提示和导出文件名都从这里取。
+
+    键为 ``None`` 的是 Plotly 的「全部页」，整批的名字由 `batch_title` 给。
+    """
+    return custom_figure_name(batch, key) or default_figure_title(batch, key)
+
+
+def custom_figure_name(batch: Batch, key: FigureKey) -> str | None:
+    """用户给一张图（或 Plotly 的「全部页」）起的名字，没起过时为 None。"""
+    return batch.pages_name if key is None else batch.entry(key).name
+
+
+def default_figure_title(batch: Batch, key: FigureKey) -> str:
+    """没起过名时的图名：样品名或组名；没有名字的图，一批只有一张时用图类型，有几张时用图键。"""
+    if key is None:
+        return ui_text('result.all_pages')
+    if name := batch.figures[key].spec.name:
+        return name
+    if len(batch.figures) > 1:
+        return str(key)
+    return ui_text('result.kind_bar' if isinstance(batch.recipe.request, BarRequest) else 'result.kind_curve')
+
+
 def figure_titles(batch: Batch) -> dict[FigureKey, str]:
     """
-    一批结果在目录里列出的条目：``{图的键: 图名}``，一个条目对应一个窗口。
+    一批结果在目录里列出的条目：``{图的键: 图名}``，一个条目对应一个窗口，不含从目录删掉的图。
 
-    Matplotlib 一张图一条，图名是样品名或组名；画在一张图上（全部样品、合并分组、柱状图）时没有名字，用图类型。
-    Plotly 批次在目录显示键为 ``None`` 的「全部页」。独立页仍使用结果容器里的真实图键，用于选页、打开和编辑。
+    Matplotlib 一张图一条。Plotly 批次在目录显示键为 ``None`` 的「全部页」；独立页仍使用结果容器里的真实图键，
+    用于选页、打开和编辑。
     """
-    request = batch.recipe.request
-    if request.backend == 'plotly':
-        return {None: ui_text('result.all_pages')}
-    kind = ui_text('result.kind_bar' if isinstance(request, BarRequest) else 'result.kind_curve')
-    return {key: drawn.spec.name or kind for key, drawn in batch.figures.items()}
+    keys: list[FigureKey] = [None] if batch.recipe.request.backend == 'plotly' else [*batch.listed]
+    return {key: figure_title(batch, key) for key in keys}
 
 
 def batch_title(session: Session, batch: Batch) -> str:
-    """一批的完整标题：编号、数据集名和图数（Plotly 写后端名）。"""
-    return ui_text('result.batch_title', id=batch.id, dataset=session.entry(batch.recipe.dataset_id).name,
-                   detail=_batch_detail(batch))
+    """一批的完整标题：编号、名字（没起过时用数据集名）和列出的图数（Plotly 写后端名）。"""
+    return ui_text('result.batch_title', id=batch.id,
+                   dataset=batch.name or session.entry(batch.recipe.dataset_id).name, detail=_batch_detail(batch))
 
 
 def _batch_detail(batch: Batch) -> str:
@@ -634,7 +656,9 @@ def _result_item(session: Session, batch: Batch, windows: Mapping[WindowKey, Win
     for key, title in titles.items():
         state = windows.get((batch.id, key), 'closed')
         figures.append({'key': key, 'title': title, 'window_state': state,
-                        'active': state == 'visible' and active == (batch.id, key)})
+                        'active': state == 'visible' and active == (batch.id, key),
+                        'custom_name': custom_figure_name(batch, key),
+                        'default_title': default_figure_title(batch, key)})
     dataset_id = batch.recipe.dataset_id
     name = session.entry(dataset_id).name
     # title 是拼好的整行（提示、无障碍和兼容用）；dataset_name、detail_label 给目录分开绘制正文和副标签
@@ -643,7 +667,9 @@ def _result_item(session: Session, batch: Batch, windows: Mapping[WindowKey, Win
             'dataset': dataset_id,
             'figures': figures,
             'dataset_name': name,
-            'detail_label': _batch_detail(batch)}
+            'detail_label': _batch_detail(batch),
+            'custom_name': batch.name,
+            'removed_count': sum(entry.removed for entry in batch.entries.values())}
 
 
 # ============================================================================

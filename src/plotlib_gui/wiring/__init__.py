@@ -53,6 +53,7 @@ class SessionBridge(QObject):
     datasets_changed = Signal(object)   # 数据集编号
     groups_changed = Signal(object)     # 数据集编号
     batches_changed = Signal(object)    # 批次编号
+    entries_changed = Signal(object)    # 批次编号，改名、删图和恢复
     request_changed = Signal(object)    # 总是 None
 
     def __init__(self, session: Session, parent: QObject | None = None):
@@ -61,6 +62,7 @@ class SessionBridge(QObject):
             'datasets': self.datasets_changed,
             'groups': self.groups_changed,
             'batches': self.batches_changed,
+            'entries': self.entries_changed,
             'request': self.request_changed,
         }
         session.subscribe(self._relay)
@@ -112,10 +114,13 @@ class Wiring(WiringPart):
         bridge = SessionBridge(session, self)
         bridge.datasets_changed.connect(self._refresh_dataset_list)
         bridge.datasets_changed.connect(self._plots.refresh_datasets)
-        bridge.datasets_changed.connect(self._benches.refresh_clean)     # 干净的工作台跟着目录刷新
+        bridge.datasets_changed.connect(self._benches.refresh_datasets)     # 工作台的标题、干净窗口的内容跟着目录刷新
         bridge.groups_changed.connect(self._refresh_group_list)
         bridge.groups_changed.connect(self._plots.refresh_groups)
         bridge.datasets_changed.connect(self._refresh_results)     # 批次标题里有数据集名称，改名后要跟着变
+        bridge.datasets_changed.connect(self._edits.refresh_datasets)
+        bridge.entries_changed.connect(self._refresh_results)
+        bridge.entries_changed.connect(self._edits.refresh_entries)  # 改名、删图、恢复：只换标题、关掉被删图的窗口
         bridge.batches_changed.connect(self._refresh_results)
         bridge.batches_changed.connect(self._edits.refresh)         # 编辑后：图窗原位换图，开着的编辑窗口按新版本回填
         self._figures.changed.connect(self._refresh_window_states)  # 窗口开、关、隐藏、激活只改目录里的状态

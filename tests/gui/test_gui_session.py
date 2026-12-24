@@ -22,7 +22,7 @@ from plotlib.operators import uniform_grid
 from plotlib.dataset import DataSet
 from plotlib.errors import PlotlibValueError, PlotlibWarning
 from plotlib.plan import sample_name
-from plotlib.plot_spec import ScatterMap
+from plotlib.plot_spec import FigureRef, ScatterMap
 from plotlib_gui.records import DatasetEntry, DerivedSource, FileSource
 from plotlib_gui.requests import (BarRequest, ComputeRequest, CurveRequest, FormulaRowsStep, FormulaStep,
                                   OperationStep, PerSampleValues, PlotAppearanceSettings, PointOffsets)
@@ -956,6 +956,101 @@ def test_preview_onset_checks_the_single_curve():
         assert getattr(caught.value, 'key', None) == key, (request, str(caught.value))
 
 
+def test_figure_names_follow_the_figure_not_the_key(tmp_path):
+    """
+    批次和图的名字只影响显示：去掉首尾空白，空白恢复默认且不留记录，没变时不通知，不重画、不增加版本。
+    图名按图的身份记：合并图和总图的图键都是 'main'，换了分图方式名字不会串过去，换回来还在。
+    """
+    session = Session()
+    a = session.load(write_file(tmp_path, 'a.csv', 2), columns_per_sample=4)
+    add_groups(session, a, {'A': {'num': [0]}, 'B': {'num': [1]}})
+    request = CurveRequest(dataset_id=a, by='group', group_scheme=S1, merge_groups=True)
+    batch_id = session.plot(request)
+    batch, drawn = session.batches[batch_id], session.batches[batch_id].figures
+    heard = []
+    session.subscribe(lambda topic, item: heard.append((topic, item)))
+
+    merged = batch.ref('main')
+    session.rename_batch(batch_id, '  对比 ')
+    session.rename_figure(batch_id, merged, ' 合并图 ')
+    assert (batch.name, batch.entry('main').name) == ('对比', '合并图')
+    assert heard == [('entries', batch_id)] * 2 and batch.figures is drawn and batch.revision == 0
+    session.rename_batch(batch_id, '对比')
+    session.rename_figure(batch_id, merged, '合并图')
+    assert len(heard) == 2
+
+    session.propose_batch(batch_id, 0, CurveRequest(dataset_id=a, group_scheme=S1))
+    assert batch.ref('main') == FigureRef('all', 'main') and batch.entry('main').name is None
+    with pytest.raises(KeyError):
+        session.rename_figure(batch_id, merged, '现在没有合并图')
+    session.propose_batch_undo(batch_id, 1)
+    assert batch.entry('main').name == '合并图'
+
+    session.rename_batch(batch_id, '  ')
+    session.rename_figure(batch_id, merged, None)
+    assert batch.name is None and batch.entries == {}
+
+    # Plotly 的「全部页」：名字单独记，不影响各页；别的后端没有它
+    web = session.plot(CurveRequest(dataset_id=a, by='sample', backend='plotly'))
+    heard.clear()
+    session.rename_figure(web, None, ' 总览 ')
+    session.rename_figure(web, None, '总览')
+    assert session.batches[web].pages_name == '总览' and session.batches[web].entries == {}
+    assert heard == [('entries', web)] and session.batches[web].revision == 0
+    session.rename_figure(web, None, ' ')
+    assert session.batches[web].pages_name is None
+    with pytest.raises(ValueError):
+        session.rename_figure(batch_id, None, '没有全部页')
+
+
+def test_remove_and_restore_figures(tmp_path):
+    """
+    从目录删图可以跨批次，按批次判断：列出的图全选中的整批删掉并释放，其余只标记。目标有一项不对就什么都不改。
+    标记的图重画后也不列出来，恢复出来的是重画后的样子，名字还在；Plotly 不能只删几页，全选时整批删掉。
+    """
+    session = Session()
+    a = session.load(write_file(tmp_path, 'a.csv', 3), columns_per_sample=4)
+    request = CurveRequest(dataset_id=a, by='sample')
+    first, second = session.plot(request), session.plot(request)
+    pages = session.plot(CurveRequest(dataset_id=a, by='sample', backend='plotly'))
+    batch = session.batches[second]
+    heard = []
+    session.subscribe(lambda topic, item: heard.append((topic, item)))
+
+    def targets(batch_id, *keys):
+        return [(batch_id, session.batches[batch_id].ref(key)) for key in keys]
+
+    whole = targets(first, 0, 1, 2)
+    for bad, error in (([*whole, (99, batch.ref(0))], KeyError), ([*whole, (second, FigureRef('group', 0))], KeyError),
+                       ([*whole, *targets(pages, 1)], ValueError)):
+        with pytest.raises(error):
+            session.remove_figures(bad)
+    assert list(session.batches) == [first, second, pages] and heard == []
+
+    session.rename_figure(second, batch.ref(1), '样品 A')
+    heard.clear()
+    open_figures = len(plt.get_fignums())
+    session.remove_figures([*whole, *targets(second, 1, 1)])
+    assert list(session.batches) == [second, pages] and len(plt.get_fignums()) == open_figures - 3
+    assert batch.listed == [0, 2] and heard == [('batches', first), ('entries', second)] and batch.revision == 0
+    with pytest.raises(KeyError):
+        session.remove_figures(targets(second, 1))                  # 已经删掉的不在目录里
+
+    session.propose_batch(second, 0, CurveRequest(
+        dataset_id=a, by='sample', plot_appearance=PlotAppearanceSettings(lines=LineStyle(width=7))))
+    assert batch.listed == [0, 2]
+    heard.clear()
+    session.restore_figures(second)
+    session.restore_figures(second)                                 # 没有可恢复的：不通知
+    assert batch.listed == [0, 1, 2] and heard == [('entries', second)]
+    assert batch.entry(1).name == '样品 A' and batch.figures[1].artists[0].get_linewidth() == 7
+
+    session.remove_figures(targets(second, 1))
+    assert session.emptied_batches([*targets(second, 0, 2), *targets(pages, 0, 1, 2)]) == [second, pages]
+    session.remove_figures([*targets(second, 0, 2), *targets(pages, 0, 1, 2)])      # 剩下的全选中：整批删掉
+    assert session.batches == {}
+
+
 def test_batch_redraws_with_groups_at_plot_time(tmp_path):
     """画 A → 改分组、导入 B → 按 A 的配方重画：用的还是画 A 时的数据和分组（前端提出的验收）。"""
     session = Session()
@@ -1086,8 +1181,9 @@ def test_session_dataset_group_batch_actions(tmp_path):
 
     # 数据集改名：换成新条目，数据和分组还是原来的对象
     old = session.entry(a)
-    session.rename_dataset(a, '第一次测量')
+    session.rename_dataset(a, ' 第一次测量 ')
     assert session.entry(a).name == '第一次测量' and session.entry(a).dataset is old.dataset
+    unchanged(lambda: session.rename_dataset(a, '  '), ValueError)
 
     # 被批次引用的数据集不能删；删掉批次（图被释放）之后才能删；编号不重用
     figures_before = plt.get_fignums()

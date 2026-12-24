@@ -31,6 +31,7 @@ class DatasetWiring(WiringPart):
         super().__init__(session, window, parent)
         self._reorder_dialogs: dict[ReorderDialog, int] = {}        # 开着的重排窗口 → 父数据集（同一数据集可开多个）
         window.open_data_requested.connect(self._load)
+        window.dataset_list.rename_requested.connect(self._rename_dataset)
         window.dataset_list.delete_requested.connect(self._delete_dataset)
         window.dataset_list.delete_many_requested.connect(self._delete_datasets)
         window.dataset_list.reorder_requested.connect(self._open_reorder)
@@ -55,6 +56,15 @@ class DatasetWiring(WiringPart):
             return
         self._make_current(dataset_id)
         self._report_success(ui_text('status.imported', name=self._session.entry(dataset_id).name))
+
+    def _rename_dataset(self, dataset_id: int, name: str) -> None:
+        """给数据集改名；目录和开着的窗口靠「数据集变了」的通知换名字。"""
+        try:
+            self._session.rename_dataset(dataset_id, name)
+        except Exception as exc:
+            self._report_failure('error.rename_failed', exc)
+            return
+        self._report_success(ui_text('status.renamed', name=self._session.entry(dataset_id).name))
 
     def _delete_dataset(self, dataset_id: int) -> None:
         """删除数据集（目录右键菜单，前端已确认过）。还被批次引用时 Session 拒绝，报错里带批次编号。

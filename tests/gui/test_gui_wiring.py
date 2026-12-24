@@ -7,6 +7,7 @@
 import gc
 import os
 import sys
+from pathlib import Path
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 # 离屏 WebEngine 测试需要使用软件渲染，以免 Chromium 尝试使用 GPU 时挂起。
@@ -1393,7 +1394,7 @@ def test_window_menu_locates_edit_sections(workbench, tmp_path, monkeypatch):
     from plotlib_gui.panels.figure_window import FigureWindow
     from plotlib_gui.requests import BarRequest
 
-    monkeypatch.setattr(FigureWindows, '_web_view', lambda self, window_id, title, figure, initial_page=None: QWidget())
+    monkeypatch.setattr(FigureWindows, '_web_view', lambda self, opened, title, figure, initial_page=None: QWidget())
     session, window = workbench
     session.load(data_file(tmp_path, 'a.csv'), columns_per_sample=4)
     curves = session.plot(CurveRequest(dataset_id=1, by='sample'))
@@ -1493,6 +1494,88 @@ def test_batch_editor_confirms_skips_and_refreshes_windows(workbench, tmp_path, 
     assert len(shown) == 2 and not open_dialogs(window, ErrorDialog)
 
 
+def test_renamed_and_removed_figures_keep_editors(workbench, tmp_path, monkeypatch):
+    """
+    目录的改名、删图、恢复：图窗只换标题、画面不重装，开着的编辑窗口不重新回填（草稿还在）；
+    被删的图关掉图窗和单图编辑窗口；整批选中的先关窗再删掉；目录过期时报失败、什么都不改。
+    数据集改名后，批次编辑表单和有草稿的工作台换成新名字，没提交的改格还在。
+    """
+    from PySide6.QtWidgets import QWidget
+
+    from plotlib_gui.figure_windows import FigureWindows
+    from plotlib_gui.panels import catalog as catalog_module
+    from plotlib_gui.panels.figure_edit import FigureEditDialog
+
+    session, window = workbench
+    session.load(data_file(tmp_path, 'a.csv'), columns_per_sample=4)
+    batch_id = session.plot(CurveRequest(dataset_id=1, by='sample'))
+    batch, tree = session.batches[batch_id], window.result_tree
+    tree.open_many_requested.emit([(batch_id, 0), (batch_id, 1)])
+    tree.edit_batch_requested.emit(batch_id)
+    for key in (0, 1):
+        tree.edit_figure_requested.emit(batch_id, key)
+    [form] = [form for form in open_dialogs(window, CurvePlotForm) if form.windowTitle() == ui_text('edit.batch')]
+    canvases, refills = figure_canvases(window), []
+    monkeypatch.setattr(FigureWindows, '_web_view', lambda self, opened, title, figure, initial_page=None: QWidget())
+    monkeypatch.setattr(FigureEditDialog, 'set_view', lambda self, view: refills.append(view))
+    monkeypatch.setattr(CurvePlotForm, 'set_batch_view', lambda self, view: refills.append(view))
+
+    def titles():
+        return [sub.windowTitle() for sub in window.mdi_area.subWindowList()]
+
+    def catalog():
+        row = window.result_tree._tree.topLevelItem(0)
+        return row.text(0), [row.child(i).text(0) for i in range(row.childCount())]
+
+    tag = f"[{ui_text('figure.batch_tag', id=batch_id)}] "
+    tree.rename_batch_requested.emit(batch_id, ' 对比 ')
+    tree.rename_figure_requested.emit(batch_id, 1, '样品 A')
+    assert titles() == [f'{tag}S0', f'{tag}样品 A'] and figure_canvases(window) == canvases
+    assert catalog() == (f"#{batch_id} 对比 · {ui_count('result.figure_count', 3)}", ['S0', '样品 A', 'S2'])
+
+    items = window.result_tree._rows
+    assert [items[(batch_id, key)].data(0, catalog_module._CUSTOM_NAME_ROLE) for key in (0, 1)] == [None, '样品 A']
+    assert items[(batch_id, 1)].data(0, catalog_module._DEFAULT_NAME_ROLE) == 'S1'
+
+    tree.delete_figures_requested.emit([(batch_id, 1)])
+    assert titles() == [f'{tag}S0'] and refills == [] and catalog()[1] == ['S0', 'S2']
+    assert [dialog._edit_target['ref']['key'] for dialog in open_dialogs(window, FigureEditDialog)] == [0]
+    assert window.result_tree._rows[(batch_id,)].data(0, catalog_module._REMOVED_COUNT_ROLE) == 1
+    tree.restore_figures_requested.emit(batch_id)
+    tree.open_requested.emit(batch_id, 1)
+    assert sorted(titles()) == [f'{tag}S0', f'{tag}样品 A']
+    tree.rename_figure_requested.emit(batch_id, 1, None)
+    assert sorted(titles()) == [f'{tag}S0', f'{tag}S1']
+
+    # 有草稿、正在改格的工作台：只换名字
+    window.dataset_list.edit_dataset_requested.emit(1)
+    [bench] = open_dialogs(window, EditDatasetDialog)
+    model = bench._editor.model
+    model.edit_cells({(5, 0): '77'})
+    window.dataset_list.rename_requested.emit(1, '新名.csv')
+    assert form._dataset.currentText() == '新名.csv' and refills == []
+    assert bench._source.toolTip() == '新名.csv' and bench._editor.model is model and model.text(5, 0) == '77'
+    bench.table_cancel_requested.emit()
+
+    # 跨批：列出的图全选中的批次整批删掉（Plotly 的「全部页」算整批），其余只标记；有一项不在就都不改
+    web = session.plot(CurveRequest(dataset_id=1, by='sample', backend='plotly'))
+    for stale in ([(batch_id, 0), (99, 0)], [(batch_id, 0), (web, 'x')]):
+        tree.delete_figures_requested.emit(stale)
+        [error] = open_dialogs(window, ErrorDialog)
+        error.close()
+    tree.rename_figure_requested.emit(batch_id, 9, '没有这张')
+    [error] = open_dialogs(window, ErrorDialog)
+    error.close()
+    assert batch.listed == [0, 1, 2] and web in session.batches
+    tree.open_requested.emit(web, None)
+    tree.rename_figure_requested.emit(web, None, '总览')                         # 「全部页」：窗口标题跟着换
+    assert f"[{ui_text('figure.batch_tag', id=web)}] 总览" in titles()
+    tree.delete_figures_requested.emit([(batch_id, 2), (web, None)])
+    assert batch.listed == [0, 1] and list(session.batches) == [batch_id]
+    tree.delete_figures_requested.emit([(batch_id, 1), (batch_id, 0)])
+    assert session.batches == {} and titles() == [] and not open_dialogs(window, FigureEditDialog)
+
+
 def test_plotly_page_editing_flags_stale_composite(workbench, tmp_path, monkeypatch):
     """
     Plotly「全部页」的编辑先选页，用真实图键打开编辑窗口。整张图层面的修改让累积合成失败时修改照常生效，
@@ -1504,7 +1587,7 @@ def test_plotly_page_editing_flags_stale_composite(workbench, tmp_path, monkeypa
     from plotlib_gui.panels.edit_dialogs import FigurePageDialog
     from plotlib_gui.panels.figure_edit import FigureEditDialog
 
-    monkeypatch.setattr(FigureWindows, '_web_view', lambda self, window_id, title, figure, initial_page=None: QWidget())
+    monkeypatch.setattr(FigureWindows, '_web_view', lambda self, opened, title, figure, initial_page=None: QWidget())
     monkeypatch.setattr(FigurePageDialog, 'exec', lambda self: 1)
     monkeypatch.setattr(FigurePageDialog, 'selected_key', lambda self: 1)
     session, window = workbench
@@ -1542,7 +1625,7 @@ def test_pages_window_keeps_stale_notice_and_edited_page(workbench, tmp_path, mo
 
     received = []
 
-    def record(self, window_id, title, figure, initial_page=None):
+    def record(self, opened, title, figure, initial_page=None):
         received.append(initial_page)
         return QWidget()
 
@@ -1872,11 +1955,12 @@ def test_figure_export_entries_and_files(workbench, tmp_path, monkeypatch):
     import matplotlib.pyplot as plt
     from PySide6.QtWidgets import QWidget
 
+    from plotlib.plot_spec import DrawnFigure
     from plotlib_gui.figure_windows import FigureWindows
     from plotlib_gui.panels.figure_window import FigureWindow
     from plotlib_gui.panels.file_dialogs import ExportDialog
 
-    monkeypatch.setattr(FigureWindows, '_web_view', lambda self, window_id, title, figure, initial_page=None: QWidget())
+    monkeypatch.setattr(FigureWindows, '_web_view', lambda self, opened, title, figure, initial_page=None: QWidget())
     session, window = workbench
     session.load(data_file(tmp_path, 'a.csv'), columns_per_sample=4)
     curves = session.plot(CurveRequest(dataset_id=1, by='sample'))
@@ -1886,15 +1970,22 @@ def test_figure_export_entries_and_files(workbench, tmp_path, monkeypatch):
     monkeypatch.setattr(ExportDialog, 'confirm_overwrite', lambda self, count, name: asked.append((count, name)) or False)
 
     def submit(path=None, scope=None):
-        """改对话框的范围和路径后点「导出」，返回 (对话框, 提交前的默认路径)。"""
+        """改范围和位置后点「导出」，返回 (对话框, 提交前的默认路径)。单批不另放子文件夹，直接写进 *path*。"""
         [dialog] = open_dialogs(window, ExportDialog)
         if scope is not None:
             dialog._scope.set_value(scope)
         default = dialog._path.text()
-        if path is not None:
-            dialog.set_path(str(path))
+        if path is not None and dialog.values()['scope'] == 'figure':
+            dialog.set_location(str(path.parent), path.name)
+        elif path is not None:
+            dialog.set_location(str(path))
+            dialog._use_subfolder.setChecked(False)
         dialog.accept()
         return dialog, default
+
+    def issue(dialog):
+        assert dialog.isVisible() and not open_dialogs(window, ErrorDialog)
+        return dialog._plan['issue']
 
     def written(folder):
         return sorted(file.relative_to(folder).as_posix() for file in folder.rglob('*') if file.is_file())
@@ -1907,11 +1998,11 @@ def test_figure_export_entries_and_files(workbench, tmp_path, monkeypatch):
     out = tmp_path / 'out'
     shown.export_requested.emit(shown._window_id)
     _, default = submit(out / 'full.png')
-    assert default == str(tmp_path / f'B{curves} S1')
+    assert default == str(tmp_path / f'B{curves} S1.png')
     session.batches[curves].figures[1].axes['left'].set_xlim(1, 2)
     export_action.trigger()
     _, default = submit(out / 'zoomed')                                       # 扩展名按格式补
-    assert default == str(out / f'B{curves} S1')                                # 记住上次的位置
+    assert default == str(out / f'B{curves} S1.png')                                # 记住上次的位置
     assert written(out) == ['full.png', 'zoomed.png'] and not open_dialogs(window, ExportDialog)
     full, zoomed = (plt.imread(out / name) for name in ('full.png', 'zoomed.png'))
     figsize = session.batches[curves].figures[1].figsize
@@ -1931,6 +2022,28 @@ def test_figure_export_entries_and_files(workbench, tmp_path, monkeypatch):
     submit(out / 'some')
     all_pages = ui_text('result.all_pages')
     assert written(out / 'some') == ['B1/S0.png', 'B1/S2.png', f'B2/{all_pages}.html']
+
+    # 新对话框的设置：单批默认进子文件夹，几批可改子文件夹名、套总文件夹、加前后缀；预览和写出的一样
+    tree.export_requested.emit(curves, 'batch', None)
+    [dialog] = open_dialogs(window, ExportDialog)
+    assert dialog._folder.text() == str(out / 'some')                         # 记住的是保存位置，不是子文件夹
+    assert [Path(file['path']).as_posix() for file in dialog._plan['files']] == ['B1/S0.png', 'B1/S1.png', 'B1/S2.png']
+    assert [file['exists'] for file in dialog._plan['files']] == [True, False, True]
+    dialog.reject()
+    tree.export_many_requested.emit({'scope': 'figure', 'targets': [(curves, 0), (pages, None)]})
+    [dialog] = open_dialogs(window, ExportDialog)
+    dialog.set_location(str(out / 'root'))
+    dialog._use_root.setChecked(True)
+    dialog._root_name.setText('总')
+    dialog._batch_names[curves].setText('甲')
+    dialog._batch_names[pages].setText('甲')
+    dialog._prefix.setText('p-')
+    dialog._request_plan()
+    planned = [Path(file['path']).as_posix() for file in dialog._plan['files']]
+    assert planned == ['总/甲/p-S0.png', f'总/甲_2/p-{all_pages}.html']
+    assert dialog._plan['new_folders'] == [str(out / 'root'), '总', str(Path('总/甲')), str(Path('总/甲_2'))]
+    dialog.accept()
+    assert written(out / 'root') == planned
 
     # 目录过期：批次已经不在时报失败，没有选中项时不打开
     tree.export_many_requested.emit({'scope': 'batch', 'targets': [(curves, None), (99, None)]})
@@ -1952,28 +2065,41 @@ def test_figure_export_entries_and_files(workbench, tmp_path, monkeypatch):
     dialog.accept()
     assert written(out / 'batch') == ['S0.png', 'S1.png', 'S2.png'] and not open_dialogs(window, ExportDialog)
 
-    # 各页设置不同、合成不了时，「全部页」报错；目标文件夹其实是个文件时写不进去。对话框都留着
+    # 各页设置不同、合成不了时，「全部页」不能导出；目标文件夹其实是个文件，或要写的位置有同名文件夹时也不能。
+    # 原因写在对话框里，不弹窗，一个文件都不写
     from plotlib.figure_editor import FigureChanges, FigurePatch
     from plotlib.plot_spec import FigureRef
 
     session.edit_figure(pages, 0, FigureRef('sample', 1), FigurePatch(figure=FigureChanges(figsize=(5.0, 3.0))))
     tree.export_requested.emit(pages, 'figure', None)
     dialog, _ = submit(out / 'stale')
-    [error] = open_dialogs(window, ErrorDialog)
-    assert ui_text('error.export.pages_mismatch', batch_id=pages) in error_text(error)
-    assert dialog.isVisible() and not (out / 'stale.html').exists()
-    error.close()
+    assert issue(dialog) == ui_text('error.export.pages_mismatch', batch_id=pages)
+    assert not (out / 'stale.html').exists() and not dialog._submit.isEnabled()
     submit(out / 'full.png', scope='batch')
-    [error] = open_dialogs(window, ErrorDialog)
-    assert dialog.isVisible() and dialog._path.isEnabled()
-    error.close()
+    assert issue(dialog) == ui_text('error.export.folder_is_file', path=out / 'full.png')
+    (out / 'taken' / 'S1.html').mkdir(parents=True)
+    submit(out / 'taken')
+    assert issue(dialog) == ui_text('error.export.file_is_folder', path=out / 'taken' / 'S1.html')
+    assert written(out / 'taken') == []
+    dialog._folder.clear()
+    dialog._request_plan()
+    assert issue(dialog) == ui_text('error.export.folder_empty')
 
     # 写到一半失败：说明写出了几个，已写出的留着
-    (out / 'partial' / 'S1.html').mkdir(parents=True)
-    submit(out / 'partial')
+    save = DrawnFigure.save
+
+    def failing(self, path, **options):
+        if Path(path).name == 'S1.html':
+            raise OSError('磁盘已满')
+        save(self, path, **options)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(DrawnFigure, 'save', failing)
+        submit(out / 'partial')
     [error] = open_dialogs(window, ErrorDialog)
     assert error_text(error).startswith(ui_text('error.export_partial', done=1, total=3, error=''))
     assert (out / 'partial' / 'S0.html').is_file() and not (out / 'partial' / 'S2.html').exists()
+    assert [file['exists'] for file in dialog._plan['files']] == [True, False, False]          # 预览跟着更新
     error.close()
 
     # 写文件期间关主窗口：拦下，写完照常
@@ -1988,6 +2114,98 @@ def test_figure_export_entries_and_files(workbench, tmp_path, monkeypatch):
     monkeypatch.setattr(ExportDialog, 'set_busy', close_while_busy)
     submit(out / 'last', scope='batch')
     assert closed == [False] and window.isVisible() and len(written(out / 'last')) == 3
+
+    # 起过名的用新名字：图直接用它，没起过的图前面加批次名；多批时子文件夹用批次名；删掉的图不导出
+    batch = session.batches[curves]
+    session.rename_batch(curves, '对比/一')
+    session.rename_figure(curves, batch.ref(1), '样品 A')
+    session.remove_figures([(curves, batch.ref(2))])
+    reported, show = [], window.status_strip.show_message
+    monkeypatch.setattr(window.status_strip, 'show_message',
+                        lambda message, *options: (reported.append(message), show(message, *options)))
+    tree.rename_figure_requested.emit(pages, None, '总览')
+    tree.export_requested.emit(pages, 'figure', None)
+    [dialog] = open_dialogs(window, ExportDialog)
+    assert dialog.values()['name'] == '总览'
+    dialog.reject()
+    for key, expected in ((1, '样品 A.png'), (0, '对比_一 S0.png')):
+        tree.export_requested.emit(curves, 'figure', key)
+        assert Path(submit(out / f'fig?{key}')[1]).name == expected
+        assert reported[-1] == ui_count('status.exported', 1, path=out / f'fig_{key}.png')     # 写的是实际写出的文件
+    tree.export_many_requested.emit({'scope': 'batch', 'targets': [(curves, None), (pages, None)]})
+    submit(out / 'named')
+    assert written(out / 'named') == ['B2/S0.html', 'B2/S1.html', 'B2/S2.html', '对比_一/S0.png', '对比_一/样品 A.png']
+
+
+def test_export_paths_follow_names_and_disk(tmp_path):
+    """
+    导出路径的规则（预览和写出共用）：单张图用给的文件名；其余用目录里的图名加前后缀，不含从目录删掉的图；
+    非法字符换掉，文件夹之间、同一文件夹的文件各自去重；几批时每批一个子文件夹，可再套总文件夹。
+    磁盘检查列出会覆盖的文件和要新建的文件夹，文件和文件夹撞名时报错，不建任何东西。
+    """
+    from plotlib_gui.errors import DesktopKeyError, DesktopValueError
+    from plotlib_gui.session import Session
+    from plotlib_gui.wiring.export import check_files, data_file as data_path, figure_files
+
+    session = Session()
+    session.load(data_file(tmp_path, 'a.csv'), columns_per_sample=4)
+    first, second = (session.plot(CurveRequest(dataset_id=1, by='sample')) for _ in range(2))
+    web = session.plot(CurveRequest(dataset_id=1, by='sample', backend='plotly'))
+    single = session.plot(CurveRequest(dataset_id=1, backend='plotly'))
+    session.rename_figure(single, None, '总览')
+    session.rename_figure(first, session.batches[first].ref(0), 'A/B')
+    session.rename_figure(first, session.batches[first].ref(1), 'a_b')
+    session.remove_figures([(second, session.batches[second].ref(0))])
+    session.rename_batch(second, '对比')
+    out = tmp_path / 'out'
+
+    def paths(targets, **options):
+        files = figure_files(session, targets, folder=out, file_format='svg', **options)
+        return [file.path.relative_to(out).as_posix() for file in files]
+
+    one, both = [(first, None)], [(first, None), (second, None)]
+    cases = [
+        (dict(targets=[(first, 0)], name=' Mg 2.5.PNG '), ['Mg 2.5.svg']),          # 误填的扩展名去掉，小数点留着
+        (dict(targets=[(web, None)], name='a:b'), ['a_b.html']),
+        (dict(targets=[(web, None)]), ['B3/全部页.html']),                           # 选的是「全部页」，不是逐页
+        (dict(targets=[(single, None)]), ['B4/总览.html']),                          # 只有一张图也用「全部页」的名字
+        (dict(targets=[(single, None)], whole=True), ['B4/曲线图.html']),            # 整批按各页的图名
+        (dict(targets=one, whole=True), ['B1/A_B.svg', 'B1/a_b_2.svg', 'B1/S2.svg']),
+        (dict(targets=[(first, 2), (first, 0), (first, 2)], subfolders={first: None}, prefix='x-', suffix='?'),
+         ['x-S2_.svg', 'x-A_B_.svg']),
+        (dict(targets=both, whole=True, root='总', subfolders={first: '对比'}, prefix='p'),
+         ['总/对比/pA_B.svg', '总/对比/pa_b_2.svg', '总/对比/pS2.svg', '总/对比_2/pS1.svg', '总/对比_2/pS2.svg']),
+    ]
+    for options, expected in cases:
+        assert paths(**options) == expected, options
+    for options, error in ((dict(targets=[(99, 0)]), DesktopKeyError),
+                           (dict(targets=[(first, 0)], name=' .png'), DesktopValueError),
+                           (dict(targets=one, subfolders={first: ' '}), DesktopValueError),
+                           (dict(targets=both, subfolders={first: None}), DesktopValueError),       # 几批不能都直接放
+                           (dict(targets=both, root=''), DesktopValueError)):
+        with pytest.raises(error):
+            paths(**options)
+    assert not out.exists()
+    assert data_path(out, 'a:b.xlsx', 'csv').path == out / 'a_b.csv'
+
+    # 磁盘：都没有时连保存位置一起新建；已有的只列会覆盖的
+    files = figure_files(session, both, folder=out, file_format='svg', whole=True, root='总')
+    plan = check_files(out, files)
+    assert plan.new_folders == (out, out / '总', out / '总' / 'B1', out / '总' / '对比') and plan.existing == ()
+    (out / '总' / 'B1').mkdir(parents=True)
+    (out / '总' / 'B1' / 'S2.svg').touch()
+    plan = check_files(out, files)
+    assert plan.new_folders == (out / '总' / '对比',) and plan.existing == (out / '总' / 'B1' / 'S2.svg',)
+
+    (out / '总' / '对比').touch()                            # 要放文件夹的地方是文件
+    with pytest.raises(DesktopValueError, match='对比'):
+        check_files(out, files)
+    (out / '总' / '对比').unlink()
+    (out / '总' / 'B1' / 'A_B.svg').mkdir()                  # 要写文件的地方是文件夹
+    with pytest.raises(DesktopValueError, match='A_B'):
+        check_files(out, files)
+    with pytest.raises(DesktopValueError, match='S2'):       # 保存位置本身在一个文件下面
+        check_files(out / '总' / 'B1' / 'S2.svg' / '子', [data_path(out / '总' / 'B1' / 'S2.svg' / '子', 'x', 'csv')])
 
 
 def test_data_export_from_catalog_and_workbench(workbench, tmp_path, monkeypatch):
@@ -2011,10 +2229,13 @@ def test_data_export_from_catalog_and_workbench(workbench, tmp_path, monkeypatch
 
     window.dataset_list.export_requested.emit(1)
     dialog = exporter()
-    assert dialog.values() == {'scope': 'all', 'layout': 'standard', 'format': 'csv',
-                               'path': str(tmp_path / f"{ui_text('data_export.default_name', name='a')}.csv")}
+    values, default = dialog.values(), ui_text('data_export.default_name', name='a')
+    assert (values['scope'], values['layout'], values['format']) == ('all', 'standard', 'csv')
+    assert (values['folder'], values['name']) == (str(tmp_path), default)
+    assert dialog._plan == {'folder': str(tmp_path), 'files': [{'path': f'{default}.csv', 'exists': False}],
+                            'new_folders': [], 'issue': None}
     assert list(dialog._scopes) == ['all'] and dialog._scopes['all']['columns'] == 9
-    dialog.set_path(str(out / 'whole'))
+    dialog.set_location(str(out), 'whole')
     dialog.accept()
     assert not open_dialogs(window, DataExportDialog)
     back = Dataloader(4).load_data(str(out / 'whole.csv'))
@@ -2026,12 +2247,12 @@ def test_data_export_from_catalog_and_workbench(workbench, tmp_path, monkeypatch
     monkeypatch.setattr(bench, 'visible_columns', lambda: [4, 0])
     bench.export_requested.emit()
     dialog = exporter()
-    assert dialog.values()['path'].startswith(str(out))
+    assert dialog.values()['folder'] == str(out)
     dialog._scope.set_value('visible')
     dialog._layout.set_value('plain')
-    dialog.set_path('part')                                                     # 相对路径从默认位置算起
+    dialog.set_location('sub', 'part')                                          # 相对路径从默认位置算起
     dialog.accept()
-    lines = (out / 'part.csv').read_text(encoding='utf-8-sig').splitlines()
+    lines = (out / 'sub' / 'part.csv').read_text(encoding='utf-8-sig').splitlines()
     assert lines[:3] == ['S1,S0', 'V(V),t(s)', '0.0,0.0'] and lines[4] == '4.0,2.0'
     assert bench.isVisible() and not bench._state
 
@@ -2048,26 +2269,25 @@ def test_data_export_from_catalog_and_workbench(workbench, tmp_path, monkeypatch
     session.rename_dataset(1, 'new.csv')                                        # 默认名跟着底数据集现在的名字
     bench.export_requested.emit()
     dialog = exporter()
-    assert dialog.values()['path'].endswith(f"{ui_text('data_export.default_name', name='new')}.csv")
+    assert dialog.values()['name'] == ui_text('data_export.default_name', name='new')
     reasons = dialog._scopes['visible']['issues']['plain']
     assert reasons == dict.fromkeys(('csv', 'xlsx'), ui_text('data_export.issue_no_columns'))       # 全筛掉了
     dialog._format.set_value('xlsx')
-    dialog.set_path(str(out / 'pending'))
+    dialog.set_location(str(out), 'pending')
     dialog.accept()
     assert Dataloader(4).load_data(str(out / 'pending.xlsx')).data[0, 0] == 77
     assert bench._state is not None and bench._editing and not bench._state['history']
     monkeypatch.setattr(bench, 'table_changed', lambda: False)
 
-    # 写不进去：报错，对话框留着
+    # 写不进去：原因写在对话框里，对话框留着
     (out / 'folder.csv').mkdir()
     monkeypatch.setattr(DataExportDialog, 'confirm_overwrite', lambda self, count, name: True)
     bench.export_requested.emit()
     dialog = exporter()
-    dialog.set_path(str(out / 'folder'))
+    dialog.set_location(str(out), 'folder')
     dialog.accept()
-    [error] = open_dialogs(window, ErrorDialog)
-    assert dialog.isVisible() and session.entry(1).dataset is source
-    error.close()
+    assert dialog._plan is not None and dialog._plan['issue'] == ui_text('error.export.file_is_folder', path=out / 'folder.csv')
+    assert dialog.isVisible() and session.entry(1).dataset is source and not open_dialogs(window, ErrorDialog)
 
 
 def test_workbench_output_table_flow(workbench, tmp_path, monkeypatch):
@@ -2102,7 +2322,7 @@ def test_workbench_output_table_flow(workbench, tmp_path, monkeypatch):
         [dialog] = open_dialogs(window, DataExportDialog)
         assert dialog.values()['layout'] == 'plain'
         dialog._scope.set_value(scope)
-        dialog.set_path(str(tmp_path / 'out' / name))
+        dialog.set_location(str(tmp_path / 'out'), name)
         dialog.accept()
         assert not open_dialogs(window, DataExportDialog)
 

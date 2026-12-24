@@ -220,12 +220,13 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 - 显示两层：批次 → 图。定稿接口 `set_results(batches: Sequence[ResultItem])`，元素如
   `{'id': 2, 'title': '#2 piezo.csv · 按分组 · 9 张', 'dataset': 1, 'figures': [{'key': 'A', 'title': 'A', 'window_state': 'visible', 'active': True}, ...]}`（标题里带上画的是哪个数据集）。
   批次行从 `id` 通过 `figure.batch_tag` 生成直角批号，例如 `B2`。提供 `dataset_name` 和 `detail_label` 时，窄栏只省略数据集名，张数或 `Plotly` 保留。`title` 继续提供普通文本标题，也兼容旧条目。
-  `key` 可能是字符串（分组名、`'main'`）也可能是整数（样品号）。Plotly 批次只有一条 `{'key': None, 'title': '全部页', ...}`。
+  `key` 可能是字符串（分组名、`'main'`）也可能是整数（样品号）。Plotly 批次只有一条 `key=None` 的结果行，默认标题为「全部页」。
   有多张 Plotly 图时，「全部页」打开网页翻页或累积图，取决于绘图设置。只有一张时打开原图。独立页目录和编辑入口随 [D04](gui_plan.md#d04) 接入。
   `window_state` 和 `active` 由接线层按实际窗口回填。目录以实线空心图标表示可见、实心图标表示当前图窗、虚线空心图标表示隐藏，关闭的图窗不显示图标。悬停时显示对应状态。
 - 窗口状态变化用 `set_window_states(states, active)` 刷新已有图形行。两项分别接收窗口管理器的 `states()` 和 `active()`，键为 `(batch_id, key)`。快照缺失的窗口视为关闭，未收录的键忽略，只有可见行显示激活状态。刷新保留当前选择、展开状态和滚动位置。批次、题名或成员有变化时用 `set_results(batches)`。
-- 单击只选中，双击图形行或选中图形后按回车打开。双击组节点打开整组图窗，编辑入口启用时同时打开组设置；通过行首箭头展开和折叠。多选可通过回车或菜单批量打开。右键在选区内保选，点到选区外则单选该行。整批或混选按目录顺序展开、去重，混选菜单仅提供打开、隐藏和关闭图窗。
-- 单批与多批删除均确认一次，只对纯批次选区提供。关闭图窗保留绘图结果，单图关闭也走批量关闭信号。原有单图打开、隐藏以及单批删除信号继续使用。接线路径与导出载荷见 [D31 界面精修](#d31-界面精修)。
+- 单击只选中，双击图形行或选中图形后按回车打开。双击组节点或点击行首箭头切换展开、折叠；选中组按回车打开整组图窗，组设置通过右键菜单进入。多选可通过回车或菜单批量打开。右键在选区内保选，点到选区外则单选该行。整组或混选按目录顺序展开、去重。
+- 单选批次或图形行（含 Plotly「全部页」）时，右键或 F2 可请求重命名。改名框回填当前别名，以默认标题作占位，留空提交可恢复默认。批次别名替代目录正文，保留批号及来源提示。批次菜单在 `removed_count > 0` 时提供恢复入口。
+- 纯批次选区沿用整组删除确认。单图与混选的删除确认分别列出整组和可恢复的单图；批次节点算选中其全部图形，全部页对应整组。关闭图窗保留绘图结果。接线层校验所有删除目标后一次提交。
 
 #### 3.10 状态栏 `StatusStrip`
 
@@ -280,14 +281,13 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 #### 3.14 导出对话框 `ExportDialog`
 
 - Matplotlib 支持 PNG、SVG、PDF，Plotly 仅支持交互 HTML。混合后端的图片格式只用于 Matplotlib，提示 Plotly 保存为 HTML。PNG 可设置 DPI，其他格式的 DPI 为 `None`。
-- `set_target(title, backend="matplotlib", *, has_figure=True, scope="figure", count=None)` 由调用方绑定目标。`backend` 为 `matplotlib`、`plotly` 或 `mixed`，单图可选择整批，整批入口和多选入口固定范围。多选使用 `scope="selected"` 和可选 `count` 显示所选项目数量。单图选择文件，整批与多选选择目录。
-- 点「导出」发出 `export_requested(options: dict)`，含 `scope`、`format`、`dpi`、`path`。面板保留所有输入，接线层成功写出后调用 `done(QDialog.DialogCode.Accepted)`。`set_busy(busy)` 管理导出期间的设置、提交、取消和标题栏关闭状态。
-- `confirm_overwrite(count, name) -> bool` 统一询问同名文件覆盖，显示数量和首个文件名，默认否。「浏览」不由系统重复询问覆盖。接线层负责路径检查和实际写出，取消或失败后解除忙碌并保留输入。
-- 画廊与总预览包含 PNG 单图、HTML 整批和混合后端多选三种状态。
+- `set_target(title, backend="matplotlib", *, has_figure=True, scope="figure", count=None)` 绑定标题、后端和可用范围。单图可切换整组，整组入口和多选入口固定范围。多选使用 `scope="selected"`，可附项目数量。
+- 单图分开填写保存位置和文件名，切换格式只更新扩展名；浏览目录时保留文件名。整组及多选用 `set_batches` 回填有序批次元数据，单批默认放进一个可改名的子文件夹，多批可分别命名子文件夹并选用总文件夹，前后缀可选。切换范围保留各自的保存位置。
+- 两种导出窗共用 `set_location`、`plan_requested(dict)`、`set_plan(plan)`。设置变化时清除旧路径错误，约 200 ms 后请求新预览，首次预览由接线初始化后回填。目标预览显示最终路径、文件数量、将新建的文件夹及覆盖状态；接线在提交时重算。单文件的目标路径在等待计划或有路径问题时留空，计划可用时优先显示路径末端的文件名，悬停可查看完整路径。
+- `export_requested(dict)` 发出当前结构化设置。接线层写出成功后调用 `done(QDialog.DialogCode.Accepted)`。`set_busy(busy)` 管理设置、提交和关闭，`confirm_overwrite(count, name)` 统一询问覆盖，默认为否。取消与失败保留输入。
+- 画廊与总预览包含 PNG 单图、HTML 整组和混合后端多选。
 
-`set_path(path, *, scope=None)` 可指定范围预填默认文件或目录，省略时回填当前范围。切换格式或切回单图范围时同步输入框内的文件扩展名，目录路径分别保留。
-
-**数据导出 `DataExportDialog`（D05）** 位于 `file_dialogs.py`，共用图形导出的忙碌状态和覆盖确认。`set_target(title, table_type, scopes)` 回填整表／可见列的实际行列及样品数，以及各布局和格式的写出资格。数据集默认标准宽表、输出表默认普通表，格式默认 CSV。可切换 XLSX，扩展名同步到路径。组合不可写时显示具体原因并禁用提交，用户显式切换范围或布局。`export_requested(DataExportValues)`、`set_path(path)`、`set_busy(busy)`、`confirm_overwrite(count, name)` 和成功 `done(Accepted)` 沿用图形导出约定。画廊提供 `data-export`、`data-export-output`、`data-export-invalid` 状态。
+**数据导出 `DataExportDialog`** 由 `set_target(title, table_type, scopes)` 回填各范围的行列、样品数和写出资格。无筛选选项时显示只读「整表」，统计和布局说明对齐控件列。数据集默认标准宽表，输出表默认普通表，格式默认 CSV；切换格式即时更新扩展名。组合不可写时显示原因并禁用提交。画廊提供 `data-export`、`data-export-output`、`data-export-invalid`。
 
 #### 3.15 错误详情 `ErrorDialog`
 
@@ -420,10 +420,12 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 | `GroupConfigValues` | `dict[str, GroupOptions]` | 重排和批量编组共用。组名键按预览行序排列，每组至少有 `num`，默认样式键省略。提交信号用 Qt 的 `object` 参数保留字典的插入顺序。 |
 | `GroupPlanner` | `planner(samples, *, groups=None, size=None, linestyles=True, names=None) -> GroupConfigValues` | `samples` 和返回的 `num` 使用实际样品号。`groups` 与 `size` 恰填一个。工作台传当前草稿的组名 `names: Sequence[str]` 以续号，旧调用省略此项。输入错误以 `ValueError` 抛出，面板显示异常原文。 |
 | `CollectValues` | `folder: str`、`file_type: str`、`skip_lines: int`、`channels: list[tuple[str, int]]`、`output: str` | 通道由标签和从 1 开始的源列号组成，顺序即输出列顺序。配置 JSON 对应 `file_type`、`skip_lines`、`channels` 三项。 |
-| `ResultItem` | `id: int`、`title: str`、`dataset: int`、`figures: list[ResultFigureItem]`；可省 `dataset_name: str`、`detail_label: str` | 两项可省字段供批次行显示数据集名称和副标签。旧载荷仍可回填，`title` 保留为可读标题及无障碍文本。 |
-| `ResultFigureItem` | `key: int \| str \| None`、`title: str`、`window_state: Literal["visible", "hidden", "closed"]`、`active: bool` | Matplotlib 使用真实图键，Plotly 每批一条「全部页」，GUI 用 `None` 标识。状态和激活标记由接线层提供，只有可见窗口可以激活。 |
+| `ResultItem` | `id: int`、`title: str`、`dataset: int`、`figures: list[ResultFigureItem]`；可省 `dataset_name: str`、`detail_label: str`、`custom_name: str \| None`、`removed_count: int` | 批次行的数据集名称、副标签、自定义名称和已删除图数。旧载荷仍可回填，`title` 保留为可读标题及无障碍文本。 |
+| `ResultFigureItem` | `key: int \| str \| None`、`title: str`、`window_state: Literal["visible", "hidden", "closed"]`、`active: bool`；可省 `custom_name: str \| None`、`default_title: str` | Matplotlib 使用真实图键，Plotly 每批一条「全部页」，GUI 用 `None` 标识。只有可见窗口可以激活。自定义名和默认标题分别供改名框回填和占位。 |
 | `PreviewColumnItem` | `sample: int`、`channel: int`、`title: str`；可省 `sample_name: str`、`unit: str`、`channel_label: str`、`channel_source: str` | 对应 `DataSet` 中实际存在的列。面板可为表头、筛选项和提示补充 `channel_label`，缺省时沿用单位。`channel_source` 补充筛选项和提示中的源通道说明。 |
-| `ExportValues` | `scope: Literal["figure", "batch", "selected"]`、`format: Literal["png", "svg", "pdf", "html"]`、`dpi: int \| None`、`path: str` | 当前图用文件路径，整批及多选用目录路径。PNG 提供 DPI，其他格式为 `None`。混合后端的格式仅指图片格式。批次和图键由调用方绑定到对话框。 |
+| `ExportValues` | `scope`、`format`、`dpi: int \| None`、`folder: str`、`name: str`、`root: str \| None`、`subfolders: dict[int, str \| None]`、`prefix: str`、`suffix: str` | `name` 仅单图使用，PNG 提供 DPI。整组与多选可设置前后缀；总文件夹为 `None` 时直接用保存位置，单批的子文件夹为 `None` 时直接写入其父目录。 |
+| `ExportBatchItem` | `id: int`、`title: str`、`folder_name: str` | 批次编号、完整可读标题、子文件夹默认名；包括单批，按目录顺序回填。 |
+| `ExportPlanValues` | `folder: str`、`files: list[ExportFileItem]`、`new_folders: list[str]`、`issue: str \| None` | 每个 `ExportFileItem` 含相对目标 `path: str` 与同名文件标志 `exists: bool`。新建文件夹相对保存位置，保存位置本身要新建时可给绝对路径；`issue` 为提示给用户的阻断原因。 |
 
 G4.5b 定义窗口状态三态，G4.5f 接入隐藏窗口及其目录显示。最小化后仍有标题栏的窗口按可见处理。G4.5e 将结果目录导出信号改为 `export_requested(batch_id, scope, key)`。批次行发 `(batch_id, "batch", None)`，Plotly「全部页」的图形行发 `(batch_id, "figure", None)`。Plotly 的 `Batch.figures` 保存库返回的页键。接线层按批次处理「全部页」，用 `(batch_id, key)` 管理窗口与激活状态。显示标题由 GUI 文案库和数据名称组合，目录按标识符定位。[结果目录](../../src/plotlib_gui/panels/catalog.py#L296) · [库的结果键](../../src/plotlib/plotter.py#L193)
 
@@ -525,6 +527,7 @@ C2 目录接线已完成。批量窗口键 `ResultWindowKey` 为 `(batch_id, fig
 | `DataSetList` | `delete_many_requested(list)` 发送数据集编号。 |
 | `GroupList` | `values_many_requested(int, list)`、`delete_many_requested(int, list)` 分别传活动数据集编号和有序组名列表。 |
 | `ResultTree` | `open_many_requested(list)`、`hide_many_requested(list)`、`close_many_requested(list)` 发送窗口键列表，单图关闭也发送仅含该图键的列表。`delete_batches_requested(list)` 发送批次编号列表。`export_many_requested(object)` 发送批量导出请求，载荷 `ResultExportSelection` 含 `scope`（`"batch"` 或 `"figure"`）和 `targets`（有序窗口键列表），由导出接线处理。 |
+| `ResultTree`（D45） | `rename_batch_requested(int, object)` 与 `rename_figure_requested(int, object, object)` 传批次号、可选图键及别名，别名为 `None` 时恢复默认。`delete_figures_requested(list)` 传目录顺序去重后的窗口键；`restore_figures_requested(int)` 传批次号。 |
 | `FigureWindow` | `set_batch_tag(tag)` 与 `setWindowTitle(title)` 独立回填，`title` 只传纯图名。宿主在初始尺寸确定后调用 `remember_default_size()`，原位刷新继续使用该基准。`zoom_by(factor)` 与 `reset_size()` 供菜单和快捷键共用。多页合成窗口的 `set_edit_sections(sections)` 传空序列。图窗用内部编号发出 `edit_section_requested(window_id, section)`、`hide_requested(window_id)`、`export_requested(window_id)`，由宿主转成窗口键，导出交由 D05 的正式导出接线。 |
 | `FigureEditDialog` | `select_section(section)` 切换已有草稿的页面。公共大类为 `page`、`axes`、`appearance`，曲线图追加 `members`、`curves`，柱图追加 `bars`。缺少对应页时静默忽略。 |
 
@@ -602,6 +605,8 @@ C2 目录接线已完成。批量窗口键 `ResultWindowKey` 为 `(batch_id, fig
 
 `EditDatasetDialog` 统一处理锁定预览、表格编辑和草稿处理，接线按需创建 `DatasetDraft`。窗口内部共用 `EditTablePanel`，通过 `ContextToolbar` 切换筛选和编辑页，左侧处理区可开合及拖动调宽。D39 专用预览与双套编辑、表单模式已清理；历史接口原文见 [旧窗口归档](gui_log/2026-12-20.md#d39-legacy-contract-archive)。现行载荷如下。
 
+D45 P1b～P1c 中，内部 `EditTablePanel.set_table(table, *, table_type="output")` 按类型建立编辑模型。工作台根据 `EditDraftState.table_type` 传入实际类型，接线沿用 `set_table(table)`。严格数据集保护全部五行元数据及物理列结构，公式栏、格编辑、剪切、清空、局部粘贴及列命令同步保护，受保护表头采用浅灰底色和转换引导。输出表模型仅保护两行来源，解锁后可编辑前三行元数据及增删列。局部粘贴涉及保护行或在数据集下需要扩列时整次拒绝，数据区行编辑、整表复制及粘贴保留。转换后重新回填编辑模型，按当前表类型刷新权限。
+
 | 类型 | 方向 | 字段与行为 |
 | --- | --- | --- |
 | `WorkbenchTableValues` | 视图投影 → 面板 | `columns: list[PreviewColumnItem]`、`column_names: list[str]`、`father: list[int]`、`initial: list[int]`、`row_count: int`、`reader: CellReader`。前四个列表等长且按物理列等序，实际列名取原始名称；来源是零基位置或 -1，界面显示非负值加 1。 |
@@ -615,7 +620,7 @@ C2 目录接线已完成。批量窗口键 `ResultWindowKey` 为 `(batch_id, fig
 | `EditTitleIssueValues` | 接线 → 面板 | `message: str` 本地化原因、`column: int` 零基物理列、`sample: int`、`channel: int`、`expected: str`、`unit: str`。 |
 | `ChannelTitlesItem` | 接线 → 面板 | `id: int`、`titles: list[tuple[str, list[int]]]`、`missing: list[int]`，标题变体按首次出现顺序排列，样品号均为实际编号。 |
 | `DataExportScopeValues` | 接线 → 面板 | `rows`、`columns`、`samples`、`issues: dict[DataExportLayout, dict[DataExportFormat, str \| None]]`，`None` 表示对应组合可写。 |
-| `DataExportValues` | 面板 → 接线 | `scope: Literal["all", "visible"]`、`layout: Literal["standard", "plain"]`、`format: Literal["csv", "xlsx"]`、`path: str`。 |
+| `DataExportValues` | 面板 → 接线 | `scope: Literal["all", "visible"]`、`layout: Literal["standard", "plain"]`、`format: Literal["csv", "xlsx"]`、`folder: str`、`name: str`。 |
 | `EditPointSourceItem` | 草稿状态的点结果候选 | 继承 `PointSourceItem`，加 `coverage: list[EditPointCoverage]`，每项为 `sample` 和源 `channels`，覆盖已参与检测的范围，包括未检出的通道。 |
 | `CellReader` | 视图投影 → 数值表 | `Callable[[int, int, int], float \| int \| complex \| None]`，按零基行位置、样品号、通道号取值。定义迁至 `view_types.py`，`panels.data_views` 保留原导入路径。 |
 | `EditTableErrorValues` | 接线 → 表格编辑器 | `key`、本地化 `message`、`field: str \| None`、`row: int \| None`、`column: int \| None`。`field` 为元数据标签或 `'data'`，`row` 为数据区零基行号，`column` 为零基列位置（不计标签列）。不能定位的字段填 None。 |
@@ -634,11 +639,13 @@ C2 目录接线已完成。批量窗口键 `ResultWindowKey` 为 `(batch_id, fig
 | `set_processing_visible(visible: bool)` | 接线 → 面板 | 回填处理区域展开或收起状态，程序性更新不发出请求信号。 |
 | `set_clipboard_text(text: str)` | 接线 → 面板 | 把完整 TSV 写入系统剪贴板；对应复制整表成功反馈，提示来源值使用原始编码。 |
 | `set_draft(state, result)` | 接线 → 面板 | `state: EditDraftState`、`result: EditResultValues`。同步绑定草稿及结果投影；编辑期整表由 `set_table` 提供，保留有效筛选及选区。 |
+| `set_base_name(name)` | 接线 → 面板 | 只更新工作台的数据集名称及悬停全文，保留当前编辑模型及未提交内容。 |
 | `table_edit_requested()`、`table_finish_requested(object)`、`table_cancel_requested()`、`set_table(table)` | 双向 | 分别对应界面解锁、锁定提交、放弃本轮修改，以及进入编辑时回填完整 `TableData`。校验失败仍解锁并定位，隐藏来源行或列按需显示。 |
 | `apply_requested(object)`、`undo_requested()`、`redo_requested()`、`save_requested()` | 面板 → 接线 | 解锁时处理及草稿历史撤销先提交待修改值、校验通过再执行；空编辑先取消，成功后按原编辑状态自动重新解锁。保存成功关窗，失败留窗。草稿重做有未提交有效改动时禁用，避免提前截断原重做历史。表格局部撤销重做独立。 |
 | `table_changed()`、`table_value()`、`set_table_error(error)`、`set_busy(bool)`、`confirm_close(can_save, can_export=False)`、`close_requested()`、`close_confirmed()` | 双向 | 关闭时返回 `save`、`export`、`discard` 或 `keep`。取值前提交待输入值，失败保留编辑器和草稿；整表错误定位始终使用零基物理坐标，隐藏错误列先显示再定位。 |
 | `convert_requested(str)`、`confirm_output(issue)`、`export_requested()`、`visible_columns()` | 双向 | 转换类型为 `dataset` 或 `output`，放宽确认默认继续编辑，导出请求关联当前工作台，实际可见物理列按显示顺序返回，整表可见为 `None`。 |
 | `DataSetList.export_requested(int)` | 面板 → 接线 | 目录单个数据集右键导出，使用目标行编号。 |
+| `DataSetList.rename_requested(int, str)` | 面板 → 接线 | 单个数据集右键或 F2 重命名，提交数据集编号和去除首尾空白的新名称。空名及取消不发信号。 |
 
 #### D42 登记式处理表单
 

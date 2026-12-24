@@ -92,6 +92,8 @@ class ResultFigureItem(TypedDict):
     title: str
     window_state: WindowState
     active: bool  # 只有可见窗口可以处于激活状态。
+    custom_name: NotRequired[str | None]  # None 表示沿用默认标题。
+    default_title: NotRequired[str]
 
 
 class ResultItem(TypedDict):
@@ -102,6 +104,8 @@ class ResultItem(TypedDict):
     figures: list[ResultFigureItem]
     dataset_name: NotRequired[str]  # 批次行的主标题。
     detail_label: NotRequired[str]  # 批次行的副标签，如「9 张」或 Plotly。
+    custom_name: NotRequired[str | None]
+    removed_count: NotRequired[int]  # 当前批次中保留的删除标记数。
 
 
 class PreviewColumnItem(TypedDict):
@@ -488,11 +492,37 @@ class ResultExportSelection(TypedDict):
 
 
 class ExportValues(TypedDict):
-    """提交导出所需的范围、格式、分辨率及路径。"""
+    """图形导出的范围、格式和命名设置，由接线层解析成实际目标。"""
     scope: ExportScope
     format: ExportFormat
     dpi: int | None  # 仅 PNG 使用。
-    path: str  # 单图用文件路径，整批与所选项目用目录路径。
+    folder: str
+    name: str  # 单图文件名，不含扩展名。
+    root: str | None  # None 表示直接使用保存目录作为批量导出的父目录。
+    subfolders: dict[int, str | None]  # 单批可用 None 直接写入父目录。
+    prefix: str
+    suffix: str
+
+
+class ExportBatchItem(TypedDict):
+    """批量导出时用于识别批次和回填子文件夹的元数据。"""
+    id: int
+    title: str
+    folder_name: str
+
+
+class ExportFileItem(TypedDict):
+    """相对保存位置的文件路径及覆盖状态。"""
+    path: str
+    exists: bool
+
+
+class ExportPlanValues(TypedDict):
+    """按实际写出规则计算的目标预览，有阻断原因时由 ``issue`` 说明。"""
+    folder: str
+    files: list[ExportFileItem]
+    new_folders: list[str]
+    issue: str | None
 
 
 class DataExportScopeValues(TypedDict):
@@ -508,7 +538,8 @@ class DataExportValues(TypedDict):
     scope: DataExportScope
     layout: DataExportLayout
     format: DataExportFormat
-    path: str
+    folder: str
+    name: str  # 文件名，不含由格式决定的扩展名。
 
 
 class ScatterMapValues(TypedDict):

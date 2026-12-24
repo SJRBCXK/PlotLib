@@ -6,6 +6,7 @@
 import os
 import sys
 from itertools import combinations
+from pathlib import Path
 
 import pytest
 
@@ -18,7 +19,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QDialog, QFileDialog, QFrame, QLabel, QListWidget, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
+    QApplication, QComboBox, QDialog, QFileDialog, QFrame, QLabel, QLineEdit, QListWidget, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
     QScrollArea, QSplitter, QStyle, QStyleOptionButton, QTableView, QTextEdit, QToolButton, QTreeWidget, QTreeWidgetItem, QWidget,
 )
 
@@ -40,7 +41,7 @@ from plotlib_gui.panels.plot_style_dialog import AppearanceForm, AxisForm
 from plotlib_gui.theme.qt_theme import apply_theme, configure_fonts, draw_marked_cell_frame, plain_tooltip, qt_application_args
 from plotlib_gui.view_types import (
     AppearanceValues, BatchEditDataValues, ChannelItem, ComputePreviewColumnItem, CurveEditStateValues, DataExportScopeValues, DatasetItem,
-    EditIssueTarget, ExportScope, FigureEditViewValues, FigureKey, GroupItem, GroupSchemeItem, LayerValues,
+    EditIssueTarget, ExportPlanValues, ExportScope, FigureEditViewValues, FigureKey, GroupItem, GroupSchemeItem, LayerValues,
     PreviewColumnItem, ResultItem,
 )
 
@@ -939,6 +940,52 @@ def test_dataset_catalog_folders_and_sample_actions_preserve_identity(app, monke
     assert "parent.csv" in panel._items[9].toolTip(0)
 
 
+def test_dataset_catalog_rename_targets_one_dataset(app, monkeypatch):
+    """F2 和菜单按稳定编号改名，样品、多选、空名及取消均不提交。"""
+    panel = catalog.DataSetList()
+    panel.set_datasets([
+        {"id": 4, "name": "Same.csv", "parent": None, "samples": [{"id": 0, "name": "Sample"}]},
+        {"id": 9, "name": "Same.csv", "parent": None},
+    ])
+    renamed: list[tuple[int, str]] = []
+    panel.rename_requested.connect(lambda dataset_id, name: renamed.append((dataset_id, name)))
+    tree = panel._tree
+    first, second = tree.topLevelItem(0), tree.topLevelItem(1)
+    assert first is not None and second is not None
+    opened: list[str] = []
+    value, accepted = "  First  ", True
+
+    def edit(dialog):
+        opened.append(dialog.textValue())
+        dialog.setTextValue(value)
+        return int(accepted)
+
+    monkeypatch.setattr(catalog.QInputDialog, "exec", edit)
+    panel.set_current(4)
+    QTest.keyClick(tree, Qt.Key.Key_F2)
+    menu = panel._dataset_menu(9)
+    rename = next(action for action in menu.actions() if action.text() == ui_text("catalog.rename_dataset"))
+    value = "Second"
+    rename.trigger()
+    assert renamed == [(4, "First"), (9, "Second")]
+    assert opened == ["Same.csv", "Same.csv"]
+
+    value = "   "
+    QTest.keyClick(tree, Qt.Key.Key_F2)
+    value, accepted = "Canceled", False
+    QTest.keyClick(tree, Qt.Key.Key_F2)
+    second.setSelected(True)
+    QTest.keyClick(tree, Qt.Key.Key_F2)
+    samples = first.child(0)
+    assert samples is not None
+    samples.setExpanded(True)
+    sample = samples.child(0)
+    assert sample is not None
+    tree.setCurrentItem(sample, 0, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+    QTest.keyClick(tree, Qt.Key.Key_F2)
+    assert len(opened) == 4 and renamed == [(4, "First"), (9, "Second")]
+
+
 def test_dataset_catalog_actions_keep_their_target(app, monkeypatch):
     """目录动作沿用操作触发时的目标编号。"""
     window = MainWindow()
@@ -1056,13 +1103,17 @@ def test_data_export_dialog_keeps_layout_and_checks_each_scope(app):
     visible: DataExportScopeValues = {"rows": 8, "columns": 2, "samples": 1,
                                      "issues": {"standard": {"csv": None, "xlsx": None}, "plain": {"csv": None, "xlsx": None}}}
     dialog.set_target("Runs", "dataset", {"all": all_scope, "visible": visible})
-    dialog.set_path("G:/exports/runs.csv")
+    dialog.set_location("G:/exports", "runs")
     assert dialog.values()["layout"] == "standard" and not dialog._submit.isEnabled()
     assert dialog._issue.text() == "Different titles"
     dialog._scope.set_value("visible")
     assert dialog._submit.isEnabled() and dialog._scope.currentData() == "visible"
     dialog._format.set_value("xlsx")
-    assert dialog.values()["path"] == "G:/exports/runs.xlsx" and dialog._path.text().endswith(".xlsx")
+    assert dialog.values()["name"] == "runs" and dialog._extension.text() == ".xlsx"
+    assert not dialog._path.text()
+    dialog.set_plan({"folder": "G:/exports", "files": [{"path": "runs.xlsx", "exists": False}],
+                     "new_folders": [], "issue": None})
+    assert Path(dialog._path.text()) == Path("G:/exports/runs.xlsx")
     dialog._scope.set_value("all")
     dialog._layout.set_value("plain")
     assert not dialog._submit.isEnabled() and dialog._issue.text() == "Excel limit"
@@ -1071,10 +1122,14 @@ def test_data_export_dialog_keeps_layout_and_checks_each_scope(app):
     requests = []
     dialog.export_requested.connect(requests.append)
     dialog.accept()
-    assert requests == [{"scope": "all", "layout": "plain", "format": "csv", "path": "G:/exports/runs.csv"}]
+    assert requests == [dialog.values()]
+    assert (requests[0]["scope"], requests[0]["name"], requests[0]["folder"]) == ("all", "runs", "G:/exports")
+    assert "path" not in requests[0]
     assert dialog.isVisible()
     dialog.set_target("Output", "output", {"all": all_scope})
-    assert dialog.values()["layout"] == "plain" and not dialog._scope.isEnabled()
+    assert dialog.values()["layout"] == "plain" and dialog._scope.isHidden() and not dialog._whole_scope.isHidden()
+    dialog.set_location("G:/exports", "relative")
+    assert (dialog.values()["folder"], dialog.values()["name"]) == ("G:/exports", "relative")
     dialog.set_busy(True)
     dialog.reject()
     assert dialog.isVisible() and not dialog._submit.isEnabled()
@@ -1082,33 +1137,103 @@ def test_data_export_dialog_keeps_layout_and_checks_each_scope(app):
     assert dialog._submit.isEnabled()
 
 
+def test_structured_export_preview_and_batch_folder_drafts(app):
+    """回填不触发预览，编辑清除旧路径错误，范围切换保留名称和目录设置。"""
+    dialog = ExportDialog()
+    requests = []
+    dialog.plan_requested.connect(requests.append)
+    dialog.set_target("B7 Trial")
+    dialog.set_batches([{"id": 7, "title": "B7 Trial", "folder_name": "Trial"}])
+    dialog.set_location("G:/exports", "Curve")
+    QTest.qWait(210)
+    assert requests == [] and not dialog._path.text()
+    dialog.set_plan({"folder": "G:/exports", "files": [], "new_folders": [], "issue": "Invalid folder"})
+    assert not dialog._submit.isEnabled() and not dialog._path.text()
+    dialog._folder.setText("G:/new")
+    assert dialog._submit.isEnabled()
+    QTest.qWait(230)
+    assert len(requests) == 1 and requests[0]["folder"] == "G:/new" and requests[0]["name"] == "Curve"
+    assert "path" not in requests[0]
+    resolved = "G:/" + "long-folder/" * 12 + "new"
+    plan: ExportPlanValues = {"folder": resolved, "files": [{"path": "Curve.png", "exists": True}],
+                              "new_folders": [], "issue": None}
+    dialog.set_plan(plan)
+    target = dialog._path.text()
+    assert Path(target) == Path(resolved) / "Curve.png"
+    assert dialog._path.cursorPosition() == len(target) and dialog._path.toolTip() == target
+    dialog.set_plan({**plan, "issue": "Target is a folder"})
+    assert not dialog._path.text() and not dialog._path.toolTip() and not dialog._submit.isEnabled()
+    dialog.set_plan(plan)
+    dialog._folder.clear()
+    assert not dialog._path.text() and not dialog._submit.isEnabled()
+    dialog._folder.setText("G:/new")
+    dialog._scope.set_value("batch")
+    assert dialog.values()["folder"] == "G:/exports" and dialog.values()["subfolders"] == {7: "Trial"}
+    dialog._subfolder_name.setText("Updated")
+    dialog._scope.set_value("figure")
+    assert dialog.values()["folder"] == "G:/new" and dialog.values()["name"] == "Curve"
+    dialog._scope.set_value("batch")
+    assert dialog.values()["subfolders"] == {7: "Updated"}
+
+    dialog.set_target("B7 + B8", scope="selected", count=2)
+    dialog.set_batches([{"id": 7, "title": "B7 Trial", "folder_name": "Trial"},
+                        {"id": 8, "title": "B8 Trial", "folder_name": "Trial"}])
+    dialog.set_location("G:/exports")
+    dialog._batch_names[8].setText("Other")
+    dialog._use_root.setChecked(True)
+    dialog._root_name.setText("Series")
+    dialog._prefix.setText("test-")
+    dialog._suffix.setText("-raw")
+    values = dialog.values()
+    assert (values["root"], values["prefix"], values["suffix"]) == ("Series", "test-", "-raw")
+    assert values["subfolders"] == {7: "Trial", 8: "Other"}
+    try:
+        for language in i18n.LANGUAGES:
+            i18n.set_language(language)
+            dialog.set_plan({"folder": "G:/exports", "files": [{"path": "Series/Trial/test-Curve-raw.png", "exists": True}],
+                             "new_folders": ["Series/Trial"], "issue": None})
+            item = dialog._preview.topLevelItem(0)
+            assert dialog._preview.topLevelItemCount() == 1 and item is not None
+            assert item.text(1) == ui_text("export.overwrite_mark")
+            assert ui_count("export.preview_count", 1) in dialog._plan_summary.text()
+    finally:
+        i18n.set_language(i18n.DEFAULT_LANGUAGE)
+    dialog.show()
+    dialog.resize(dialog.minimumSize())
+    app.processEvents()
+    assert dialog._batch_table.geometry().bottom() < dialog._affixes.geometry().top()
+
+
 def test_figure_export_dialog_scopes_formats_and_submission(app):
     """图形导出按后端限制格式，单图路径同步扩展名，各范围独立保留路径，成功关闭由接线控制。"""
     dialog = ExportDialog()
     dialog.set_target("Matplotlib", "matplotlib")
-    dialog.set_path("G:/exports/curve.png")
+    dialog.set_location("G:/exports", "curve.png")
     dialog.set_format("svg")
-    assert dialog._path.text() == "G:/exports/curve.svg"
-    dialog.set_path("G:/exports/batch", scope="batch")
+    assert dialog._extension.text() == ".svg" and dialog.values()["name"] == "curve"
+    dialog.set_location("G:/exports/batch", scope="batch")
     dialog._scope.set_value("batch")
     dialog.set_format("pdf")
-    assert dialog._path.text() == "G:/exports/batch"
+    assert dialog.values()["folder"] == "G:/exports/batch"
     dialog._scope.set_value("figure")
-    assert dialog._path.text() == "G:/exports/curve.pdf"
+    assert dialog._extension.text() == ".pdf" and dialog.values()["name"] == "curve"
     dialog.set_target("Plotly", "plotly")
-    dialog.set_path("G:/exports/pages.png")
-    assert dialog.values() == {"scope": "figure", "format": "html", "dpi": None, "path": "G:/exports/pages.html"}
+    dialog.set_location("G:/exports", "pages.png")
+    values = dialog.values()
+    assert (values["scope"], values["format"], values["dpi"], values["name"]) == ("figure", "html", None, "pages")
+    assert dialog._extension.text() == ".html" and values["folder"] == "G:/exports"
     assert dialog._format.count() == 1 and not dialog._dpi.isEnabled()
-    dialog.set_path("G:/exports/batch", scope="batch")
+    dialog.set_location("G:/exports/batch", scope="batch")
     dialog._scope.set_value("batch")
-    assert dialog.values()["path"] == "G:/exports/batch"
+    assert dialog.values()["folder"] == "G:/exports/batch"
     dialog._scope.set_value("figure")
-    assert dialog.values()["path"] == "G:/exports/pages.html"
+    assert (dialog.values()["folder"], dialog.values()["name"]) == ("G:/exports", "pages")
     dialog.set_target("Mixed", "mixed", scope="selected", count=3)
     assert dialog._scope.count() == 1 and "3" in dialog._scope.currentText()
     assert dialog._format.findData("html") == -1 and dialog._format.count() == 3
-    dialog.set_path("G:/exports")
-    assert dialog.values() == {"scope": "selected", "format": "png", "dpi": 300, "path": "G:/exports"}
+    dialog.set_location("G:/exports")
+    values = dialog.values()
+    assert (values["scope"], values["format"], values["dpi"], values["folder"]) == ("selected", "png", 300, "G:/exports")
     dialog.set_format("svg")
     assert dialog.values()["dpi"] is None
     dialog.show()
@@ -1122,24 +1247,25 @@ def test_figure_export_dialog_scopes_formats_and_submission(app):
     dialog.close()
     assert len(emitted) == 1 and dialog.isVisible()
     dialog.set_busy(False)
-    assert dialog._submit.isEnabled() and dialog.values()["path"] == "G:/exports"
+    assert dialog._submit.isEnabled() and dialog.values()["folder"] == "G:/exports"
     dialog.done(QDialog.DialogCode.Accepted)
     assert not dialog.isVisible()
 
 
 def test_figure_export_browse_and_overwrite_confirmation(app, monkeypatch):
-    """文件浏览不重复询问覆盖，确认框默认否并保留原始文件名。"""
+    """目录浏览保留文件名，统一覆盖确认默认否。"""
     dialog = ExportDialog()
+    dialog.set_location("G:/previous", "curve")
     calls = []
 
-    def choose(*args, **kwargs):
-        calls.append(kwargs["options"])
-        return "G:/exports/curve.png", "PNG (*.png)"
+    def choose(_parent, _title, folder):
+        calls.append(folder)
+        return "G:/exports"
 
-    monkeypatch.setattr(QFileDialog, "getSaveFileName", choose)
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", choose)
     dialog._browse()
-    assert calls == [QFileDialog.Option.DontConfirmOverwrite]
-    assert dialog.values()["path"] == "G:/exports/curve.png"
+    assert calls == ["G:/previous"]
+    assert (dialog.values()["folder"], dialog.values()["name"]) == ("G:/exports", "curve")
     confirm = False
 
     def exec_message(box):
@@ -1154,11 +1280,11 @@ def test_figure_export_browse_and_overwrite_confirmation(app, monkeypatch):
     assert not dialog.confirm_overwrite(3, "A&B.png")
     confirm = True
     assert dialog.confirm_overwrite(3, "A&B.png")
-    assert dialog.values()["path"] == "G:/exports/curve.png"
+    assert (dialog.values()["folder"], dialog.values()["name"]) == ("G:/exports", "curve")
 
 
 def test_result_tree_distinguishes_export_scope_and_window_state(app, monkeypatch):
-    """图形操作能区分单图与整批，以及窗口的三种显示状态。"""
+    """图形操作区分单图与整批，双击批次只切换展开状态，回车打开整批。"""
     panel = ResultTree()
     panel.set_results([{
         "id": 1, "dataset": 1, "title": "Plotly",
@@ -1221,9 +1347,17 @@ def test_result_tree_distinguishes_export_scope_and_window_state(app, monkeypatc
     panel.open_many_requested.connect(lambda keys: opens.append(("batch", keys)))
     panel.edit_batch_requested.connect(lambda batch_id: opens.append(("edit", batch_id)))
     panel.open_requested.connect(lambda batch_id, key: opens.append(("figure", (batch_id, key))))
+    batch.setExpanded(True)
     tree.itemDoubleClicked.emit(batch, 0)
+    assert not batch.isExpanded() and opens == []
+    tree.itemDoubleClicked.emit(batch, 0)
+    assert batch.isExpanded() and opens == []
     tree.itemDoubleClicked.emit(visible, 0)
-    assert opens == [("batch", [(1, None), (1, 0), (1, 1)]), ("edit", 1), ("figure", (1, 0))]
+    assert opens == [("figure", (1, 0))]
+    tree.clearSelection()
+    tree.setCurrentItem(batch)
+    QTest.keyClick(tree, Qt.Key.Key_Return)
+    assert opens == [("figure", (1, 0)), ("batch", [(1, None), (1, 0), (1, 1)])]
     assert not tree.expandsOnDoubleClick()
     from plotlib_gui.panels.edit_dialogs import FigurePageDialog
 
@@ -1552,6 +1686,73 @@ def test_result_multiselect_mixed_targets_and_batch_confirmation(app, monkeypatc
     menu = panel._result_menu([(2, None)])
     next(action for action in menu.actions() if action.text() == ui_text("result.close_window")).trigger()
     assert closed[-1] == [(2, None)]
+
+
+def test_result_catalog_rename_remove_and_restore(app, monkeypatch):
+    """改名保留图键，Plotly 全部页以 None 标识。混选删除区分整组和单图，恢复按批次提交。"""
+    panel = ResultTree()
+    results: list[ResultItem] = [
+        {"id": 7, "title": "B7 Runs", "dataset": 1, "dataset_name": "Runs", "custom_name": "Trial",
+         "removed_count": 2, "figures": [
+             {"key": 4, "title": "Alias", "default_title": "Default", "custom_name": "Alias",
+              "window_state": "closed", "active": False},
+             {"key": 5, "title": "Other", "window_state": "closed", "active": False},
+         ]},
+        {"id": 2, "title": "B2 Plotly", "dataset": 1, "figures": [
+            {"key": None, "title": "All pages", "default_title": "All pages",
+             "window_state": "closed", "active": False},
+        ]},
+    ]
+    panel.set_results(results)
+    tree = panel._tree
+    root = panel._rows[(7,)]
+    assert root.data(0, catalog._BATCH_DISPLAY_ROLE)[1] == "Trial"
+    assert "Runs" in root.toolTip(0)
+    renamed, deleted, restored, prompts = [], [], [], []
+    panel.rename_batch_requested.connect(lambda *values: renamed.append(values))
+    panel.rename_figure_requested.connect(lambda *values: renamed.append(values))
+    panel.delete_figures_requested.connect(deleted.append)
+    panel.restore_figures_requested.connect(restored.append)
+    calls, names = [], iter(("New batch", "  ", "Overview", "  "))
+
+    def rename(dialog):
+        entry = dialog.findChild(QLineEdit)
+        assert entry is not None
+        calls.append((dialog.textValue(), entry.placeholderText()))
+        dialog.setTextValue(next(names))
+        return 1
+
+    monkeypatch.setattr(catalog.QInputDialog, "exec", rename)
+    tree.setCurrentItem(root, 0, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+    QTest.keyClick(tree, Qt.Key.Key_F2)
+    menu = panel._result_menu([(7, 4)])
+    next(action for action in menu.actions() if action.text() == ui_text("result.rename")).trigger()
+    menu = panel._result_menu([(2, None)])
+    next(action for action in menu.actions() if action.text() == ui_text("result.rename")).trigger()
+    assert renamed == [(7, "New batch"), (7, 4, None), (2, None, "Overview")]
+
+    results[1]["figures"][0].update(title="Overview", custom_name="Overview")
+    panel.set_results(results)
+    root, plotly = panel._rows[(7,)], panel._rows[(2, None)]
+    figure = panel._rows[(7, 4)]
+    tree.setCurrentItem(plotly, 0, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+    QTest.keyClick(tree, Qt.Key.Key_F2)
+    assert [value for value, _ in calls] == ["Trial", "Alias", "", "Overview"]
+    assert [placeholder for _, placeholder in calls[-2:]] == ["All pages", "All pages"]
+    assert renamed[-1] == (2, None, None) and len(renamed) == 4
+
+    monkeypatch.setattr(catalog, "_confirmed_removal", lambda dialog: prompts.append((dialog.text(), dialog.informativeText())) or True)
+    figure.setSelected(True)
+    QTest.keyClick(tree, Qt.Key.Key_Delete)
+    assert deleted == [[(7, 4), (2, None)]]
+    assert ui_text("result.delete_target_batch", title="B2 Plotly") in prompts[-1][0]
+    assert ui_text("result.delete_target_figure", batch="B7 Runs", title="Alias") in prompts[-1][0]
+    root.setSelected(True)
+    QTest.keyClick(tree, Qt.Key.Key_Delete)
+    assert deleted[-1] == [(7, 4), (7, 5), (2, None)]
+    menu = panel._result_menu([(7,)])
+    next(action for action in menu.actions() if action.text() == ui_text("result.restore_removed", count=2)).trigger()
+    assert restored == [7]
 
 
 def test_figure_window_context_menu_and_zoom_share_active_window(app, monkeypatch):

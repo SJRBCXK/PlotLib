@@ -197,7 +197,7 @@ def test_plotly_views_refresh_after_top_level_state_change(area, monkeypatch):
     网页视图换成替身：要测的是图窗管理的逻辑；离屏平台上改过顶层窗口状态、再销毁真实网页视图，Chromium 会间歇让进程中止
     （真实 Windows 平台反复验证不会）。真实网页的加载见 test_window_content_follows_backend。
     """
-    monkeypatch.setattr(FigureWindows, '_web_view', lambda self, window_id, title, figure, initial_page=None: RecordingView(title))
+    monkeypatch.setattr(FigureWindows, '_web_view', lambda self, opened, title, figure, initial_page=None: RecordingView(title))
     figures = FigureWindows(area)
     titles = ['first', 'second', 'hidden', 'minimized']
     for batch_id, title in enumerate(titles, start=1):
@@ -282,7 +282,7 @@ def test_windows_relay_edits_and_swap_content(area, monkeypatch, eis_dataset):
     from plotlib_gui.i18n import ui_text
     from plotlib_gui.panels.figure_window import FigureWindow
 
-    monkeypatch.setattr(FigureWindows, '_web_view', lambda self, window_id, title, figure, initial_page=None: RecordingView(title))
+    monkeypatch.setattr(FigureWindows, '_web_view', lambda self, opened, title, figure, initial_page=None: RecordingView(title))
     figures = FigureWindows(area)
     edits, pages = [], []
     figures.edit_requested.connect(edits.append)
@@ -459,7 +459,7 @@ def test_update_follows_page_kind_and_initial_page(area, monkeypatch, eis_datase
 
     received = []
 
-    def record(self, window_id, title, figure, initial_page=None):
+    def record(self, opened, title, figure, initial_page=None):
         received.append(initial_page)
         return RecordingView(title)
 

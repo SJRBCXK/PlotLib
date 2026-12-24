@@ -676,7 +676,7 @@ class EditDatasetDialog(QDialog):
         self._state = None
         self._result = None
         self._editing = False
-        self._source.set_full_text(title)
+        self.set_base_name(title)
         self._processing_visible = False
         self._left.hide()
         self._processing.setChecked(False)
@@ -694,6 +694,10 @@ class EditDatasetDialog(QDialog):
         self._processing.setChecked(visible)
         self._processing.setToolTip(ui_text("editdataset.workbench_hide_processing" if visible else "editdataset.workbench_processing"))
         self._sync_buttons()
+
+    def set_base_name(self, name: str):
+        """只刷新数据集名称，保留当前工作表、选区和未提交编辑。"""
+        self._source.set_full_text(name)
 
     def _request_processing(self):
         if self._processing_visible:
@@ -717,7 +721,7 @@ class EditDatasetDialog(QDialog):
     def set_draft(self, state: EditDraftState, result: EditResultValues):
         """同步同一草稿状态与结果；界面锁定时切回轻量只读投影。"""
         self._state, self._result = state, result
-        self._source.set_full_text(state["base"]["name"])
+        self.set_base_name(state["base"]["name"])
         self._editing = state["locked"]
         if not self._editing:
             self._editor.set_preview(result)
@@ -741,7 +745,8 @@ class EditDatasetDialog(QDialog):
 
     def set_table(self, table: TableData):
         """进入界面解锁状态，以完整表格支持可见列的局部编辑。"""
-        self._editor.set_table(table)
+        table_type = self._state["table_type"] if self._state is not None else "dataset"
+        self._editor.set_table(table, table_type=table_type)
         self._editing = True
         if self._select_edit_context:
             self._editor.select_context(editing=True)

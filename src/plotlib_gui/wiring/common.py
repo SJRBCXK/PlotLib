@@ -1,11 +1,10 @@
 """接线协调器共用的基类、错误反馈和显示数据辅助函数。
 
 `WiringPart` 提供共享的会话与主窗口引用，以及目录状态、操作反馈的更新方法。
-数值预览读取、分组方案名称、图窗标题和编辑章节等公共规则集中在本模块，供各协调器及应用层使用。
+数值预览读取、分组方案名称和编辑章节等公共规则集中在本模块，供各协调器及应用层使用。
 """
 
 import traceback
-from typing import cast
 
 from PySide6.QtCore import QObject
 from PySide6.QtWidgets import QDialog
@@ -23,8 +22,8 @@ from plotlib_gui.panels.data_views import CellReader
 from plotlib_gui.panels.feedback import ErrorDialog
 from plotlib_gui.records import Batch
 from plotlib_gui.session import Session
-from plotlib_gui.view_types import FigureKey, PageMismatchValues, PreviewColumnItem
-from plotlib_gui.views import dataset_options, figure_titles, group_scheme_items, preview_column_items, sample_items
+from plotlib_gui.view_types import PageMismatchValues, PreviewColumnItem
+from plotlib_gui.views import dataset_options, group_scheme_items, preview_column_items, sample_items
 
 
 type PlotForm = CurvePlotForm | BarPlotForm
@@ -153,23 +152,10 @@ def bring_up(dialog: QDialog) -> None:
     dialog.activateWindow()
 
 
-def page_titles(batch: Batch) -> dict[int | str, str]:
-    """一批里每张图的名字 ``{图键: 名}``（样品名、组名；没有名字时用图键），给选页框和冲突确认框用。"""
-    return {key: drawn.spec.name or str(key) for key, drawn in batch.figures.items()}
-
-
 def page_mismatch(batch: Batch) -> PageMismatchValues | None:
     """「全部页」的过时提示：单图修改让累积合成失败的页和设置，没有时为 None。"""
     mismatch = batch.page_mismatch
     return None if mismatch is None else {'pages': list(mismatch.pages), 'fields': list(mismatch.fields)}
-
-
-def window_title(batch: Batch, key: FigureKey) -> str:
-    """
-    图窗标题（只放图名，批号徽标由图窗管理按批次另给）：目录里列出的条目用目录的名字，Plotly 打开的独立页用页名。
-    """
-    titles = figure_titles(batch)
-    return titles[key] if key in titles else page_titles(batch)[cast(int | str, key)]
 
 
 # 图窗右键「定位编辑」可直达的大类（单图编辑窗口的页签），按图的种类给；翻页结果要先选页，不给

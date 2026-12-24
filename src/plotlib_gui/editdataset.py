@@ -476,7 +476,7 @@ class DatasetDraft:
         entry = session.entry(dataset_id)
         self._session = session
         self.base_id = dataset_id
-        self.base_name = entry.name
+        self._base_name = entry.name       # 底数据集删掉以后用
         self.base = anchored(entry.dataset)
         self._history: list[EditStep] = []
         self._position = 0
@@ -484,6 +484,14 @@ class DatasetDraft:
         self._editing: TableData | None = None          # 表格编辑开始时交出去的表；None 表示没在编辑
 
     # ── 状态 ──
+    @property
+    def base_name(self) -> str:
+        """底数据集现在的名字；已经删掉时用最后一次读到的名字。"""
+        entry = self._session.datasets.get(self.base_id)
+        if entry is not None:
+            self._base_name = entry.name
+        return self._base_name
+
     @property
     def history(self) -> tuple[EditStep, ...]:
         """全部步骤，按时间排列，包含可重做的部分。"""

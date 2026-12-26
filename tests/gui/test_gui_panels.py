@@ -361,6 +361,9 @@ def test_single_figure_appearance_splits_ticks_without_changing_payload(app):
             ui_text("appearance.tick_settings"), ui_text("appearance.minor_tick_settings"),
         ]
         assert form._sections.count() == page_count
+        if batch_fields:                                        # 取行上限会截掉数据，提示里说清楚也影响柱状图汇总
+            limit = form._fields["overall"]["plotrange"]
+            assert limit.toolTip() == limit.accessibleDescription() == ui_text("appearance.point_limit_hint")
         assert [form._sections.item(row).text() for row in range(4, page_count)] == expected
         form.set_values(settings)
         ticks = form.values().get("ticks", {})

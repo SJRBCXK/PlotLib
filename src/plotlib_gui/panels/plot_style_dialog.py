@@ -131,11 +131,14 @@ class AppearanceForm(QWidget):
         columns: list[_Column] = [(ui_text("appearance.text_and_color") if batch_fields else ui_text("appearance.general"), fonts)]
         if batch_fields:
             fonts.append(("cmap", ui_text("appearance.sample_color"), self._choice((name, name) for name in COLORMAPS)))
+            row_limit = IntegerField(ui_text("appearance.all_points"))
+            row_limit.setToolTip(plain_tooltip(ui_text("appearance.point_limit_hint")))
+            row_limit.setAccessibleDescription(ui_text("appearance.point_limit_hint"))
             columns.append((ui_text("appearance.size_and_data"), [
                 ("fig_width", ui_text("appearance.figure_width"), self._fig_width),
                 ("fig_height", ui_text("appearance.figure_height"), self._fig_height),
                 ("dpi", "DPI", NumberField(ui_text("common.default"))),
-                ("plotrange", ui_text("appearance.point_limit"), IntegerField(ui_text("appearance.all_points"))),
+                ("plotrange", ui_text("appearance.point_limit"), row_limit),
             ]))
         self._add_page(ui_text("appearance.general"), "overall", *columns)
         self._line_markers: LineMarkerFields | None = None

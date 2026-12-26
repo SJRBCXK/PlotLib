@@ -17,12 +17,12 @@
 
 | 主题号 | 说明 | 状态 | 首帖 |
 | --- | --- | --- | --- |
-| `2026-12-10-plotrange-layer` | `plotrange` 归哪一层：批次、分组、图成员还是视图变换；起始点和取数范围怎么结合 | 12-11 [用户定稿](threads/2026-12-11.md#plotrange-layer-decision)，L42 已暂停；只剩前端改外观对话框的文案，现在仍是「前 N 个数据点」（[12-26 核对](threads/2026-12-26.md#old-topics-check)） | [12-10 后端提议](threads/2026-12-10.md#plotrange-layer-question) |
 
 ## 已结束的主题
 
 | 主题号 | 说明 | 结束 | 首帖 | 末帖 |
 | --- | --- | --- | --- | --- |
+| `2026-12-10-plotrange-layer` | `plotrange` 的分层定稿：批次给默认行数，单图成员可以例外；外观对话框文案改成「只取前 N 行」；视图变换归内核计划 L42（暂停） | 12-26 | [12-10 后端提议](threads/2026-12-10.md#plotrange-layer-question) | [文案交付并结项](threads/2026-12-26.md#plotrange-text) |
 | `2026-12-23-gui-interaction-refine` | Plotly 画布右键菜单、编组工作台的默认勾选与连续编组；双击行为后来由 D45 更新 | 12-26 | [12-23 交付](threads/2026-12-23.md#gui-interaction-refine-delivery) | [用户验收结项](threads/2026-12-26.md#gui-interaction-refine-closeout) |
 | `2026-12-26-peaks-window-placement` | 寻峰与拟合窗口整个开在主窗口所在的屏幕内，标题栏能拖动，几个窗口互相错开 | 12-26 | [12-26 第三方修复单](threads/2026-12-26.md#peaks-window-placement) | [结项](threads/2026-12-26.md#peaks-window-placement-closeout) |
 | `2026-12-25-catalog-blank-click` | 点数据集目录空白处不再取消当前数据集，分组页写明所属数据集；菜单「另存为」带上默认位置（D51） | 12-26 | [12-25 后端提议](threads/2026-12-25.md#catalog-blank-click) | [用户验收结项](threads/2026-12-26.md#d51-closeout) |

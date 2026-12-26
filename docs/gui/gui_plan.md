@@ -4,10 +4,9 @@
 
 **当前状态（2026-12-26）** 计划内主线已完成。[D05 正式导出](#d05)、[D02 工程读写](#d02)和 [D51 目录交互与另存路径](#d51)均已验收。[寻峰窗口初始定位](gui_log/2026-12-26.md#peaks-window-placement)也已通过双屏复验并结项。
 
-**下一项** 暂无新增排期。[往来索引](../collab/threads.md#进行中的主题)仍跟踪两项收尾。
+[外观页取数说明](gui_log/2026-12-26.md#plotrange-text)已更新为「只取前 N 行」，提示中说明该范围同样适用于柱状图汇总。[Plotly 右键菜单和编组工作台勾选交互](../collab/threads/2026-12-26.md#gui-interaction-refine-closeout)已通过用户实机验收。
 
-- 前端按 [取数范围定稿](../collab/threads/2026-12-11.md#plotrange-layer-decision)调整外观页文案，说明取前 N 行也会影响柱状图汇总。
-- [交互补修](../collab/threads/2026-12-23.md#gui-interaction-refine-accepted)已通过第三方复验，待用户确认 Plotly 画布右键菜单和空分组方案默认不勾选样品。
+**下一项** 本轮收尾已完成，暂无新增排期。
 
 **阶段回顾** 已接通数据导入、重排、收集、预览和统一编组工作台。
 绘图和图窗支持 Matplotlib 与 Plotly，R1～R7 已通过第三方复验。

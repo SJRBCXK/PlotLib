@@ -7,6 +7,7 @@
 import gc
 import os
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
@@ -17,7 +18,7 @@ import numpy as np
 import pytest
 
 pytest.importorskip('PySide6')
-from PySide6.QtCore import QEvent, QObject, Qt, QTimer
+from PySide6.QtCore import QEvent, QObject, QPoint, Qt, QTimer
 from PySide6.QtGui import QTextDocument
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
@@ -27,15 +28,17 @@ from PySide6.QtWidgets import (
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 
 from plotlib import PlotlibError, to_table
+from plotlib.i18n import tr
 from plotlib_gui import i18n, wiring as wiring_module
 from plotlib_gui.app import create_application, install_error_hook
-from plotlib_gui.editdataset import DatasetDraft
+from plotlib_gui.editdataset import DatasetDraft, display_step
 from plotlib_gui.figure_windows import WINDOW_LIMIT
 from plotlib_gui.forms import bar_request, compute_request, curve_request, edit_step
 from plotlib_gui.i18n import ui_count, ui_text
 from plotlib_gui.main_window import MainWindow
 from plotlib_gui.panels.bar_plot_form import BarPlotForm
 from plotlib_gui.panels.collect import CollectWizard
+from plotlib_gui.panels.combine import CombineDialog
 from plotlib_gui.panels.compute import ComputeDialog
 from plotlib_gui.panels.curve_plot_form import CurvePlotForm
 from plotlib_gui.panels.editdataset import EditDatasetDialog
@@ -44,14 +47,15 @@ from plotlib_gui.panels.onset import OnsetDialog
 from plotlib_gui.panels.reorder import GroupWorkbenchDialog, ReorderDialog
 from plotlib_gui.records import DerivedSource
 from plotlib_gui.requests import ComputeRequest, CurveRequest, OperationStep, PerSampleValues
-from plotlib_gui.view_types import ComputeFormValues, EditFormValues
+from plotlib_gui.view_types import ComputeFormValues, EditFormValues, FormulaRows
 from plotlib_gui.session import Session
 from plotlib_gui.theme.qt_theme import ElidedLabel
 from plotlib_gui.views import (compute_channel_items, compute_operation_items, compute_preview_values,
                                edit_draft_state, edit_operation_items, edit_result_values, edit_step_summary,
                                edit_table_error_values, formula_check_values, formula_rows_check_values,
                                onset_diagnosis_values,
-                               point_source_items, preview_column_items, sample_items, workbench_table_values)
+                               point_source_items, preview_column_items, sample_items, workbench_table_values,
+                               x_overview_values)
 from plotlib_gui.wiring import Wiring
 from plotlib_gui.wiring.common import describe
 from plotlib_prep import CollectConfig
@@ -75,10 +79,11 @@ def app():
 @pytest.fixture
 def workbench(monkeypatch, app):
     """
-    主窗口接上新 Session。编组工作台的「放弃修改？」默认答「放弃」：离屏没人点，真实弹窗会一直等着。
+    主窗口接上新 Session。编组工作台的「放弃修改？」和工程的「保存修改吗？」默认答「放弃」：离屏没人点，真实弹窗会一直等着。
     *monkeypatch* 排在 *app* 前面，收尾关窗时替身仍然有效；要核对询问的测试自己再换替身。
     """
     monkeypatch.setattr(GroupWorkbenchDialog, 'confirm_discard', lambda self: True)
+    monkeypatch.setattr(MainWindow, 'confirm_project_close', lambda self, name: 'discard')
     session = Session()
     window = MainWindow()
     Wiring(session, window)     # 不留引用：Wiring 挂在主窗口下，靠窗口活着
@@ -252,6 +257,31 @@ def test_same_name_datasets_are_told_apart(workbench, tmp_path):
                  if dataset_ids <= {c.itemData(i) for i in range(c.count())})
     labels = {combo.itemData(i): combo.itemText(i) for i in range(combo.count())}
     assert [labels[dataset_id] for dataset_id in session.datasets] == ["data.csv · A", "data.csv · B"]
+
+
+def test_group_page_names_the_current_dataset(workbench, tmp_path):
+    """分组页写明是哪个数据集的分组：切换、改名后跟着变，没有方案的派生数据集也写；点目录空白处不变；目录空了就不写。"""
+    session, window = workbench
+    window.open_data_requested.emit(data_file(tmp_path, 'a.csv'), 4)
+    add_groups(session, 1, {'A': {'num': [0]}})
+    child = session.derive_dataset(1, [1, 0], name='子集')
+    tree, page = window.dataset_list._tree, window.group_list
+
+    def shown() -> tuple[str, int]:
+        return page._dataset_name._full_text, len(page._scheme_groups)
+
+    def click(position):
+        QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, position)
+    assert shown() == ('a.csv', 1)
+    session.rename_dataset(1, '改名.csv')
+    assert shown() == ('改名.csv', 1)
+    click(QPoint(60, tree.viewport().height() - 6))
+    assert shown() == ('改名.csv', 1) and window.dataset_list.current_id() == 1
+    click(tree.visualItemRect(window.dataset_list._items[child]).center())
+    assert shown() == ('子集', 0) and '子集' in page._empty.text()
+    session.delete_dataset(child)
+    session.delete_dataset(1)
+    assert shown() == ('', 0)
 
 
 def test_group_workbench_keeps_its_dataset(workbench, tmp_path):
@@ -1154,7 +1184,10 @@ def test_compute_dialog_checks_previews_and_creates(workbench, tmp_path, monkeyp
     # 即时检查：回填原文和检查结果
     dialog.formula_check_requested.emit(1, [2, 0], 'c1 ^ 2')
     assert given['set_formula_check'][-1][0] == ('c1 ^ 2', formula_check_values(dataset, [2, 0], 'c1 ^ 2'))
-    rows, outputs = [('base', 'first(c1)'), ('d', 'c1 - base')], ['d', 'base']
+    dialog.formula_check_requested.emit(1, None, 'c1 - s0.c1')          # 这个窗口只能算单个样品
+    assert given['set_formula_check'][-1][0][1]['diagnostic']['key'] == 'error.formula.scope_sample'
+    rows: FormulaRows = [('base', 'first(c1)'), ('d', 'c1 - base')]
+    outputs = ['d', 'base']
     dialog.formula_rows_check_requested.emit(1, [2, 0], rows, outputs)
     assert given['set_formula_rows_check'][-1][0] == (rows, outputs,
                                                       formula_rows_check_values(dataset, [2, 0], rows, outputs))
@@ -1182,7 +1215,8 @@ def test_compute_dialog_checks_previews_and_creates(workbench, tmp_path, monkeyp
     child = session.entry(2)
     assert (child.name, child.source) == (
         'a.csv (Formula: (1 / c0))',
-        DerivedSource(parent_id=1, description='Formula: (1 / c0)', compute=compute_request(multiline)))
+        DerivedSource(parent_id=1, description='Formula: (1 / c0)',
+                      compute=replace(compute_request(multiline), scope='sample')))
     assert open_dialogs(window, ComputeDialog) == [] and window.dataset_list.current_id() == 2
     assert shown[-1] == ui_text('status.computed', name=child.name)
     normalize = {**values, 'step': {'kind': 'operation', 'name': 'normalize', 'channels': [1, 2], 'x': None,
@@ -1205,6 +1239,195 @@ def test_compute_dialog_checks_previews_and_creates(workbench, tmp_path, monkeyp
     session.delete_dataset(1)
     assert [given_dialog._dataset_id for given_dialog in open_dialogs(window, ComputeDialog)] == [2]
 
+
+
+def test_combine_dialogs_show_formula_and_convert_to_steps(workbench, tmp_path, monkeypatch):
+    """「分组计算」「样品间计算」两个菜单入口随当前数据集启停。窗口随草稿显示实际要算的公式，不能算时就地说明、不弹窗；
+    试算标出没编组的样品，创建后登记子数据集并关窗。「转成步骤」在本窗口切到公式页，算出的结果相同，只算编了组的样品；
+    别的窗口才支持的写法就地说明。X 概况打开窗口就有，跟着范围和核对开关更新；范围和核对跟着草稿一起算。
+    组成员变了，开着的窗口换上新成员、要重新试算，已选的通道和方法留着；只改样式时草稿和试算不动。"""
+    session, window = workbench
+    monkeypatch.setattr(i18n, '_language', 'en')
+    actions = [window._actions[name] for name in ('compute_among', 'compute_group')]
+    assert not any(action.isEnabled() for action in actions)
+    window.combine_requested.emit('group')                      # 没有数据集：不打开
+    assert open_dialogs(window, CombineDialog) == []
+    t = np.arange(6.)
+    samples = {f'S{i}': np.column_stack([t + 10 * (i == 3), (i + 1) * t, t]).tolist() for i in range(5)}
+    # 通道 1 的最大值是 5、10…25；样品 3 的 X 整体晚 10
+    path = write_samples_file(tmp_path / 'a.csv', ['t(s)', 'V(V)', 'I(A)'], samples)
+    window.open_data_requested.emit(str(path), 4)
+    config = {'A': {'num': [1, 0]}, 'B': {'num': [2, 3]}}       # 样品 4 没编组
+    session.add_scheme(1, config=config, scheme_name=lambda n: 'P')
+    assert all(action.isEnabled() for action in actions)
+
+    overviews: list = []
+    set_overview = CombineDialog.set_x_overview
+    monkeypatch.setattr(CombineDialog, 'set_x_overview', lambda self, values, overview: (
+        overviews.append((values, overview)), set_overview(self, values, overview)))
+    actions[1].trigger()
+    [group] = open_dialogs(window, CombineDialog)
+    values, overview = overviews[-1]                            # 还没选通道就能看；不核对 X 时只看行数
+    assert overview == x_overview_values(session, values) and values['group_scheme'] == 'P'
+    assert [(s['group'], s['id'], s['group_matches']) for s in overview['samples']] == [
+        ('A', 1, True), ('A', 0, True), ('B', 2, True), ('B', 3, True)]
+    group._range.check.setChecked(True)
+    assert overviews[-1][1]['samples'][3]['group_difference'] == 10 and not overviews[-1][1]['group_matches']
+    group._channels.set_selected([1])
+    group._within.method.set_value('pair')                      # 曲线相减：X 差 10，核对时不能算
+    assert group._steps is None and tr('formula.owner_sample', sample=3) in group._expression.toPlainText()
+    group._range.tolerance.set_number(10)
+    assert group._steps is not None
+    group._range.kind.set_value('x')                            # 限定 X ≤ 5：样品 3 没有数据
+    group._range._bounds['x'].stop.set_number(5)
+    assert overviews[-1][1]['samples'][3]['rows'] == 0 and group._steps is None
+    assert ui_text('error.session.range_empty', samples='3') in group._expression.toPlainText()
+    group._range.kind.set_value('index')                        # 只用前 4 行：最大值是 3、6、9、12
+    group._range._bounds['index'].stop.set_number(3)
+    group._value.set_value('max')
+                                                                # 组内第 1 个减第 0 个：3 - 6，12 - 9
+    group._between_enabled.setChecked(True)
+    group._between.method.set_value('summary')
+    group._between.stats.set_selected(['min', 'max'])
+    assert group._steps is not None and group._steps[1] == ['between_min', 'between_max']
+    assert 'g.s1.value - g.s0.value' in group._expression.toPlainText()
+    group._preview_button.click()
+    assert group._omitted.toolTip().startswith('4 ·')
+
+    group._create_button.click()
+    assert session.entry(2).name.startswith(ui_text('compute.source_grouped'))
+    window.dataset_list.set_current(1)
+    actions[1].trigger()
+    [group] = open_dialogs(window, CombineDialog)
+    group._channels.set_selected([1])
+    group._value.set_value('max')
+    group._range.kind.set_value('index')
+    group._range._bounds['index'].stop.set_number(3)
+    group._within.method.set_value('pair')
+    group._between_enabled.setChecked(True)
+    group._between.method.set_value('summary')
+    group._between.stats.set_selected(['min', 'max'])
+    group._steps_button.click()
+    assert group._mode.currentIndex() == 1 and group._check is not None and group._check['ok']
+    group._preview_button.click()
+    group._create_button.click()
+    assert open_dialogs(window, CombineDialog) == open_dialogs(window, ErrorDialog) == []
+    assert list(session.datasets) == [1, 2, 3]
+    for dataset_id in (2, 3):
+        assert session.entry(dataset_id).dataset.data.tolist() == [[-3., 3.]], dataset_id
+    source = session.entry(3).source
+    assert isinstance(source, DerivedSource) and source.compute is not None and source.compute.scope == 'group'
+
+    # 样品间：每个样品减参考样品，结果留在各样品里，分组方案也带上；通道同时是 X 时就地说明
+    window.dataset_list.set_current(1)
+    actions[0].trigger()
+    [among] = open_dialogs(window, CombineDialog)
+    given = []
+    with monkeypatch.context() as patch:
+        patch.setattr(among, 'set_channels', given.append)              # 样品范围变了：回填这些样品共有的通道
+        among.scope_changed.emit(1, [2, 0])
+        among.scope_changed.emit(1, [])
+    assert given == [compute_channel_items(session.entry(1).dataset, [2, 0]), []]
+    monkeypatch.setattr(i18n, '_language', 'en')
+    among._channels.set_selected([1])
+    among._among.method.set_value('reference')
+    among._among.members['reference'].set_value(2)
+    among._x.set_value(1)
+    assert among._steps is None and tr('combine.x_in_channels', channel=1) in among._expression.toPlainText()
+    among._x.set_value(0)
+    among._preview_button.click()
+    among._create_button.click()
+    child = session.entry(4)
+    assert child.dataset.num_samples == 5 and list(child.schemes) == ['P']
+    assert child.dataset.data[5, child.dataset.column_positions[(4, 3)]] == 25. - 15.
+    assert open_dialogs(window, ErrorDialog) == []
+
+    # 方案变化：只改样式时草稿不动；成员变了就换上新成员
+    window.dataset_list.set_current(1)
+    actions[1].trigger()
+    actions[1].trigger()
+    group, formula = open_dialogs(window, CombineDialog)
+    formula._mode.setCurrentIndex(1)
+    group._channels.set_selected([1])
+    group._value.set_value('mean')
+    group._preview_button.click()
+    formula.set_formula_rows([('d', 'max(g.s1.c1)', 'group')])
+    assert formula._check is not None and formula._check['ok']
+    formula.set_formula_rows([('d', 'max(s0.c1)')])             # 分组窗口不能直接写样品号
+    assert formula._check is not None and formula._check['diagnostic'] is not None
+    assert formula._check['diagnostic']['key'] == 'error.formula.scope_group'
+    formula.set_formula_rows([('d', 'max(g.s1.c1)', 'group')])
+    styled = {name: {**options, 'color': 'red'} for name, options in config.items()}
+    session.replace_groups(1, styled, base=session.entry(1).schemes['P'].to_config(), scheme='P')
+    assert group._channels.selected() == {1} and group._create_button.isEnabled()
+    short = {'A': {'num': [1]}}
+    session.replace_groups(1, short, base=session.entry(1).schemes['P'].to_config(), scheme='P')
+    assert [item['num'] for item in group._schemes['P']] == [[1]] and not group._create_button.isEnabled()
+    assert group._channels.selected() == {1} and group._value.currentData() == 'mean'
+    assert formula._check is not None and formula._check['diagnostic'] is not None
+    assert formula._check['diagnostic']['key'] == 'formula.path_member'
+    session.delete_dataset(1)
+    assert open_dialogs(window, CombineDialog) == []
+
+
+def test_advanced_formula_mixes_every_scope(workbench, tmp_path):
+    """「高级公式」入口随当前数据集启停，没有分组方案也能算；未选方案时次序函数按样品排序，不受已有方案覆盖范围的影响。
+    选了方案后样品号、组内次序和三种层混着用，创建后登记子数据集；方案变了要重新检查，样品范围变了就换通道。"""
+    session, window = workbench
+    action = window._actions['compute_advanced']
+    action.trigger()
+    assert not action.isEnabled() and open_dialogs(window, CombineDialog) == []
+    t = np.arange(6.)
+    samples = {f'S{i}': np.column_stack([t, (i + 1) * t]).tolist() for i in range(4)}       # 最大值 5、10、15、20
+    window.open_data_requested.emit(str(write_samples_file(tmp_path / 'a.csv', ['t(s)', 'V(V)'], samples)), 3)
+    assert action.isEnabled()
+
+    def opened() -> CombineDialog:
+        window.dataset_list.set_current(1)
+        action.trigger()
+        [dialog] = open_dialogs(window, CombineDialog)
+        return dialog
+
+    def results(dataset_id: int, channel: int) -> list[float]:
+        data = session.entry(dataset_id).dataset
+        return [data.data[0, data.column_positions[s, channel]] for s in range(4)]
+    dialog = opened()                                           # 没有方案：样品号和「全部」照样能用
+    dialog.set_formula_rows([('p', 'max(c1) - max(s0.c1)', 'sample'), ('m', 'max(p)', 'all')], outputs=['m'])
+    assert dialog._check is not None and dialog._check['ok']
+    dialog._preview_button.click()
+    dialog._create_button.click()
+    assert session.entry(2).dataset.data.tolist() == [[15]]     # 「全部」的结果只有一个数
+
+    session.add_scheme(1, config={'A': {'num': [2, 0]}, 'B': {'num': [1]}}, scheme_name=lambda n: 'P')     # 样品 3 没编组
+    dialog = opened()
+    assert dialog._scheme.currentData() is None
+    dialog.set_formula_rows([('p', 'max(c1)'), ('d', 'p - previous(p)')], outputs=['d'])
+    assert dialog._check is not None and dialog._check['ok']
+    dialog._preview_button.click()
+    dialog._create_button.click()
+    np.testing.assert_array_equal(results(3, 2), [np.nan, 5, 5, 5])
+
+    dialog = opened()
+    rows: FormulaRows = [('p', 'max(c1) - max(s1.c1)', 'sample'), ('d', 'g.s0.p - g0.s1.p', 'group'), ('top', 'max(d)', 'all')]
+    dialog.set_formula_rows(rows, outputs=['top'])
+    assert dialog._check is not None and not dialog._check['ok']            # 用到组，还没选方案
+    dialog._scheme.set_value('P')
+    assert dialog._check is not None and dialog._check['ok']
+    dialog._preview_button.click()
+    assert dialog._create_button.isEnabled()
+    short = {'A': {'num': [2]}, 'B': {'num': [1]}}
+    session.replace_groups(1, short, base=session.entry(1).schemes['P'].to_config(), scheme='P')
+    assert not dialog._create_button.isEnabled() and not dialog._check['ok']
+    dialog.set_formula_rows([rows[0], ('d', 'g.s0.p', 'group'), rows[2]], outputs=['top'])
+    dialog._formula_samples.set_selected([1, 2])
+    dialog._preview_button.click()
+    dialog._create_button.click()
+    source = session.entry(4).source
+    assert isinstance(source, DerivedSource) and source.compute is not None and source.compute.scope is None
+    assert session.entry(4).dataset.data.tolist() == [[5]]
+    dialog = opened()
+    session.delete_dataset(1)
+    assert open_dialogs(window, CombineDialog) == open_dialogs(window, ErrorDialog) == []
 
 
 def onset_file(tmp_path, name):
@@ -1861,7 +2084,8 @@ def test_dataset_bench_drafts_edits_and_saves(workbench, tmp_path, monkeypatch):
     assert child.name == ui_text('editdataset.dataset_name', name='a.csv')
     assert isinstance(child.source, DerivedSource)
     assert ((child.source.parent_id, child.source.description, child.source.edits)
-            == (1, ui_text('editdataset.source_description'), expected.steps))
+            == (1, ui_text('editdataset.source_description'),
+                tuple(display_step(step) for step in expected.steps)))
     np.testing.assert_array_equal(child.dataset.data, expected.current.data)
     assert open_dialogs(window, EditDatasetDialog) == [] and window.dataset_list.current_id() == 2
     assert shown[-1] == ui_text('status.dataset_edited', name=child.name)
@@ -2389,3 +2613,80 @@ def test_workbench_output_table_flow(workbench, tmp_path, monkeypatch):
     bench.save_requested.emit()
     assert not open_dialogs(window, EditDatasetDialog) and list(session.datasets) == [1, 2, 3]
     assert session.entry(3).dataset.units[::3] == ['time'] * 3
+
+
+def test_peak_window_results_become_child_datasets(workbench, tmp_path):
+    """验证整表与按组寻峰的结果登记、分组继承、父数据集删除后的回传和退出确认。"""
+    from plotlib_peaks import results as peak_results
+    from plotlib_peaks.panels import OutputDialog
+
+    session, window = workbench
+    t = np.linspace(0, 100, 201)
+    peaks = {f'S{i}': np.column_stack([t, (i + 1) * np.exp(-(t - 40 - i) ** 2 / 18)]).tolist() for i in range(2)}
+    session.load(write_samples_file(tmp_path / 'peaks.csv', ['t(s)', 'V(V)'], peaks), 3)
+    add_groups(session, 1, {'A': {'num': [0]}, 'B': {'num': [1]}})
+    wiring = window.findChild(wiring_module.peaks.PeaksWiring)
+    wiring.open_current()                           # 还没有选中数据集
+    assert not wiring._windows
+    assert not window._actions['peaks'].isEnabled()
+    wiring._make_current(1)
+    assert window._actions['peaks'].isEnabled()
+    window._actions['peaks'].trigger()
+    [peak_window] = wiring._windows
+    assert window.screen().availableGeometry().contains(peak_window.frameGeometry())
+    peak_window.open_output()
+    dialog = peak_window.findChild(OutputDialog)
+    for check in dialog._kinds.values():
+        check.setChecked(True)
+    dialog._send.click()
+    assert list(session.datasets) == [1, 2, 3, 4] and window.dataset_list.current_id() == 4
+    table, trend, curves = (session.entry(number) for number in (2, 3, 4))
+    assert table.source == DerivedSource(parent_id=1, description=f"{ui_text('compute.source_peaks')} · 测量 · V(V) · 各峰两脚连线")
+    assert [len(entry.schemes) for entry in (table, trend, curves)] == [1, 0, 1]
+    assert table.dataset.data[0, table.dataset.column_positions[1, 2]] == pytest.approx(2, rel=0.02)
+    assert curves.dataset.data.shape[0] == 201 and trend.dataset.names[0] == 'P1'
+
+    [scheme] = session.entry(1).schemes
+    wiring._make_current(1)
+    rows = window.group_list._scheme_tree
+    rows.setCurrentItem(rows.topLevelItem(0).child(1))          # B 组
+    menu = window.group_list._scheme_menu()
+    next(action for action in menu.actions() if action.text() == ui_text('peaks.action')).trigger()
+    only = wiring._windows[-1]
+    assert only.document.samples == (1,)
+    wiring._register(1, only.document.dataset.father_idx, peak_results.result(only.document, 'curves'))
+    curves = session.entry(5)
+    assert curves.dataset.father_idx[:3] == [2, 3, -1] and list(curves.schemes[scheme].to_config()) == ['B']
+    only.close()
+    session.delete_dataset(5)
+
+    session.delete_dataset(1)
+    peak_window.add_peak(80.0)
+    asked = []
+    peak_window._ask = lambda key, details='': asked.append(key) or False
+    window.close()
+    assert asked == ['window.discard'] and window.isVisible()
+    second = wiring.open_peaks(4)                   # 前一个答应了、后一个不关：两个都留着，下次照样问
+    second.add_peak(80.0)
+    second._ask = lambda key, details='': False
+    peak_window._ask = lambda key, details='': asked.append(key) or True
+    window.close()
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert window.isVisible() and wiring._windows == [peak_window, second] and peak_window.isVisible()
+    peak_window._ask = lambda key, details='': asked.append(key) or False
+    window.close()
+    assert len(asked) == 3
+    second.document.mark_exported()
+    second.close()
+    peak_window.open_output()
+    peak_window.findChildren(OutputDialog)[-1]._send.click()
+    assert list(session.datasets) == [2, 3, 4, 6] and session.entry(6).source.parent_id == 1
+    window.close()
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert not window.isVisible() and not wiring._windows
+
+    single = write_samples_file(tmp_path / 'single.csv', ['V(V)'], {'S0': [[1.0], [2.0]]})
+    wiring.open_peaks(session.load(single, 2))
+    [error] = open_dialogs(window, ErrorDialog) or window.findChildren(ErrorDialog)
+    error.close()
+    assert not wiring._windows

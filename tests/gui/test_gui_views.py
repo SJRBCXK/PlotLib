@@ -6,26 +6,31 @@
 """
 
 from math import isnan
+from typing import Any
 
 import numpy as np
 
 from conftest import add_groups, write_samples_file
+from plotlib.combine import combine_methods
 from plotlib.compute import operations
 from plotlib.dataset import DataSet
 from plotlib.plan import sample_name
 from plotlib.errors import PlotlibTypeError, PlotlibValueError
 from plotlib.operators import onset_details
+from plotlib_gui import session as session_module
 from plotlib_gui.errors import DesktopValueError
 from plotlib_gui.records import DatasetEntry, DerivedSource, FileSource, OnsetPreview
-from plotlib_gui.requests import (BarRequest, ComputeRequest, CurveRequest, FormulaRowsStep, FormulaStep,
-                                  OperationStep, PerSampleValues, PointOffsets)
+from plotlib_gui.requests import (BarRequest, CombineStep, ComputeRequest, CurveRequest, FormulaRowsStep, FormulaStep,
+                                  OperationStep, PerSampleValues, PointOffsets, ValueRange)
 from plotlib_gui.session import Session
-from plotlib_gui.view_types import WindowState
-from plotlib_gui.views import (WindowKey, channel_items, compute_channel_items, compute_operation_items,
-                               compute_preview_values, dataset_items, dataset_options, formula_check_values,
+from plotlib_gui.view_types import ComputeX, FormulaRows, WindowState
+from plotlib_gui.views import (WindowKey, channel_items, combine_method_items, compute_channel_items,
+                               compute_operation_items, compute_preview_values, dataset_items, dataset_options,
+                               formula_check_values,
                                formula_rows_check_values, group_items, group_options, group_planner,
+                               layered_check_values,
                                onset_diagnosis_error_values, onset_diagnosis_values, point_source_items,
-                               preview_column_items, result_items, sample_items)
+                               preview_column_items, result_items, sample_items, x_overview_values)
 
 UNITS = ["t(s)", "V(V)", "I(A)"]       # 通道 0、1、2
 
@@ -90,6 +95,18 @@ def test_dataset_items_describe_how_derived_datasets_were_computed():
     formula = session.compute_dataset(ComputeRequest(parent, None, FormulaStep('y - first(y)', each=(1, 2)), title=''))
     rows = session.compute_dataset(ComputeRequest(parent, None, FormulaRowsStep(
         (('base', 'first(c1)'), ('d', 'c1 - base')), ('d',))))
+    session.add_scheme(parent, config={'g': {'num': [1, 0]}})
+    layered = session.compute_dataset(ComputeRequest(parent, None, FormulaRowsStep(
+        (('p', 'max(y)'), ('d', 'g.s1.p - g.s0.p', 'group'), ('top', 'max(d)', 'all')), ('top',), each=(1,)),
+        group_scheme='分组方案 1'))
+    pair = ('pair', (('compare', 1), ('reference', 0), ('how', 'change')))
+    grouped = session.compute_dataset(ComputeRequest(parent, None, CombineStep((1, 2), within=pair), x='index',
+                                                     group_scheme='分组方案 1'))
+    among = session.compute_dataset(ComputeRequest(parent, None, CombineStep((1,), 'max', among=pair)))
+    cut = session.compute_dataset(ComputeRequest(parent, None, FormulaRowsStep((('m', 's0.c1', 'all'),), ('m',)), x=0,
+                                                 range=ValueRange('index', None, 1), x_tolerance=0.5, scope='among'))
+    part = session.compute_dataset(ComputeRequest(parent, None, CombineStep((1,), 'max', among=pair),
+                                                  range=ValueRange('y', -100, 100)))
     crop_head = ['来源：r', '计算：数据裁剪', '通道：c1、c2（X：c0）', 'X 范围：0 ～ 不限']
     expected = {
         by_points: crop_head + ['偏移量：「起点」的 c1', '输出 X 减去偏移量：是'],
@@ -102,6 +119,17 @@ def test_dataset_items_describe_how_derived_datasets_were_computed():
         automatic: ['来源：r', '计算：重采样', '通道：c2（X：序号）', '步长：自动'],
         formula: ['来源：r', '公式：y - first(y)', '套用通道：c1、c2', '标题：无'],
         rows: ['来源：r', '分行公式（输出 d）：', '  base = first(c1)', '  d = c1 - base'],
+        layered: ['来源：r', '分行公式（输出 top）：', '  p = max(y)', '  d = g.s1.p - g.s0.p（每组）', '  top = max(d)（全部）',
+                  '套用通道：c1', '分组方案：分组方案 1'],
+        grouped: ['来源：r', '分组计算', '分行公式（输出 within_change）：',
+                  '  within_change = (g.s1.y - g.s0.y) / g.s0.y * 100（每组）', '套用通道：c1、c2', 'X：序号',
+                  '分组方案：分组方案 1'],
+        among: ['来源：r', '样品间计算', '分行公式（输出 among_change）：', '  value = max(y)',
+                '  among_change = (s1.value - s0.value) / s0.value * 100（全部）', '套用通道：c1'],
+        cut: ['来源：r', '分行公式（输出 m）：', '  m = s0.c1（全部）', 'X：c0', '范围：行序号 ≤ 1', 'X 核对：允许相差 0.5'],
+        part: ['来源：r', '样品间计算', '分行公式（输出 among_change）：', '  part = where(-100 <= y <= 100, y, nan)',
+               '  value = max(part)', '  among_change = (s1.value - s0.value) / s0.value * 100（全部）', '套用通道：c1',
+               '范围：Y -100 ～ 100'],
     }
 
     def hover():
@@ -164,6 +192,21 @@ def test_group_views_pass_members_and_known_styles(tmp_path):
     for name, expected in cases:
         assert group_options(groups, name) == expected, name
     assert group_items(groups) == [{'name': name, **expected} for name, expected in cases]
+
+
+def test_dataset_source_from_unknown_compute(tmp_path):
+    """来源里的计算名、方法名不认识时（来自别的版本），这一行写登记时的说明，参数照列，别的条目不受影响。"""
+    session = Session()
+    parent = load(session, tmp_path, 'r.csv', 2)
+    session.rename_dataset(parent, 'r')
+    steps = (OperationStep('future', channels=(1,), x=0, params=(('depth', 3),)),
+             CombineStep((1,), value='curve', among=('future', ())))
+    for number, step in enumerate(steps, start=2):
+        session.datasets[number] = DatasetEntry(number, 'd', session.entry(parent).dataset, {}, DerivedSource(
+            parent, '计算：新算法', compute=ComputeRequest(parent, None, step)))
+    sources = [item.get('source', '').split('\n') for item in dataset_items(session)]
+    assert sources[1:] == [['来源：r', '计算：新算法', '通道：c1（X：c0）', 'depth：3'],
+                           ['来源：r', '计算：新算法', '套用通道：c1']]
 
 
 def test_group_scheme_items_follow_scheme_order(tmp_path):
@@ -394,9 +437,11 @@ def test_formula_check_values_report_errors_as_data():
     写对时给用到的通道、各样品缺的通道、自动标题（用到数据集里没有的通道、或用了 y 时没有）和是否用了 y。"""
     uneven = uneven_dataset()
     assert formula_check_values(uneven, None, 'c1 / max(c1)') == {
-        'ok': True, 'diagnostic': None, 'channels': [1], 'missing': [], 'default_title': 'V / max(V)', 'uses_y': False}
+        'ok': True, 'diagnostic': None, 'channels': [1], 'missing': [], 'default_title': 'V / max(V)', 'uses_y': False,
+        'layered': False, 'uses_groups': False}
     assert formula_check_values(uneven, None, 'y / c0') == {      # 标题要看套用的通道，这里给不出
-        'ok': True, 'diagnostic': None, 'channels': [0], 'missing': [], 'default_title': None, 'uses_y': True}
+        'ok': True, 'diagnostic': None, 'channels': [0], 'missing': [], 'default_title': None, 'uses_y': True,
+        'layered': False, 'uses_groups': False}
     caret = formula_check_values(uneven, None, 'c1 ^ 2')
     assert caret['diagnostic'] is not None
     assert (caret['ok'], caret['diagnostic']['key'], caret['diagnostic']['start'], caret['diagnostic']['end']) == (
@@ -408,7 +453,7 @@ def test_formula_check_values_report_errors_as_data():
                                    'start': None, 'end': None, 'row': None, 'field': 'expression'}
     assert formula_check_values(uneven, None, 'c2 + c1') == {
         'ok': False, 'diagnostic': None, 'channels': [1, 2], 'missing': [{'id': 0, 'name': 'A', 'channels': [2]}],
-        'default_title': 'I + V', 'uses_y': False}
+        'default_title': 'I + V', 'uses_y': False, 'layered': False, 'uses_groups': False}
     assert formula_check_values(uneven, [1], 'c2 + c1')['ok']                         # 只选 B：不缺
     assert not formula_check_values(uneven, [], 'c1')['ok']                           # 一个样品也没选：不能算
     assert formula_check_values(uneven, None, 'c9')['default_title'] is None
@@ -419,10 +464,10 @@ def test_formula_rows_check_values_locate_rows_and_boxes():
     写错时诊断带行（从 1 起，输出栏为 None）和框，位置是那个框里的偏移，整个框都有问题时为 None；
     不对应某个框的错误（如行太多）不带行和框。"""
     uneven = uneven_dataset()
-    rows = [('ｂａｓｅ', 'first(c1)'), ('d', 'c2 - base')]
+    rows: FormulaRows = [('ｂａｓｅ', 'first(c1)'), ('d', 'c2 - base')]
     assert formula_rows_check_values(uneven, None, rows, ['d']) == {
         'ok': False, 'diagnostic': None, 'channels': [1, 2], 'missing': [{'id': 0, 'name': 'A', 'channels': [2]}],
-        'default_title': 'd', 'uses_y': False, 'variables': ['base', 'd']}
+        'default_title': 'd', 'uses_y': False, 'layered': False, 'uses_groups': False, 'variables': ['base', 'd']}
     assert formula_rows_check_values(uneven, [1], rows, ['d', 'base'])['ok']           # 只选 B：不缺
     assert formula_rows_check_values(uneven, [1], rows, ['d', 'base'])['default_title'] is None   # 几个输出
     assert formula_rows_check_values(uneven, None, [('d', 'y - c0')], ['d']).get('uses_y')
@@ -443,6 +488,138 @@ def test_formula_rows_check_values_locate_rows_and_boxes():
                               'field': box}, formula
     many = formula_rows_check_values(uneven, None, [(f'v{i}', 'c1') for i in range(33)], ['v0'])['diagnostic']
     assert many is not None and set(many) == {'key', 'message', 'start', 'end'} and many['key'] == 'formula.too_many_rows'
+
+
+def test_layered_check_values_report_what_cannot_run(monkeypatch):
+    """分层检查：能算时给出是否用到别的样品、分组和 y；写错、样品或组内位置不存在、没选方案、缺通道、X 不一致都放进诊断，
+    能定位的带行和范围。只要引用到的样品有那个通道就能算。只有一行、没有变量名时按单式检查。
+    数据多时先算开头几行，那里算不了的用完整数据再确认，不误报。"""
+    session = Session()
+    dataset = DataSet()
+    for sample, (rows, channels) in enumerate([(4, 3), (4, 3), (4, 2), (3, 2)]):    # 样品 0、1 多一个通道 2，样品 3 短一行
+        x = np.arange(float(rows)) + (sample == 2)                                      # 样品 2 的 X 错开 1
+        block = np.column_stack([x] * channels)
+        dataset.expandata(DataSet().form_array(block, [f'S{sample}'] * channels, ['t', 'V', 'I'][:channels], sample,
+                                               repeat_times=channels))
+    session.datasets[1] = DatasetEntry(1, 'a', dataset, {}, FileSource('a', 2))
+    session.add_scheme(1, config={'A': {'num': [0, 1]}, 'B': {'num': [2]}}, scheme_name=lambda n: '方案')
+
+    def run_check(samples, rows, outputs, x, scheme, *, span=None, tolerance=None, scope: Any = 'group'):
+        return layered_check_values(session, {
+            'dataset': 1, 'samples': samples, 'rows': rows, 'outputs': outputs, 'x': x, 'group_scheme': scheme,
+            'range': span, 'x_tolerance': tolerance, 'scope': scope})         # scope 为 None 是不限制写法
+
+    typical = [('p', 'max(y)'), ('m', 'mean(p)', 'group'), ('top', 'max(m)', 'all')]
+    cases = [   # (样品, 各行, 输出, X, 方案, 错误键, 行, 起, 止)
+        (None, typical, ['top'], 'index', '方案', None, None, None, None),
+        (None, [('v', 'max(s0.c2) - max(s1.c1)', 'all')], ['v'], None, None, None, None, None, None),     # 样品 2、3 没有通道 2
+        ([0, 1], [('', 'c1 - s0.c1')], [], 0, None, None, None, None, None),
+        (None, typical, ['top'], None, None, 'error.session.compute_scheme_required', None, None, None),
+        (None, [('d', 'max(g.s1.c1)', 'group')], ['d'], None, '方案', 'formula.path_member', 1, 4, 11),
+        ([0, 1], [('a', '1'), ('d', 'max(s3.c1) + a')], ['d'], None, None, 'formula.path_sample', 2, 4, 9),
+        ([0, 2], [('d', 'c1 - s0.c1')], ['d'], 0, None, 'formula.x_mismatch', None, None, None),
+        ([0, 2], [('d', 'c1 - s0.c1')], ['d'], None, None, 'formula.x_needed', None, None, None),
+        (None, [('d', 'g.c1', 'all')], ['d'], None, '方案', 'formula.path_own_group', 1, 0, 4),
+    ]
+    for limit in (10 ** 6, 0):                          # 第二遍：先算开头几行
+        monkeypatch.setattr(session_module, '_CHECK_VALUES', limit)
+        for samples, rows, outputs, x, scheme, key, row, start, end in cases:
+            check = run_check(samples, rows, outputs, x, scheme, tolerance=0, scope=None)
+            diagnostic = check['diagnostic']
+            assert check['ok'] == (key is None) and check['missing'] == [], (rows, diagnostic)
+            if key is None:
+                assert diagnostic is None and check.get('layered'), rows
+            else:
+                assert diagnostic is not None and diagnostic['key'] == key, (rows, diagnostic)
+                assert (diagnostic.get('row'), diagnostic['start'], diagnostic['end']) == (row, start, end), rows
+    lacking = run_check(None, [('d', 's2.c2 - 1')], ['d'], 0, None, scope=None)
+    assert not lacking['ok'] and lacking['diagnostic'] is not None
+    check = run_check(None, typical, ['top'], 'index', '方案')
+    assert (check.get('uses_groups'), check.get('uses_y'), check.get('variables')) == (True, True, ['p', 'm', 'top'])
+    assert not run_check([], [('', 's0.c1 - s0.c1')], [], 0, None, scope=None)['ok']      # 一个样品也没选
+    plain = run_check(None, [('d', 'c2')], ['d'], 'index', None, scope=None)             # 没用到别的样品
+    assert plain == formula_rows_check_values(dataset, None, [('d', 'c2')], ['d']) and plain['missing']
+
+    # 不核对 X 时只要行数相同；限定范围后首尾不齐的也能算；范围里没有数据时指出样品
+    shifted: FormulaRows = [('v', 'max(s0.c1 - s2.c1)', 'all')]
+    uneven: FormulaRows = [('v', 'max(s0.c1 - s3.c1)', 'all')]
+    assert run_check([0, 2], shifted, ['v'], 0, None, scope=None)['ok']
+    for span, key in ((None, 'formula.x_mismatch'), ({'by': 'index', 'low': None, 'high': 2}, None),
+                      ({'by': 'x', 'low': 1, 'high': 2}, None), ({'by': 'x', 'low': None, 'high': None}, 'formula.x_mismatch'),
+                      ({'by': 'x', 'low': 3, 'high': None}, 'error.session.range_empty'),
+                      ({'by': 'y', 'low': 0, 'high': 1}, 'error.session.range_y_formula')):
+        diagnostic = run_check(None, uneven, ['v'], 0, None, span=span, tolerance=0, scope='among')['diagnostic']
+        assert (None if diagnostic is None else diagnostic['key']) == key, span
+
+    # 公式的写法按所在窗口限制，指出是哪一处；分组窗口只算编了组的样品
+    scopes: list = [   # (窗口, 各行, 错误键, 行, 起, 止)
+        ('sample', [('v', 'c1 - s0.c1')], 'error.formula.scope_sample', 1, 5, 10),
+        ('sample', [('v', 'c1'), ('m', 'max(v)', 'all')], 'error.formula.scope_sample_layer', 2, None, None),
+        ('among', [('v', 'max(s0.c1) + max(g1.s0.c1)')], 'error.formula.scope_among', 1, 17, 25),
+        ('among', [('v', 'max(c1)', 'group')], 'error.formula.scope_among_layer', 1, None, None),
+        ('group', [('a', 'max(g0.s0.c1)'), ('v', 'a - max(s0.c1)')], 'error.formula.scope_group', 2, 8, 13),
+        ('sample', [('v', 'c1')], None, None, None, None),
+        ('among', [('v', 'max(s0.c1)', 'all')], None, None, None, None),
+        ('group', [('v', 'max(c2)', 'group'), ('m', 'max(v)', 'all')], 'compute.channel_not_selected', None, None, None),
+        ('group', [('v', 'max(c1)', 'group'), ('m', 'max(v)', 'all')], None, None, None, None),
+    ]
+    for scope, rows, key, row, start, end in scopes:
+        diagnostic = run_check(None, rows, [rows[-1][0]], 0, '方案', scope=scope)['diagnostic']
+        found = None if diagnostic is None else (diagnostic['key'], diagnostic.get('row'), diagnostic['start'],
+                                                 diagnostic['end'])
+        assert found == (None if key is None else (key, row, start, end)), (scope, rows)
+    single = formula_check_values(dataset, None, 's0.c1', 'sample')['diagnostic']
+    assert single is not None and (single['key'], single.get('row')) == ('error.formula.scope_sample', None)
+
+    # 开头几行算不了时不直接下结论，用完整数据再算一次
+    def too_short(dataset, rows):
+        raise ValueError(rows)
+
+    monkeypatch.setattr(session_module, '_first_rows', too_short)
+    assert run_check([0, 1], [('', 'c1 - s0.c1')], [], 0, None, scope=None)['ok']
+    assert combine_method_items()[1] == {'name': 'pair', 'per_member': False, 'parameters': [
+        {'name': 'compare', 'type': 'member', 'choices': []}, {'name': 'reference', 'type': 'member', 'choices': []},
+        {'name': 'how', 'type': 'choice', 'choices': ['diff', 'ratio', 'change']}]}
+    assert [item['name'] for item in combine_method_items()] == list(combine_methods())
+
+
+def test_x_overview_values_show_whether_samples_line_up():
+    """计算前的 X 概况：各样品裁切后的行数、X 范围、点间隔，和第一个样品、本组第一个样品差多少，按当前设置能不能逐行算，
+    以及共有的一段。不核对时只看行数；没有点的样品行数为 0；按分组看时按组列，没编组的不列。"""
+    session = Session()
+    dataset = DataSet()
+    for sample, (start, rows) in enumerate([(0.0, 11), (0.0, 13), (0.5, 11), (0.5, 11), (90.0, 3)]):
+        x = start + np.arange(rows) * 0.5
+        dataset.expandata(DataSet().form_array(np.column_stack([x, x]), [f'S{sample}'] * 2, ['t', 'V'], sample,
+                                               repeat_times=2))
+    session.datasets[1] = DatasetEntry(1, 'a', dataset, {}, FileSource('a', 2))
+    session.add_scheme(1, config={'A': {'num': [3, 2]}, 'B': {'num': [0, 1]}}, scheme_name=lambda n: '方案')
+
+    def overview(samples=None, *, x: ComputeX = 0, span=None, tolerance=None, scheme=None):
+        return x_overview_values(session, {'dataset': 1, 'samples': samples, 'x': x, 'range': span,
+                                           'x_tolerance': tolerance, 'group_scheme': scheme})
+
+    plain = overview([0, 1, 2])
+    assert plain['samples'][1] == {'id': 1, 'name': 'S1', 'group': None, 'rows': 13, 'low': 0.0, 'high': 6.0, 'step': 0.5,
+                                   'difference': None, 'matches': False, 'group_difference': None, 'group_matches': None}
+    assert [(s['difference'], s['matches']) for s in plain['samples']] == [(0.0, True), (None, False), (0.5, True)]
+    assert (plain['matches'], plain['group_matches'], plain['common']) == (False, None, [0.5, 5.0])
+    for tolerance, fits in ((0, False), (0.4, False), (0.5, True), (None, True)):
+        assert overview([0, 2], tolerance=tolerance)['matches'] == fits, tolerance
+
+    cut = overview([0, 1, 2], span={'by': 'x', 'low': 0.5, 'high': 5}, tolerance=0)         # 裁到共有的一段就对得上
+    assert cut['matches'] and [s['rows'] for s in cut['samples']] == [10, 10, 10]
+    empty = overview(span={'by': 'x', 'low': None, 'high': 10})
+    assert (empty['samples'][4]['rows'], empty['samples'][4]['low'], empty['samples'][4]['matches']) == (0, None, False)
+    assert empty['common'] is None and not empty['matches']
+    by_row = overview([0, 2], x='index', tolerance=0)
+    assert by_row['matches'] and by_row['samples'][1]['high'] == 10
+
+    grouped = overview(tolerance=0, scheme='方案')
+    assert [(s['group'], s['id'], s['matches'], s['group_matches'], s['group_difference']) for s in grouped['samples']] == [
+        ('A', 3, True, True, 0.0), ('A', 2, True, True, 0.0), ('B', 0, False, True, 0.0), ('B', 1, False, False, None)]
+    assert (grouped['matches'], grouped['group_matches']) == (False, False)
+    assert overview([3, 2, 0], tolerance=0, scheme='方案')['group_matches'] is True
 
 
 def test_compute_preview_values_mark_results_and_padding(tmp_path):
@@ -548,6 +725,13 @@ def test_compute_preview_values_group_input_gaps_by_sample():
         {'id': 0, 'name': 'A', 'channels': [{'channel': 1, 'count': 3}, {'channel': 2, 'count': 1}]},
         {'id': 1, 'name': 'B', 'channels': [{'channel': 2, 'count': 1}]}]
     assert shown(FormulaStep('c0 + 1')) == []
+    # 每组一个样品时，结果的样品 0 是组名，缺测的样品名仍从父数据集取
+    session.add_scheme(dataset_id, config={'组': {'num': [1, 0]}})
+    grouped = ComputeRequest(dataset_id, None, CombineStep((1,), 'max', within=('summary', (('stats', ('mean',)),))),
+                             group_scheme='分组方案 1')
+    values = compute_preview_values(session.preview_compute(grouped))
+    assert values.get('gaps') == [{'id': 0, 'name': 'A', 'channels': [{'channel': 1, 'count': 3}]}]
+    assert [column.get('sample_name') for column in values['columns']] == ['组']
 
 
 def step_dataset(shift: float = 0.0) -> DataSet:

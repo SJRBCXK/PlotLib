@@ -4,7 +4,7 @@
 > 格式（2026-12-04 用户定，主题 `2026-12-04-plans-tidy`）：一张主表按「提出」日期往下接，新事项只加在末尾，做完不挪位置，只改状态、填完成日期；编号稳定不重用（库 `L`、桌面程序 `D`）；「排期」列是两份计划共用的全局执行序号，没排期的写「—」。长内容放正文，完成后原文归档到当日执行记录。
 > 用词按 `glossary.md`：样品（一次测量）、通道（样品内的列）、分组（若干样品的集合）。
 
-**当前状态（2026-12-24）**：plotlib 2.0.0。排期 6（L46、D06、D03）、L47、L48 于 12-08 完成。12-10 用户插入的信号分析做完：[L50](#l50) 滤波、[L51](#l51) 起始点检测、[L53](#l53) 按行序号计算，界面是前端 D36、D37；[L52](#l52) 周期分析暂缓。12-11 定了 `plotrange` 的分层（见 [L42 详情](#l42)）。12-15 第三方做了[接口与路线分析](../reviews/2026-12-15/2026-12-15_api_and_roadmap_analysis.md)，用户选路线 B：L42 暂停、L43 取消，新增 L54～L56。排期 7（[L58](#l58)、[L59](#l59)、[L60](#l60)、[L54](#l54)、[L61](#l61)）12-18 完成。排期 8 [L62](#l62) 数据集处理层 P0～P3 和排期 9 数据集工作台（前端 [D40](../gui/gui_plan.md#d40)，后端做接线）12-20 经第三方全栈复验、用户实机验收，前后端过渡接口已清理；L62 的第二期拆出为 [L63](#l63)，用户定先补、排期 10，同日经第三方全栈复验、用户实机验收后结项（前端为 D42）。12-22 插入排期 10.75 的 [L64](#l64) 公式支持科学常数，当天完成并验收。12-23 排期 11 的 [L55](#l55)、[L56](#l56) 数据写出与统一保存，当天完成并验收；新登记 [L65](kernel_log/2026-12-24.md#l65-details)。12-24 排期 13 开工，L65、图形导出和数据导出同日做完并验收，排期 13 完成；同日插入排期 13.5 的 D45，做完并验收。最近一次全量测试（12-24）：库、预处理和工具 720 项，桌面程序（含接线）251 项通过，pyright 0 错误，Sphinx 0 警告。
+**当前状态（2026-12-25）**：plotlib 2.0.0。排期 6（L46、D06、D03）、L47、L48 于 12-08 完成。12-10 用户插入的信号分析做完：[L50](#l50) 滤波、[L51](#l51) 起始点检测、[L53](#l53) 按行序号计算，界面是前端 D36、D37；[L52](#l52) 周期分析暂缓。12-11 定了 `plotrange` 的分层（见 [L42 详情](#l42)）。12-15 第三方做了[接口与路线分析](../reviews/2026-12-15/2026-12-15_api_and_roadmap_analysis.md)，用户选路线 B：L42 暂停、L43 取消，新增 L54～L56。排期 7（[L58](#l58)、[L59](#l59)、[L60](#l60)、[L54](#l54)、[L61](#l61)）12-18 完成。排期 8 [L62](#l62) 数据集处理层 P0～P3 和排期 9 数据集工作台（前端 [D40](../gui/gui_plan.md#d40)，后端做接线）12-20 经第三方全栈复验、用户实机验收，前后端过渡接口已清理；L62 的第二期拆出为 [L63](#l63)，用户定先补、排期 10，同日经第三方全栈复验、用户实机验收后结项（前端为 D42）。12-22 插入排期 10.75 的 [L64](#l64) 公式支持科学常数，当天完成并验收。12-23 排期 11 的 [L55](#l55)、[L56](#l56) 数据写出与统一保存，当天完成并验收；新登记 [L65](kernel_log/2026-12-24.md#l65-details)。12-24 排期 13 开工，L65、图形导出和数据导出同日做完并验收，排期 13 完成；同日插入排期 13.5 的 D45，做完并验收。12-25 插入排期 13.75 的 [L66](#l66) 分层公式与分组计算，以及排期 13.8 的 [L68](#l68) 遍历与相邻比较，都在当天完成并验收。排期 13.9 的 [L67](#l67) 寻峰与拟合程序、排期 13.95 的 [L49](#l49) 高级公式也在 12-25 完成并验收。排期 14 的 D02 工程文件同日完成并验收，主线排期全部做完。最近一次全量测试（12-25）：1083 项通过，pyright 0 错误，Sphinx 0 警告。
 
 **下一项**：
 
@@ -16,7 +16,12 @@
 - 排期 12.5 ✅（12-23）：接线层按业务拆成 `wiring/`（[记录](../gui/gui_log/2026-12-23.md#wiring-split)）。
 - 排期 13 ✅（12-24）：D05 图形和数据的正式导出、D09 中文显示、L65 中文混数学式（[结项记录](../gui/gui_log/2026-12-24.md#d05-closeout)、[结项帖](../collab/threads/2026-12-24.md#d05-closeout)）。
 - 排期 13.5 ✅（12-24）：前端 D45 导出交互优化与图形目录重命名，后端归并了图窗登记和图名（[结项记录](../gui/gui_log/2026-12-24.md#d45-closeout)、[结项帖](../collab/threads/2026-12-24.md#d45-closeout)、[归并依据](../collab/threads/2026-12-24.md#backend-state-records)）。
-- 接着做 → 14 D02 工程文件（设计中，主题 `2026-12-24-project-file`），顺带归并编组工作台的绑定和批次的绘制结果（见上条的归并依据）。[L17](#l17) WebGL、[L20](#l20) 标记稀疏不占排期。完整顺序看两份计划的「排期」列（12-15 [同步帖](../collab/threads/2026-12-15.md#roadmap-b)）。
+- 排期 13.75 ✅（12-25）：[L66](#l66) 分层公式、样品间与分组计算，前端为 D47（[结项记录](kernel_log/2026-12-25.md#l66-closeout)、[结项帖](../collab/threads/2026-12-25.md#l66-closeout)）。
+- 排期 13.8 ✅（12-25）：[L68](#l68) 遍历、成员次序与相邻比较，前端为 D48（[结项记录](kernel_log/2026-12-25.md#l68-closeout)、[结项帖](../collab/threads/2026-12-25.md#l68-closeout)）。
+- 排期 13.9 ✅（12-25）：[L67](#l67) 寻峰与拟合程序 `plotlib_peaks`，算子收成 `operators/` 子包（[结项记录](kernel_log/2026-12-25.md#l67-closeout)、[结项帖](../collab/threads/2026-12-25.md#l67-closeout)）。
+- 排期 13.95 ✅（12-25）：[L49](#l49) 高级公式，前端为 D50（[结项记录](kernel_log/2026-12-25.md#l49-closeout)、[结项帖](../collab/threads/2026-12-25.md#d49-d50-closeout)）。
+- 排期 14 ✅（12-25）：D02 工程文件 `.plb`，新建、打开、保存、最近工程（[结项记录](../gui/gui_log/2026-12-25.md#d02-closeout)、[结项帖](../collab/threads/2026-12-25.md#d02-closeout)）；做之前的通读检查另修了 [L69](#l69)、[L70](#l70)。
+- 主线排期到这里全部做完，后面做什么由用户定。[L17](#l17) WebGL、[L20](#l20) 标记稀疏不占排期。完整顺序看两份计划的「排期」列（12-15 [同步帖](../collab/threads/2026-12-15.md#roadmap-b)）。
 - 未排期、待讨论：多数据集组合窗口（拼接独立出工作台，要定的事见 [L63 归档「六、拼接的界面」](kernel_log/2026-12-20.md#l63-details)）；L62 留下的「以后再议」——衍生列做成公式自动更新、新算子按「前端纯调用」回审解耦；分组方案改用固定编号、名字只作显示（前端 D46，[状态归并帖第 4 节](../collab/threads/2026-12-24.md#backend-state-records)）。
 
 ---
@@ -75,7 +80,7 @@
 | L46 | 12-07 | 计算算子与公式求值：D06 的通用数值算子和安全公式求值放进库，L42 复用；只存算子名加参数、公式文本 | 后端 | ✅ 完成 | 6 | 12-08 | L46a 选择层、L46b 计算层、L46c 计算登记表与首批计算、L46d 公式（78 个函数，含比较、逻辑与条件）均经第三方验收，[复验通过](../collab/threads/2026-12-08.md#l46d-third-party-final-accepted)；记录见 [12-07](kernel_log/2026-12-07.md#l46a-选择层无状态选区12-07)、[12-08](kernel_log/2026-12-08.md#l46d-1-公式解析与求值12-08)，详情原文[归档](kernel_log/2026-12-08.md#l46-收尾计划详情与顶部原文归档12-08) | [详情](#l46) |
 | L47 | 12-08 | 第二批计算：起点归零、缩放平移、累积积分、基线扣除（端点直线、迭代多项式、SNIP、SciPy 的 arPLS） | 后端 | ✅ 完成 | — | 12-08 | 用户 12-08 插在 L42 之前；`zero` 由用户自己写；算子拆到 `operators.py`，登记表加 `parts`，SciPy 改为必需依赖；第三方审查 8 项已修，内核与桌面两轮复验通过（[内核](../collab/threads/2026-12-08.md#l47-kernel-accepted)、[全栈](../collab/threads/2026-12-08.md#l47-desktop-accepted)），全仓 805 通过 | [执行记录](kernel_log/2026-12-08.md#l47-第二批计算起点归零缩放平移累积积分12-08)起，[详情原文](kernel_log/2026-12-08.md#l47-详情原文12-08-归档) |
 | L48 | 12-08 | 公式按序列执行：一行一个「变量 + 表达式」按顺序算，单独的输出栏可填几个变量；逐通道套用（`y`）；不做循环和分支语句 | 两端 | ✅ 完成 | — | 12-08 | 用户 12-08 定稿并修订（[修订帖](../collab/threads/2026-12-08.md#formula-sequence-rows)），输入完全用 Python 语法；库四步（语法树简化、分行与输出、逐通道 `y`、桌面后端）测试先行，第三方库复验 1 中 2 低已修，[全栈验收](../collab/threads/2026-12-08.md#l48a-fullstack-review)全仓 809 通过，前端 D35 修完输出选择残留后结项；L48b 拆出为 L49 | [执行记录](kernel_log/2026-12-08.md#l48a-第-1-步公式语法树简化为编译一次12-08)起，[详情原文](kernel_log/2026-12-08.md#l48-详情原文12-08-归档) |
-| L49 | 12-08 | 计算步骤序列：内置计算和分行公式混排（原 L48b） | 两端 | ⬜ 未开始 | — | | 从 L48 拆出；第一版只允许引用出一列的步骤，开工前先「讲」 | [详情](#l49) |
+| L49 | 12-08 | 高级公式：不限写法的公式窗口，加扣基线和取峰的公式函数（原「计算步骤序列」） | 后端，窗口和菜单前端 | ✅ 完成 | 13.95 | 2026-12-25 | 12-25 用户定稿：不做步骤列表，沿用公式编辑器；库、前端窗口（D50）和接线已交付，[第三方验收通过](../collab/threads/2026-12-25.md#d49-d50-fullstack-accepted)，用户验收，**L49 结项**（[结项记录](kernel_log/2026-12-25.md#l49-closeout)） | [详情原文](kernel_log/2026-12-25.md#l49-details) |
 | L50 | 12-10 | 滤波：低通、高通、带通（零相位巴特沃斯），截止频率按 x 的单位换算 | 后端 | ✅ 完成 | — | 2026-12-10 | 12-10 库这边完成：`operators.butterworth`、登记名 `filter`、公式函数 `lowpass`、`highpass`、`bandpass`，815 项通过（[执行记录](kernel_log/2026-12-10.md#l50-滤波12-10)）；复验的两处边界已修，库部分 12-10 [第三方验收](../collab/threads/2026-12-10.md#l50-l51-kernel-accepted)通过；计算窗口表单和 API 文档交前端（[交付帖](../collab/threads/2026-12-10.md#l50-filter-delivery)） | [详情](#l50) |
 | L51 | 12-10 | 起始点检测 `onset`：`threshold`、`integral`（用户的积分百分比法）、`aic`、`wavelet` 四种算法（多事件的 `onsets` 用户 12-10 删除，见详情） | 后端 | ✅ 完成 | — | 2026-12-10 | 12-10 四步一次做完（用户让直接做完整的，之后逐个算法审查）：`onset`、`onset_details`、登记名 `onset`、公式函数 `onset(y, x[, 平滑, 窗口, 阈值])`；`onsets` 做完后用户审查时删除；审查 `integral` 后改回纯相对的判据（尺度靠试，起手值按用户数据定），加真实数据回归样例，823 项通过（[执行记录](kernel_log/2026-12-10.md#l51-起始点检测12-10)）；和原方案不同的地方见记录的「与计划的出入」；用户审查完四种算法；第三方复验 2 高 4 中 2 低全部修复，`integral`、`aic` 去掉方向，小波加噪声下限 1e-3（用户定），825 项通过（[修复记录](kernel_log/2026-12-10.md#l51-第三方复验修复12-10)），库部分 12-10 [第三方验收](../collab/threads/2026-12-10.md#l50-l51-kernel-accepted)通过；表单、API 参考交前端，诊断图待定（[通知帖](../collab/threads/2026-12-10.md#signal-analysis-ui)） | [详情](#l51) |
 | L52 | 12-10 | 周期分析：主周期、切周期、逐周期统计、同步平均、正弦拟合 | 后端 | ⏸ 暂停 | — | | 用户 12-10 提出，同日定暂缓：周期信号种类太多，原脚本只针对压电的一次测试，做成专门模块容易被误解为通用算法；有明确需求时再讨论（[记录](kernel_log/2026-12-10.md#l52-暂缓12-10)） | [详情](#l52) |
@@ -92,6 +97,11 @@
 | L63 | 12-20 | 数据集处理层第二期（原 L62 的 P4、P5）：第二批操作 `mask_rows`、`sort_rows`、`drop_empty_rows`、`split_channels`、`join_columns`；收敛「数据重排」、`slice_x`、`set_values` | 后端，界面前端 | ✅ 完成 | 10 | 2026-12-20 | 12-20 L62 结项时拆出；同日用户定先补、排期 10，新操作接入要像计算一样顺畅，后端提议处理操作登记表（[提议帖](../collab/threads/2026-12-20.md#l63-proposal)）；同日用户定第一期也迁入、第二批语义和原 P5，前端登记 D42，后端确认契约、出实施计划（拼接属于工作台、这次做）；同日第 1 步库的登记表与第二批操作完成（[执行记录](kernel_log/2026-12-20.md#l63-step1)、[交付帖](../collab/threads/2026-12-20.md#l63-step1-delivery)）；第三方审库 2 项 P1、1 项 P2 已修（[执行记录](kernel_log/2026-12-20.md#l63-step1-review-fixes)、[补修帖](../collab/threads/2026-12-20.md#l63-step1-review-fixes)），同日第三方[复验通过](../collab/threads/2026-12-20.md#l63-step1-accepted)；第 2 步上半（通用步骤、按类型换算和换快照、步骤说明、`derive_dataset` 收敛）完成（[执行记录](kernel_log/2026-12-20.md#l63-step2a)、[交付帖](../collab/threads/2026-12-20.md#l63-step2a-delivery)）；前端交 D42 类型和通用表单后，第 2 步下半（投影、通用表单入口、候选数据集、接线回填）完成（[执行记录](kernel_log/2026-12-20.md#l63-step2b)、[交付帖](../collab/threads/2026-12-20.md#l63-step2b-delivery)）；前端交 P2 真实接线，第三方[全栈复验通过](../collab/threads/2026-12-20.md#l63-d42-full-accepted)（922 项），同日用户实机验收通过，后端删旧 8 种表单换算并改第三方提的 2 处非阻塞建议（[执行记录](kernel_log/2026-12-20.md#l63-cleanup)、[交付帖](../collab/threads/2026-12-20.md#l63-cleanup-delivery)），等前端清理旧表单类型；`join_columns`、桌面开放 `join_samples` 要多来源派生记录，和 D02 一起设计；开工前先「讲」；同日前端删旧表单类型（[前端结项帖](../collab/threads/2026-12-20.md#d42-cleanup-delivery)），后端复查全过，**L63 结项**（[结项记录](kernel_log/2026-12-20.md#l63-closeout)）；拼接仍按 D42 的方式留在工作台里（只有一个数据集时置灰），多数据集组合窗口另行讨论 | [详情原文](kernel_log/2026-12-20.md#l63-details) |
 | L64 | 12-22 | 公式支持科学常数：`const.名字` 引用 `scipy.constants` 的常数，新增公开函数 `formula_constants` | 后端，常数菜单前端 | ✅ 完成 | 10.75 | 2026-12-22 | 12-22 用户提出；后端建议加 `const.` 前缀、导入时建只读表，排在 L55、L56 之前；发帖请前端、第三方讨论（[提议帖](../collab/threads/2026-12-22.md#l64-proposal)）；同日三方意见一致，用户定稿：常数全收、现在就做；库部分完成（[执行记录](kernel_log/2026-12-22.md#l64-library)、[交付帖](../collab/threads/2026-12-22.md#l64-library-delivery)），前端登记 API、加常数菜单和悬停（[前端交付](../collab/threads/2026-12-22.md#l64-frontend-delivery)），第三方[全栈复验通过](../collab/threads/2026-12-22.md#l64-full-accepted)；前端按用户意见做了前缀视觉精修，[复验通过](../collab/threads/2026-12-22.md#l64-const-marker-accepted)；同日用户实机验收，**L64 结项**（[结项记录](kernel_log/2026-12-22.md#l64-closeout)） | [详情原文](kernel_log/2026-12-22.md#l64-details) |
 | L65 | 12-23 | Matplotlib 标签里中文和数学式混写时，中文显示成方框 | 后端 | ✅ 完成 | 13 | 2026-12-24 | 12-23 讲 L56 时实测发现，与保存无关；用户定和 D09 一起做；12-24 用户定用公开功能换字体顺序，同日做完（[执行记录](kernel_log/2026-12-24.md#l65-math-fonts)、[交付帖](../collab/threads/2026-12-24.md#l65-delivery)），第三方[复验通过](../collab/threads/2026-12-24.md#d05-l65-third-party-accepted)；同日用户在真实桌面验收，**L65 结项**（[结项记录](kernel_log/2026-12-24.md#l65-closeout)） | [详情原文](kernel_log/2026-12-24.md#l65-details) |
+| L66 | 12-25 | 分层公式：分行公式每行可选「每个样品、每组、全部」一层，样品间、组内、组间计算自由组合、按行执行；成套方法 `combine` | 后端，界面前端 | ✅ 完成 | 13.75 | 2026-12-25 | 12-25 用户试用后提出，排在 D02 前面；三方意见同日收口，用户定稿；**P1 库、P2 请求与 Session 已交付**（[库](kernel_log/2026-12-25.md#l66-library)、[桌面后端](../gui/gui_log/2026-12-25.md#d47-session)、[字段提议](../collab/threads/2026-12-25.md#l66-session-delivery)），表单转换与接线已交付（[记录](../gui/gui_log/2026-12-25.md#d47-wiring)）；用户实机反馈后加了范围、X 核对开关和 X 概况，前端做了八项精修，[第三方验收通过](../collab/threads/2026-12-25.md#d47-refine-accepted)，同日用户实机验收，**L66 结项**（[结项记录](kernel_log/2026-12-25.md#l66-closeout)）；寻峰拆出为 [L67](#l67)，按成员顺序计算拆出为 [L68](#l68) | [详情原文](kernel_log/2026-12-25.md#l66-details) |
+| L67 | 12-25 | 寻峰与拟合：库的算子，加独立小程序 `plotlib_peaks`，和主程序只用数据集来往 | 后端，菜单入口前端 | ✅ 完成 | 13.9 | 2026-12-25 | 从 L66 拆出；用户定为独立小程序，寻峰和拟合都做。算子收进 `operators/` 子包，用六类真实数据试过，修完对抗审查 23 条和第三方复验 4 项，前端加了菜单和组目录入口；[第三方验收通过](../collab/threads/2026-12-25.md#l67-wired-accepted)，**L67 结项**（[结项记录](kernel_log/2026-12-25.md#l67-closeout)） | [详情原文](kernel_log/2026-12-25.md#l67-details) |
+| L68 | 12-25 | 遍历、成员次序与相邻比较：公式函数 `per_sample`、`per_group`、`position`、`previous`、`running_sum`、`count`，成套方法「与前一个比」，函数信息接口 | 后端，界面前端 | ✅ 完成 | 13.8 | 2026-12-25 | 从 L66 实机反馈拆出；12-25 用户[定稿](../collab/threads/2026-12-25.md#l68-decision)；库和桌面后端已交付（[库](kernel_log/2026-12-25.md#l68-library)、[桌面后端](../gui/gui_log/2026-12-25.md#l68-backend)），前端做了菜单和循环块（D48），第三方分两次验收通过（[后端](../collab/threads/2026-12-25.md#l68-backend-accepted)、[前端](../collab/threads/2026-12-25.md#d48-toolbar-accepted)），同日用户实机验收，**L68 结项**（[结项记录](kernel_log/2026-12-25.md#l68-closeout)） | [详情原文](kernel_log/2026-12-25.md#l68-details) |
+| <a id="l69"></a>L69 | 12-25 | Matplotlib 两处画不出来的情况：数学式写错、双对数轴遇上空列 | 后端 | ✅ 完成 | — | 2026-12-25 | 做工程文件前的[通读检查](../gui/gui_log/2026-12-25.md#d02-code-audit)查出（A1、A2），用户定先修；同日做完（[执行记录](kernel_log/2026-12-25.md#l69)），[第三方复验](../collab/threads/2026-12-25.md#d02-blueprint-and-audit-review)通过，**结项** | — |
+| <a id="l70"></a>L70 | 12-25 | 复数画图和计算的统一规则，重采样网格的点数上限 | 后端 | ✅ 完成 | — | 2026-12-25 | 同一次检查的 A7、A8，用户定接着改；同日做完（[执行记录](kernel_log/2026-12-25.md#l70)），[第三方复验](../collab/threads/2026-12-25.md#d02-blueprint-and-audit-review)通过，**结项** | — |
 
 ## 2. 约定
 
@@ -242,7 +252,12 @@ DataPlotter.figures = {FigureSpec.key: DrawnFigure}；取对象 figures[key].art
 | `dataloader.py` | `Dataloader(columns_per_sample=N).load_data(path=None)`；取消选择抛 `NoFileSelected`；读入后走检查点，状态记 `'loaded'` | dataset、pandas |
 | `selection.py` | 选列（L46a）：`select(data, *条件)` 返回不可修改的选区 `Selection`（原数据集 + 有序的原表列位置），`by` 在选区里再筛、`to_dataset` 导出子数据集 | dataset |
 | `compute.py` | 计算层（L46b）：样品视图 `SampleView` / `sample_views` / `group_views`，回调结果 `ResultColumns`，归并 `merge`（append / extract）/ `merge_groups`，计算登记表（`register_operation`，L47 起支持一列出几部分的 `parts`）与内置计算的登记，按组汇总 `reduce_groups`；汇总方式 `Reduction` 与 `reduce_values` / `reduce_with_error`（分组汇总和柱状图共用）；12-08 按节重排，框架在前、登记在末尾 | dataset、selection、group、operators |
-| `operators.py` | 算子（L47，12-08 从 `compute.py` 拆出）：逐列的纯数值算法 `norm`、`normalize`、`smooth`、`zero`、`derivative`、`scale`、`integrate`、`baseline`（端点直线、迭代多项式、SNIP、arPLS），不认识数据集和登记表；`compute` 导入后登记，`plotlib.compute.*` 的写法照旧可用 | dataset（`_is_index`）；arPLS 用到时才导入 SciPy |
+| `formula.py` | 公式（L46d、L48、L64、L66、L68）：白名单语法检查、编译、`run_formula`；分行公式每行可选一层，逐层写法 `s3.c1`、`g.s0.c1` | compute、formula_layers、group、SciPy |
+| `formula_layers.py` | 分层公式的数值部分（L66）：每个样品、每组、全部三层怎么取值，曲线自带 X 并核对，跨成员汇总、换层求值和成员次序（L68）；不认识语法 | compute（`SampleView`）、dataset |
+| `operators/peak_finding.py` | 寻峰（L67）：`peaks` 找位置、`shoulders` 找肩峰、`peak_table` 测量、`peak_details` 判定过程；登记的计算 `peaks`、`peak_table` 在 compute 里登记 | operators、dataset、SciPy |
+| `operators/peak_fitting.py` | 峰形拟合（L67）：`peak_shapes`、`PeakModel`、`Background`，`start_peaks` 估初值，`fit_peaks` 拟合并给标准误差 | operators、SciPy |
+| `combine.py` | 成套方法（L66、L68）：汇总、两个相比、都与参考比、与前一个比，样品间、组内、组间通用；只写出分层公式，再交给 `run_formula` | formula、group、selection |
+| `operators/core.py` | 算子（L47，12-08 从 `compute.py` 拆出；12-25 改成子包 `operators/`，原来的导入写法照旧）：逐列的纯数值算法 `norm`、`normalize`、`smooth`、`zero`、`derivative`、`scale`、`integrate`、`baseline`（端点直线、迭代多项式、SNIP、arPLS），不认识数据集和登记表；`compute` 导入后登记，`plotlib.compute.*` 的写法照旧可用 | dataset（`_is_index`）；arPLS 用到时才导入 SciPy |
 | `group.py` | `Group`：分组的唯一主人，校验、读写接口（3.1）；按组计算在 `compute.py`；`GroupBuilder`：样品名称自然排序、切分成分组配置、续编、生成脚本代码（步骤 12、13） | dataset、style |
 | `plotter.py` | `DataPlotter`：唯一入口。补齐图层通道、定默认尺寸、把用户回调按轴打包成 `AxesFormatter`、交给后端、存结果；不导入绘图库 | plan、plot_spec、backends、layouts |
 | `batch.py` | 批次（2026-12-05 L41 拆出）：`plan_batch` / `plan_figures`（曲线类：`by`、`merge_groups` 分图，取色带位置，抄组样式快照，逐张调用 `plan_figure`，统一算共享范围）、`plan_bars`（类别 × 系列的表、汇总与误差）、`resolve_groups`；计划模块里唯一认识 `Group` 的 | plan、plot_spec、DataSet、Group、compute、style |
@@ -513,9 +528,9 @@ Chrome 实测：颜色条标题会把单位里的 `%{...}` 替换掉（`T %{y} K
 
 <a id="l49"></a>
 
-### L49 · 计算步骤序列（原 L48b，2026-12-08 拆出）
+### L49 · 高级公式（2026-12-08 提出，12-25 完成）
 
-计算请求改为步骤序列，内置计算和分行公式混排；第一版只允许引用出一列的步骤。用户 12-08 定 L48a 先做、这部分之后另议，开工前先「讲」。
+已完成、同日验收。公式函数的算法只在 `operators/` 一份；高级公式窗口用 `scope=None`，每行的层保留。重采样会改变行数，仍先单独算。详情原文见 [12-25 归档](kernel_log/2026-12-25.md#l49-details)。
 
 <a id="l50"></a>
 
@@ -721,6 +736,18 @@ Chrome 实测：颜色条标题会把单位里的 `%{...}` 替换掉（`T %{y} K
 <a id="l56"></a>
 
 - L56 统一保存：12-23 完成、同日用户验收，详情原文见 [2026-12-23 执行记录](kernel_log/2026-12-23.md#l56-details)
+
+<a id="l66"></a>
+
+- L66 分层公式、样品间与分组计算：12-25 完成、同日用户验收，详情原文见 [2026-12-25 执行记录](kernel_log/2026-12-25.md#l66-details)
+
+<a id="l68"></a>
+
+- L68 遍历、成员次序与相邻比较：12-25 完成、同日用户验收，详情原文见 [2026-12-25 执行记录](kernel_log/2026-12-25.md#l68-details)
+
+<a id="l67"></a>
+
+- L67 寻峰与拟合程序：12-25 完成、第三方验收，详情原文见 [2026-12-25 执行记录](kernel_log/2026-12-25.md#l67-details)。
 
 <a id="6-待办与遗留问题"></a>
 <a id="61-已排进路线的"></a>

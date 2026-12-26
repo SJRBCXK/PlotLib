@@ -8,6 +8,7 @@
 import re
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,7 @@ from matplotlib.artist import Artist
 from matplotlib.axis import Axis
 from matplotlib.backends.backend_agg import RendererAgg
 from matplotlib.cbook import is_math_text
+from matplotlib.mathtext import MathTextParser
 from matplotlib.text import Text
 from matplotlib.ticker import FixedLocator, Formatter, NullFormatter, NullLocator
 from matplotlib.transforms import Bbox
@@ -267,7 +269,9 @@ class MatplotlibBackend(ReadOnlyAfterInit):
         entries = [(artists[i], spec.curves[i].label) for i in order]
 
         self._apply_layout(fig, axes, spec, preset, legend, entries)
+        _prepare_math(fig)          # 回调里可能调用 tight_layout，要先处理好文字才能量尺寸
         self._apply_optional_formatters(fig, axes, spec, spec.curves, artists, formatters, legend, entries)
+        _prepare_math(fig)          # 轴回调可能改了标题，或重建了图例
         # 根据轴回调后的布局放置颜色条，再将颜色条传给整图回调。
         shown = dict(axes)
         if spec.colorbar is not None:
@@ -282,7 +286,7 @@ class MatplotlibBackend(ReadOnlyAfterInit):
         if 'right' in axes:
             self._apply_neglog_formatter(axes['right'], False, 'y2' in spec.neglog)
 
-        _order_math_fonts(fig)      # 放在回调之后：回调里加的标题、标注也要处理
+        _prepare_math(fig)          # 整图回调里加的标题、标注也要处理
         return shown, artists
 
     # 颜色条的尺寸（磅）：离右侧内容（右轴、图外图例）的间距、色条宽度
@@ -307,7 +311,7 @@ class MatplotlibBackend(ReadOnlyAfterInit):
         cax.set_axes_locator(lambda _cax, renderer: self._locate_colorbar(fig, axes, renderer))
         colorbar = fig.colorbar(mappable, cax=cax)
         colorbar.set_label(spec.colorbar.title)
-        _order_math_fonts(fig)      # 腾位置要量文字，先换好字体
+        _prepare_math(fig)          # 腾位置要量文字，先处理颜色条的标题
         self._make_room(fig, axes, colorbar)
         return colorbar
 
@@ -604,19 +608,34 @@ def _texts(artist: Artist) -> Iterator[Text]:
             yield from _texts(child)
 
 
-def _order_math_fonts(fig) -> None:
-    """
-    调整含 MathText 表达式的文字对象的字体顺序，以覆盖表达式外的普通文字。
+@cache
+def _parses(math: str) -> bool:
+    """Matplotlib 能不能解析 *math*：一行里的各段数学式，带两侧的 ``$``。"""
+    try:
+        MathTextParser('path').parse(math)
+    except ValueError:
+        return False
+    return True
 
-    Matplotlib 使用第一个字体绘制表达式之外的文字。每个对象仅在原字体列表内调整，
+
+def _prepare_math(fig) -> None:
+    """
+    处理图里含 MathText 表达式的文字：写错的按原文显示，其余调整字体顺序。
+
+    解析不了的表达式（如 ``$x_{$``）会让 Matplotlib 在重绘和保存时报错，因此关掉这个文字对象的数学解析。
+    Matplotlib 使用第一个字体绘制表达式之外的文字，为覆盖这部分文字，每个对象仅在原字体列表内调整，
     已有首选字体覆盖充分时保持顺序。禁用数学解析或启用外部 LaTeX 的对象直接跳过。
     """
     for text in _texts(fig):
         if not text.get_parse_math() or text.get_usetex():
             continue
         # Matplotlib 逐行判断是不是数学式；按没转义的 $ 切开，下标为偶数的段在数学式外面
-        plain = ''.join(part for line in text.get_text().split('\n') if is_math_text(line)
-                        for part in re.split(r'(?<!\\)\$', line)[::2])
+        lines = [re.split(r'(?<!\\)\$', line) for line in text.get_text().split('\n') if is_math_text(line)]
+        # 只试数学式本身：外面的文字总能显示，按默认字体试反而会多报缺字
+        if not all(_parses(''.join(f'${part}$' for part in line[1::2])) for line in lines):
+            text.set_parse_math(False)
+            continue
+        plain = ''.join(part for line in lines for part in line[::2])
         if plain and (families := fullest_first(plain, text.get_fontproperties())) != text.get_fontfamily():
             text.set_fontfamily(families)
 

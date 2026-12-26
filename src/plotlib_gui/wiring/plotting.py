@@ -293,9 +293,9 @@ class PlotWiring(WiringPart):
         self._report_success(' · '.join(done))
 
     def _restore_figures(self, batch_id: int) -> None:
-        """恢复一批里从目录删掉的全部图；窗口不自动打开。"""
+        """恢复一批里从目录删掉的图（现在的分图方式下有的）；窗口不自动打开。"""
         try:
-            count = sum(entry.removed for entry in self._existing(batch_id).entries.values())
+            count = len(self._existing(batch_id).removed)
             self._session.restore_figures(batch_id)
         except Exception as exc:
             self._report_failure('error.restore_failed', exc)

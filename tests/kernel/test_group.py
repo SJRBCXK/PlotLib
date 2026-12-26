@@ -47,15 +47,9 @@ def six_samples():
     (np.array([1, 2]),       [1, 2]),
 ], ids=['list', 'tuple', 'int', 'range', 'zero', 'np_int', 'ndarray'])
 def test_num_is_normalized_to_list(six_samples, num, expected):
-    """各种合法写法的 num 都被转成 list[int]。"""
-    assert Group(six_samples, {'A': {'num': num}}).sample_ids('A') == expected
-
-
-@pytest.mark.parametrize("num", [np.int64(3), np.array([1, 2]), (1, 2)],
-                         ids=['np_int', 'ndarray', 'tuple'])
-def test_elements_are_python_int(six_samples, num):
-    """元素是 Python 原生 int，而不是 np.int64 之类（下游可放心当普通整数用）。"""
+    """各种合法写法的 num 都被转成 list，元素是 Python 原生 int，而不是 np.int64 之类（下游可放心当普通整数用）。"""
     result = Group(six_samples, {'A': {'num': num}}).sample_ids('A')
+    assert result == expected
     assert all(type(i) is int for i in result)
 
 
@@ -64,65 +58,6 @@ def test_only_num_is_formatted(six_samples):
     config = {'num': range(0, 3), 'linestyle': 'dash', 'color': (255, 0, 0)}
     Group(six_samples, {'A': config})
     assert config == {'num': [0, 1, 2], 'linestyle': 'dash', 'color': (255, 0, 0)}
-
-
-# ──────────────────────────────────────────────
-# 非法输入：必须报错
-# 原则：一个 pytest.raises 只包一次调用——包住循环的话，
-#       第一次报错就跳出 with 块，后面的输入根本不会执行
-# ──────────────────────────────────────────────
-def test_num_missing_raises_value_error(six_samples):
-    """配置里没有 'num' 时，抛出 ValueError。"""
-    with pytest.raises(ValueError):
-        Group(six_samples, {'A': {'linestyle': 'dash'}})
-
-
-@pytest.mark.parametrize("num", [[], range(0), np.array([])],
-                         ids=['empty_list', 'empty_range', 'empty_ndarray'])
-def test_num_empty_raises_value_error(six_samples, num):
-    """num 为空时，抛出 ValueError（不再像旧版那样悄悄跳过这一组）。"""
-    with pytest.raises(ValueError):
-        Group(six_samples, {'A': {'num': num}})
-
-
-@pytest.mark.parametrize("num", ['0,1', None, 3.14, object()],
-                         ids=['str', 'None', 'float', 'object'])
-def test_num_invalid_type_raises_type_error(six_samples, num):
-    """num 不是 int / list / tuple / range / ndarray 时，抛出 TypeError。"""
-    with pytest.raises(TypeError):
-        Group(six_samples, {'A': {'num': num}})
-
-
-@pytest.mark.parametrize("num", [[1.9], ['2'], [0, 1.5], np.array([1.0, 2.0])],
-                         ids=['float', 'str', 'mixed', 'float_ndarray'])
-def test_num_elements_must_be_integers(six_samples, num):
-    """
-    容器本身合法、但元素不是整数时，也要报 TypeError 并指出组名。
-    回归：曾经直接 int() 转换，[1.9] 被截成 [1]，写错的样品号静默变成另一个样品。
-    """
-    with pytest.raises(PlotlibTypeError) as caught:
-        Group(six_samples, {'A': {'num': num}})
-    assert (caught.value.key, caught.value.values['group']) == ('group.num_not_integer', 'A')
-
-
-@pytest.mark.parametrize("config, key", [
-    ({'linestyle': 'dash'},             'group.num_missing'),
-    ({'num': []},                       'group.num_empty'),
-    ({'num': 'abc'},                    'group.num_type'),
-    ([0, 1],                            'group.config_not_dict'),     # 简写：配置不是字典
-    ({'num': [0, 0]},                   'group.num_duplicate'),
-    ({'num': [9]},                      'group.num_unknown'),
-    ({'num': [0], 'linestyle': '--'},   'group.style_invalid'),       # 线型不是标准写法
-    ({'num': [0], 'marker': 1},         'group.style_invalid'),       # 标记类型不对
-    ({'num': [0], 'color': 'tab:red'},  'group.style_invalid'),       # 颜色不是标准写法
-], ids=['missing', 'empty', 'bad_type', 'not_dict', 'duplicate', 'unknown_sample',
-        'bad_linestyle', 'bad_marker', 'bad_color'])
-def test_error_message_names_the_group(six_samples, config, key):
-    """报错要指出是哪个组写错了——配置里有十几组时，这是定位问题的唯一线索。组名作为参数带在报错里。"""
-    with pytest.raises(PlotlibError) as caught:
-        Group(six_samples, {'第3组': config})
-    assert (caught.value.key, caught.value.values['group']) == (key, '第3组')
-    assert "'第3组'" in str(caught.value)
 
 
 # ══════════════════════════════════════════════
@@ -178,23 +113,17 @@ def test_group_marker_none_is_kept(eis_dataset):
     ('linestyle', (0, (3, 5)),  TypeError),     # matplotlib 原生元组
     ('linestyle', 5,            TypeError),
     ('marker',    'o',          ValueError),
+    ('marker',    1,            TypeError),
     ('color',     'tab:red',    ValueError),    # matplotlib 特有写法
     ('color',     (1.0, 0, 0),  TypeError),
-], ids=['ls_symbol', 'ls_word', 'ls_mpl_tuple', 'ls_int', 'marker_symbol', 'color_name', 'color_float'])
+], ids=['ls_symbol', 'ls_word', 'ls_mpl_tuple', 'ls_int', 'marker_symbol', 'marker_int', 'color_name', 'color_float'])
 def test_group_style_must_be_standard(eis_dataset, field, value, error):
     """样式字段只收标准写法：创建时就报错（不等到画图），信息里有分组名和写错的值。"""
     with pytest.raises(error) as excinfo:
         Group(eis_dataset, {'A': {'num': [0], field: value}})
     assert isinstance(excinfo.value, PlotlibError) and excinfo.value.key == 'group.style_invalid'
     assert (excinfo.value.values['group'], excinfo.value.values['field']) == ('A', field)
-    assert repr(value) in str(excinfo.value)        # 写错的值来自样式检查的原话
-
-
-def test_group_num_is_normalized(eis_dataset):
-    """num 的各种写法：range / int 都转成 list[int]。"""
-    group = Group(eis_dataset, {'A': {'num': range(0, 2)}, 'B': {'num': 2}})
-    assert group.sample_ids('A') == [0, 1]
-    assert group.sample_ids('B') == [2]
+    assert "'A'" in str(excinfo.value) and repr(value) in str(excinfo.value)    # 写错的值来自样式检查的原话
 
 
 def test_group_read_returns_copies(eis_dataset):
@@ -223,24 +152,39 @@ def test_group_source_config_is_normalized_but_not_regrouped(eis_dataset):
 # ══════════════════════════════════════════════
 def test_group_config_errors(eis_dataset):
     """
-    创建时的配置错误：报错类型、键和参数都对。简写 {'A': [0, 1]} 要提示正确写法，而不是报「缺少 num」；
-    num 为空不能静默变成空分组（回归：_check_group 曾漏掉「为空」）；同一分组里样品号重复没有实验意义；
-    样品号不存在时带上不存在的和已有的样品号。
+    创建时的配置错误：报错类型、键和参数都对，文字里写明是哪个组——配置里有十几组时，这是定位问题的唯一线索。
+
+    简写 {'A': [0, 1]} 要提示正确写法，而不是报「缺少 num」；num 为空不能静默变成空分组（回归：_check_group 曾漏掉「为空」）；
+    元素不是整数时不能截断（回归：[1.9] 曾被截成 [1]，写错的样品号静默变成另一个样品）；
+    同一分组里样品号重复没有实验意义；样品号不存在时带上不存在的和已有的样品号。
     """
-    cases = [
-        ({'A': [0, 1]},                    PlotlibTypeError,  'group.config_not_dict', {'group': 'A'}),
-        ({'A': {'linestyle': 'dash'}},     PlotlibValueError, 'group.num_missing',     {'group': 'A'}),
-        ({'A': {'num': []}},               PlotlibValueError, 'group.num_empty',       {'group': 'A'}),
-        ({'A': {'num': [0, 1, 0]}},        PlotlibValueError, 'group.num_duplicate',   {'group': 'A', 'sample': 0}),
-        ({'bad': {'num': [0, 5]}},         PlotlibValueError, 'group.num_unknown',
-         {'group': 'bad', 'missing': [5], 'available': [0, 1, 2]}),
-        ({'A': {'num': 'abc'}},            PlotlibTypeError,  'group.num_type',        {'group': 'A', 'type': 'str'}),
-        ([('A', {'num': [0]})],            PlotlibTypeError,  'group.configs_not_dict', {'type': 'list'}),
+    cases = [       # (这一组的配置, 报错类型, 键, 组名以外的参数)
+        ([0, 1],                           PlotlibTypeError,  'group.config_not_dict', {}),
+        ({'linestyle': 'dash'},            PlotlibValueError, 'group.num_missing',     {}),
+        ({'num': []},                      PlotlibValueError, 'group.num_empty',       {}),
+        ({'num': range(0)},                PlotlibValueError, 'group.num_empty',       {}),
+        ({'num': np.array([])},            PlotlibValueError, 'group.num_empty',       {}),
+        ({'num': '0,1'},                   PlotlibTypeError,  'group.num_type',        {'type': 'str'}),
+        ({'num': None},                    PlotlibTypeError,  'group.num_type',        {'type': 'NoneType'}),
+        ({'num': 3.14},                    PlotlibTypeError,  'group.num_type',        {'type': 'float'}),
+        ({'num': object()},                PlotlibTypeError,  'group.num_type',        {'type': 'object'}),
+        ({'num': [1.9]},                   PlotlibTypeError,  'group.num_not_integer', {'value': 1.9}),
+        ({'num': ['2']},                   PlotlibTypeError,  'group.num_not_integer', {'value': '2'}),
+        ({'num': [0, 1.5]},                PlotlibTypeError,  'group.num_not_integer', {'value': 1.5}),
+        ({'num': np.array([1.0, 2.0])},    PlotlibTypeError,  'group.num_not_integer', {'value': 1.0}),
+        ({'num': [0, 1, 0]},               PlotlibValueError, 'group.num_duplicate',   {'sample': 0}),
+        ({'num': [0, 5]},                  PlotlibValueError, 'group.num_unknown',
+         {'missing': [5], 'available': [0, 1, 2]}),
     ]
     for config, error, key, values in cases:
-        with pytest.raises(error) as caught:
-            Group(eis_dataset, config)  # type: ignore[arg-type]
-        assert (type(caught.value), caught.value.key, caught.value.values) == (error, key, values), key
+        with pytest.raises(error) as caught:        # 一个 raises 只包一次调用：包住循环的话，第一次报错就跳出去了
+            Group(eis_dataset, {'第3组': config})
+        assert (type(caught.value), caught.value.key, caught.value.values) == (error, key, {'group': '第3组', **values}), config
+        assert "'第3组'" in str(caught.value), config
+
+    with pytest.raises(PlotlibTypeError) as caught:     # 整份配置不是字典，说不出是哪个组
+        Group(eis_dataset, [('A', {'num': [0]})])  # type: ignore[arg-type]
+    assert (caught.value.key, caught.value.values) == ('group.configs_not_dict', {'type': 'list'})
 
 
 def test_group_unknown_name_raises(eis_dataset):

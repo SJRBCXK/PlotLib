@@ -1456,7 +1456,7 @@ def test_dataset_multiselect_restores_focus_and_submits_one_batch(app, monkeypat
     assert previews == [3] and requests == [[7, 3]]
     assert len(prompts) == 1 and "Parent" in prompts[0] and "Independent" in prompts[0]
     QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=QPoint(12, tree.viewport().height() - 2))
-    assert panel.current_id() is None
+    assert panel.current_id() == 3 and panel._selected_ids() == [7, 3]
 
 
 def test_group_scheme_directory_scopes_same_named_groups_and_preserves_selection(app, monkeypatch):
@@ -1593,15 +1593,17 @@ def test_group_multiselect_merges_summary_and_emits_ordered_names(app, monkeypat
     assert root is not None and view.currentItem() is root.child(1) and len(view.selectedItems()) == 2
     assert [panel._summary_members.item(i).data(catalog._SAMPLE_NUMBER_ROLE) for i in range(6)] == [None, 8, 2, None, 2, 6]
     assert all(swatch.isHidden() for swatch in panel._style_swatches)
-    previews, deletions, prompts = [], [], []
+    previews, deletions, prompts, peaks = [], [], [], []
+    panel.peaks_groups_requested.connect(lambda *args: peaks.append(args))
     panel.scheme_group_values_requested.connect(lambda *args: previews.append(args))
     panel.delete_scheme_groups_requested.connect(lambda *args: deletions.append(args))
     monkeypatch.setattr(catalog, "_confirmed_removal", lambda dialog: prompts.append(dialog.text()) or True)
     menu = panel._scheme_menu()
     assert menu is not None and menu.actions()[-1].text() == i18n.ui_count("groups.delete_many", 2)
     menu.actions()[0].trigger()
+    next(action for action in menu.actions() if action.text() == ui_text("peaks.action")).trigger()
     QTest.keyClick(view, Qt.Key.Key_Delete)
-    assert previews == deletions == [(17, "Scheme", ["Ref", "Run"])]
+    assert previews == peaks == deletions == [(17, "Scheme", ["Ref", "Run"])]
     assert len(prompts) == 1 and "Ref" in prompts[0] and "Run" in prompts[0]
     panel.set_schemes(26, schemes)
     assert not view.selectedItems()
@@ -2462,6 +2464,180 @@ def test_workspace_catalog_splitter_and_headers(app):
     assert splitter.sizes()[1] >= window._plot_panel.minimumWidth()
 
 
+def test_catalog_keeps_only_dataset_selection(app):
+    """数据集保留唯一选区，组和图形仍可点空白清空。"""
+    panel = DataSetList()
+    panel.set_datasets([{"id": i, "name": str(i), "parent": None} for i in (1, 2)])
+    tree = panel._tree
+    panel.resize(260, 400)
+    panel.show()
+    app.processEvents()
+    first, second = panel._items[1], panel._items[2]
+    tree.setCurrentItem(first)
+    left, ctrl = Qt.MouseButton.LeftButton, Qt.KeyboardModifier.ControlModifier
+    viewport = tree.viewport()
+    blank = viewport.rect().center()
+    row = tree.visualItemRect(first).center()
+    QTest.mouseClick(viewport, left, pos=blank)
+    assert tree.selectedItems() == [first]
+    QTest.mousePress(viewport, left, pos=blank)
+    QTest.mouseMove(viewport, row)
+    QTest.mouseRelease(viewport, left, pos=row)
+    assert tree.selectedItems() == [first]
+    QTest.mouseClick(viewport, left, ctrl, row)
+    assert tree.selectedItems() == [first]
+    QTest.keyClick(tree, Qt.Key.Key_Space, ctrl)
+    assert tree.selectedItems() == [first]
+    other = tree.visualItemRect(second).center()
+    QTest.mouseClick(viewport, left, ctrl, other)
+    assert tree.selected_in_order() == [first, second]
+    QTest.mouseClick(viewport, left, ctrl, other)
+    assert tree.selectedItems() == [first]
+    panel.reset()
+    assert panel.current_id() is None
+    window = MainWindow()
+    for normal in (window.group_list._scheme_tree, window.result_tree._tree):
+        item = catalog.QTreeWidgetItem(normal, ["A"])
+        normal.setCurrentItem(item)
+        assert normal.selectedItems()
+        QTest.mouseClick(normal.viewport(), left, pos=normal.viewport().rect().bottomRight())
+        assert not normal.selectedItems()
+
+
+def test_group_dataset_heading_and_empty_state(app):
+    """名称随目录切换和改名刷新，长文件名不撑宽目录。"""
+    panel = GroupList()
+    panel.resize(240, 420)
+    panel.show()
+    name = "long-" * 30 + ".csv"
+    panel.set_schemes(1, [], name)
+    app.processEvents()
+    heading = panel._dataset_name
+    assert heading.isVisible() and heading.text().endswith("…")
+    assert name in heading.toolTip() and name in panel._empty.text()
+    assert panel.width() == 240
+    panel.set_schemes(1, [{"name": "A", "groups": []}], "changed.csv")
+    assert heading.text() == "changed.csv"
+    panel.set_schemes(2, [], "new.csv")
+    assert heading.text() == "new.csv" and "new.csv" in panel._empty.text()
+    panel.reset()
+    assert heading.isHidden() and not heading.text() and not heading.toolTip()
+    panel.set_schemes(1, [])
+    assert heading.isHidden() and panel._empty.text() == ui_text("group_scheme.empty")
+
+
+def test_project_actions_and_recent_paths(app, monkeypatch, tmp_path):
+    """快捷键和最近工程共用既有信号。取消文件选择不产生打开或保存请求。"""
+    window = MainWindow()
+    window.show()
+    window.activateWindow()
+    app.processEvents()
+    opened, saved, created = [], [], []
+    window.open_project_requested.connect(opened.append)
+    window.save_project_requested.connect(saved.append)
+    window.new_project_requested.connect(lambda: created.append(True))
+    paths = [tmp_path / "A" / "test.plb", tmp_path / "B" / "test.plb", tmp_path / "R&D.plb"]
+    window.set_recent_projects(paths)
+    recent = window._recent_projects
+    assert not recent.isEnabled()
+    for key in ("new_project", "open_project", "save_project", "save_project_as"):
+        window.set_action_enabled(key, True)
+    assert recent.isEnabled()
+    first, second, third = recent.actions()
+    assert first.text() != second.text() and second.toolTip() == str(paths[1])
+    assert third.text() == "R&&D.plb"
+    second.trigger()
+    window.set_action_enabled("open_project", False)
+    assert not recent.isEnabled()
+    window.set_action_enabled("open_project", True)
+    window.set_recent_projects([])
+    assert not recent.isEnabled() and not recent.actions()
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(paths[0]), ""))
+    window.set_project("test.plb", False, default_path=paths[1])
+    defaults = []
+    def choose_save(*args):
+        defaults.append(args[2])
+        return str(paths[2]), ""
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", choose_save)
+    ctrl = Qt.KeyboardModifier.ControlModifier
+    for key in (Qt.Key.Key_N, Qt.Key.Key_O, Qt.Key.Key_S):
+        QTest.keyClick(window, key, ctrl)
+    QTest.keyClick(window, Qt.Key.Key_S, ctrl | Qt.KeyboardModifier.ShiftModifier)
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: ("", ""))
+    assert defaults == [str(paths[1])]
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: ("", ""))
+    window._actions["open_project"].trigger()
+    window._actions["save_project_as"].trigger()
+    assert created == [True] and opened == [str(paths[1]), str(paths[0])]
+    assert saved == [None, str(paths[2])]
+
+
+@pytest.mark.parametrize("language", ["zh-CN", "en"])
+def test_project_title_and_close_choices(app, monkeypatch, language):
+    """未保存和部分恢复可同时显示，取消或关闭询问均不隐式保存。"""
+    monkeypatch.setattr(i18n, "_language", language)
+    window = MainWindow()
+    assert window.windowTitle() == ui_text("workspace.untitled_project") + " — PlotLib"
+    window.set_project("demo.plb", True, partial=True)
+    assert window.windowTitle() == "demo.plb * · " + ui_text("workspace.project_partial") + " — PlotLib"
+    window.set_project("copy.plb", False)
+    assert window.windowTitle() == "copy.plb — PlotLib"
+    for choice in ("save", "discard", "cancel", "escape", "close"):
+        def respond(box):
+            box.show()
+            app.processEvents()
+            for button in box.buttons():
+                assert button.width() >= button.fontMetrics().horizontalAdvance(button.text()) + 28
+            assert box.defaultButton().text() == ui_text("workspace.project_save")
+            assert box.escapeButton().text() == ui_text("common.cancel")
+            if choice == "close":
+                box.close()
+            elif choice == "escape":
+                QTest.keyClick(box, Qt.Key.Key_Escape)
+            else:
+                role = {"save": "primary", "discard": "danger", "cancel": "neutral"}[choice]
+                next(button for button in box.buttons() if button.property("variant") == role).click()
+            return 0
+
+        monkeypatch.setattr(QMessageBox, "exec", respond)
+        expected = "cancel" if choice in ("escape", "close") else choice
+        assert window.confirm_project_close(None) == expected
+
+
+def test_project_reset_drops_reused_catalog_identities(app):
+    """重新打开编号相同的对象时，不能恢复上一个工程的选区、折叠状态或成员摘要。"""
+    window = MainWindow()
+    datasets, groups, results = window.dataset_list, window.group_list, window.result_tree
+
+    def populate():
+        datasets.set_datasets([{"id": 1, "name": "Data", "parent": None}])
+        groups.set_schemes(1, [{"name": "A", "groups": [{"name": "Pair", "num": [0]}]}])
+        results.set_results([{"id": 1, "title": "Plot", "dataset": 1, "figures": [
+            {"key": "all", "title": "All pages", "window_state": "visible", "active": True},
+        ]}])
+
+    populate()
+    trees = (datasets._tree, groups._scheme_tree, results._tree)
+    for tree in trees:
+        root = tree.topLevelItem(0)
+        assert root is not None
+        tree.setCurrentItem(root.child(0) if tree is groups._scheme_tree else root)
+        root.setExpanded(False)
+    assert groups._summary_members.count() == 1
+    window.set_catalog_visible(False)
+    for panel in (datasets, groups, results):
+        panel.reset()
+    assert not results._window_statuses and datasets.current_id() is None and groups.current_scheme() is None
+    assert not groups._summary_members.count() and groups._summary.isHidden()
+    populate()
+    assert not window._actions["show_catalog"].isChecked()
+    for tree in trees:
+        assert not tree.selectedItems() and tree.currentItem() is None
+        root = tree.topLevelItem(0)
+        assert root is not None and root.isExpanded()
+        assert tree.verticalScrollBar().value() == 0
+
+
 def test_workspace_catalog_tabs_and_counts(app, monkeypatch):
     """通栏三等分页签按真实目录条目计数，英文多位数在最窄分区也完整显示。"""
     monkeypatch.setattr(i18n, "_language", "en")
@@ -2679,7 +2855,24 @@ def test_analysis_actions_fit_and_emit_their_calculation(app, monkeypatch):
     analysis = menus[3].menu()
     data, formula = window._actions["compute_data"], window._actions["compute_formula"]
     onset = window._actions["onset"]
-    assert isinstance(analysis, QMenu) and analysis.actions() == [data, formula, onset]
+    among, group = window._actions["compute_among"], window._actions["compute_group"]
+    peaks = window._actions["peaks"]
+    advanced = window._actions["compute_advanced"]
+    assert isinstance(analysis, QMenu) and analysis.actions() == [data, formula, among, group, advanced, onset, peaks]
+    assert i18n.current_language() == "en" and peaks.text() == "Peak analysis…"
+    assert not peaks.isEnabled() and peaks not in window.quick_toolbar.actions()
+    launches = []
+    window.peaks_requested.connect(lambda: launches.append(True))
+    window.set_action_enabled("peaks", True)
+    peaks.trigger()
+    assert launches == [True]
+    combined: list[str] = []
+    window.combine_requested.connect(combined.append)
+    for mode, action in (("among", among), ("group", group), ("advanced", advanced)):
+        assert not action.isEnabled() and action not in window.quick_toolbar.actions()
+        window.set_action_enabled(f"compute_{mode}", True)
+        action.trigger()
+    assert combined == ["among", "group", "advanced"]
     assert formula.text() == "Formula…"
     for action in window.quick_toolbar.actions():
         button = window.quick_toolbar.widgetForAction(action)
@@ -2805,7 +2998,7 @@ def test_compute_slice_submits_ranges_point_sources_and_saved_offsets(app):
     for offset in (snapshot, with_source):
         dialog.set_slice_values({"kind": "operation", "name": "slice_x", "channels": [7, 2], "x": 0,
                                  "params": {"span": [0., None], "offset": offset, "align": True}})
-        assert step()["channels"] == [7, 2]
+        assert step()["channels"] == [2, 7]  # 回填旧草稿后也按通道列表顺序提交。
         assert step()["params"] == {"span": [0., None], "offset": offset, "align": True}
     values = dialog._values()
     assert values is not None

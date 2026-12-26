@@ -165,24 +165,17 @@ def test_zero_row_dataset_columns_and_samples():
     assert [sample.data.shape for sample in ds] == [(0, 2), (0, 2)]
 
 
-def test_expandata_failure_keeps_status():
-    """拼接失败回滚时状态也恢复：读进来的 'loaded' 不变成 'written'（1.0 发布前复审）。"""
+def test_expandata_failure_leaves_dataset_unchanged():
+    """
+    单位冲突导致拼接失败时，数据集保留原状态，后续仍可拼接。
+    曾先改数据和元数据、后校验，报错时原对象已经多了这次的列；状态也恢复，读进来的 'loaded' 不变成 'written'。
+    """
     ds = make([[1, 2]], ['a', 'a'], ['x', 'y'], 0)
     ds.status = 'loaded'
     with raises_key(PlotlibRuntimeError, 'dataset.unit_mismatch'):
         ds.expandata(make([[1, 2]], ['c', 'c'], ['x', 'z'], 1))
+
     assert ds.status == 'loaded'
-
-
-def test_expandata_failure_leaves_dataset_unchanged():
-    """
-    单位冲突导致拼接失败时，数据集保留原状态，后续仍可拼接。
-    曾先改数据和元数据、后校验，报错时原对象已经多了这次的列。
-    """
-    ds = make([[1, 2]], ['a', 'a'], ['x', 'y'], 0)
-    with raises_key(PlotlibRuntimeError, 'dataset.unit_mismatch'):
-        ds.expandata(make([[1, 2]], ['c', 'c'], ['x', 'z'], 1))
-
     assert ds.data.shape == (1, 2)
     assert ds.names == ['a', 'a'] and ds.units == ['x', 'y'] and ds.sample_idx == [0, 0]
     assert ds.num_samples == 1

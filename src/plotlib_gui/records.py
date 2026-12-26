@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, cast
 
 from plotlib.dataset import DataSet, _require_dataset
+from plotlib.formula_layers import FormulaLayer
 from plotlib.group import Group
 from plotlib.plot_spec import FigureRef
 
@@ -35,18 +36,27 @@ class FileSource:
 
 
 @dataclass(frozen=True)
+class StepNote:
+    """从工程文件读回的一步处理说明。文件里只存文字，*kind* 是步骤的登记名，*summary* 是保存时的说明。"""
+
+    kind: str
+    summary: str
+
+
+@dataclass(frozen=True)
 class DerivedSource:
     """记录派生数据集的父条目编号、处理说明和计算配方。
 
     父条目删除后，派生数据仍由自己的条目持有。目录用保留的父编号提示来源。
     ``compute`` 是算出这个数据集的计算设置（重排得到的为 None）；数据算完就固定，打开工程时不按它重算。
-    ``edits`` 是数据集处理保存时的步骤（别的派生为 None）；整表的表格编辑只留形状，只供显示，不能凭它重建数据。
+    ``edits`` 是数据集处理保存时的步骤（别的派生为 None），去掉了表格编辑的数值和拼接的数据集，只供显示，不能凭它重建数据。
+    从工程文件打开的是 `StepNote`。
     """
 
     parent_id: int
     description: str        # 如「重排」「计算：归一化」「公式：c1 / max(c1)」
     compute: ComputeRequest | None = None
-    edits: tuple[EditStep, ...] | None = None
+    edits: tuple[EditStep | StepNote, ...] | None = None
 
 
 type DatasetSource = FileSource | DerivedSource
@@ -140,16 +150,80 @@ class ComputePreview:
     offsets : tuple of (int, float or None)
         ``(样品号, 偏移)``：按 X 裁行时各样品实际用的偏移（参数是按样品的快照，包括从点结果换来的），
         None 表示没检出、这个样品得 0 行；偏移是一个数或不是裁行时为空。
+    source : DataSet
+        父数据集。*gaps*、*omitted* 里是它的样品号；结果是每组或全部时，*dataset* 的样品号另从 0 编。
+    layer : {'sample', 'group', 'all'}
+        结果是每个样品、每组还是全部一个样品。
+    omitted : tuple of int
+        在计算范围里却没编组、因此没参与分组计算的样品号。
+    outside : tuple of (int, int)
+        ``(样品号, 通道号)``：限定了 Y 范围，却一个点都不在范围里的样品和通道；汇总时会跳过它们。
     """
 
     dataset: DataSet
     new_columns: tuple[int, ...]
     sample_rows: tuple[tuple[int, int], ...]
     nonfinite: tuple[tuple[int, int], ...]
+    source: DataSet
     resampled: tuple[tuple[int, int], ...] = ()
     source_channels: tuple[tuple[int, int], ...] = ()
     gaps: tuple[tuple[int, int, int], ...] = ()
     offsets: tuple[tuple[int, float | None], ...] = ()
+    layer: FormulaLayer = 'sample'
+    omitted: tuple[int, ...] = ()
+    outside: tuple[tuple[int, int], ...] = ()
+
+
+@dataclass(frozen=True)
+class XSample:
+    """
+    一个样品的 X 概况，见 `XOverview`。
+
+    Attributes
+    ----------
+    sample : int
+        样品号。
+    group : str or None
+        所在的组；没有按分组看时为 None。
+    rows : int
+        行数，限定范围后的。
+    low, high : float or None
+        X 的最小、最大有限值，没有时为 None。
+    step : float or None
+        典型点间隔：相邻 X 之差（取绝对值、去掉 0）的中位数。
+    difference, group_difference : float or None
+        X 和第一个样品、和本组第一个样品逐行最大差多少；行数不同或没法比时为 None。
+    matches, group_matches : bool
+        按当前的核对设置，能不能和第一个样品、和本组第一个样品逐行算。没有按分组看时两组值相同。
+    """
+
+    sample: int
+    group: str | None
+    rows: int
+    low: float | None
+    high: float | None
+    step: float | None
+    difference: float | None
+    matches: bool
+    group_difference: float | None
+    group_matches: bool
+
+
+@dataclass(frozen=True)
+class XOverview:
+    """
+    计算前看各样品的 X 能不能对上（`~plotlib_gui.session.Session.x_overview`）。
+
+    Attributes
+    ----------
+    samples : tuple of XSample
+        按分组看时按组序和组内顺序，同一样品在几个组里时各列一次；否则按样品顺序。
+    common : (float, float) or None
+        各样品的 X 共有的一段；没有重叠或有样品没有 X 时为 None。
+    """
+
+    samples: tuple[XSample, ...]
+    common: tuple[float, float] | None
 
 
 @dataclass(frozen=True)
@@ -223,6 +297,31 @@ class PageMismatch:
 
 
 @dataclass(frozen=True)
+class BatchDrawing:
+    """
+    按配方画出的一份结果，不可变：重画、换图都换一份新的。
+
+    Attributes
+    ----------
+    figures : MatplotlibFigures or PlotlyFigures
+        库返回的结果容器。
+    pages : PlotlyPages or None
+        Plotly 多张图时的翻页结果（「全部页」窗口显示它），其余情况为 None。
+    mismatch : PageMismatch or None
+        不为 None 时，有页的单图修改让累积翻页合成失败，*pages* 还是修改前的合成（已过时）。
+    """
+
+    figures: MatplotlibFigures | PlotlyFigures
+    pages: PlotlyPages | None = None
+    mismatch: PageMismatch | None = None
+
+    def release(self) -> None:
+        """释放全部图；Plotly 的图不占资源，关闭什么也不做。"""
+        for drawn in self.figures.values():
+            drawn.renderer.close(drawn)
+
+
+@dataclass(frozen=True)
 class FigureEditOutcome:
     """单图编辑成功后的附带结果：重放时目标不在、跳过的旧修改，以及累积合成失败的页（没有则为 None）。"""
 
@@ -288,10 +387,8 @@ class FigureEntry:
 class Batch:
     """一批绘图结果：身份、配方、目录状态和结果。
 
-    ``figures`` 是库返回的结果容器，``pages`` 是 Plotly 多张图时的翻页结果（「全部页」窗口显示它），其余情况为 None。
-    两者都是内存中的渲染结果，重画依赖 ``recipe``。释放这批图时由各图的 ``renderer.close`` 处理。
+    ``drawing`` 是内存中的渲染结果，重画依赖 ``recipe``；``figures``、``pages``、``page_mismatch`` 是从它读的便捷属性。
     ``revision`` 是这批的版本号，每次成功的批次或单图修改加一；编辑窗口提交时带着读取时的版本，过期的提交不接受。
-    ``page_mismatch`` 不为 None 时，有页的单图修改让累积翻页合成失败，``pages`` 还是修改前的合成（已过时）。
 
     ``name`` 是用户给这批起的名字，None 表示用数据集名。``entries`` 是各图的目录状态，只存改过的，按图的身份记：
     换了分图方式后暂时不在的图，状态留着，换回来照常生效。``pages_name`` 是 Plotly「全部页」的名字，它不是某一张图，
@@ -302,13 +399,26 @@ class Batch:
     id: int
     created: datetime
     recipe: BatchRecipe
-    figures: MatplotlibFigures | PlotlyFigures = field(repr=False)
-    pages: PlotlyPages | None = field(default=None, repr=False)
+    drawing: BatchDrawing = field(repr=False)
     revision: int = 0
-    page_mismatch: PageMismatch | None = None
     name: str | None = None
     entries: dict[FigureRef, FigureEntry] = field(default_factory=dict)
     pages_name: str | None = None
+
+    @property
+    def figures(self) -> MatplotlibFigures | PlotlyFigures:
+        """这批的结果容器。"""
+        return self.drawing.figures
+
+    @property
+    def pages(self) -> PlotlyPages | None:
+        """翻页结果，见 `BatchDrawing`。"""
+        return self.drawing.pages
+
+    @property
+    def page_mismatch(self) -> PageMismatch | None:
+        """累积翻页合成失败的页和设置，见 `BatchDrawing`。"""
+        return self.drawing.mismatch
 
     def ref(self, key: int | str) -> FigureRef:
         """图 *key* 的身份（分图方式加图键）；这批现在没有这张图时报 `KeyError`。"""
@@ -322,3 +432,78 @@ class Batch:
     def listed(self) -> list[int | str]:
         """没从目录删掉的图键，按结果里的顺序。"""
         return [key for key in self.figures if not self.entry(key).removed]
+
+    @property
+    def removed(self) -> list[int | str]:
+        """从目录删掉、现在的分图方式下有的图键。别的分图方式下删掉的不算，换回去时才在这里。"""
+        return [key for key in self.figures if self.entry(key).removed]
+
+
+# ============================================================================
+# 工程内容：存进工程文件的部分
+# ============================================================================
+
+@dataclass(frozen=True)
+class SavedBatch:
+    """一批图存进工程的部分：配方只留当前设置，没有画好的图。字段同 `Batch`。"""
+
+    id: int
+    created: datetime
+    recipe: BatchRecipe
+    name: str | None = None
+    entries: dict[FigureRef, FigureEntry] = field(default_factory=dict)
+    pages_name: str | None = None
+
+
+@dataclass(frozen=True)
+class ProjectContent:
+    """
+    工程的持久化内容，由 `~plotlib_gui.project.write_project` 写入、`~plotlib_gui.project.read_project` 读取。
+
+    Attributes
+    ----------
+    datasets : tuple of DatasetEntry
+        数据集，按目录顺序。
+    batches : tuple of SavedBatch
+        绘图批次，按目录顺序。
+    next_dataset_id, next_batch_id : int
+        下一个要用的编号，编号只增不重用。
+    """
+
+    datasets: tuple[DatasetEntry, ...] = ()
+    batches: tuple[SavedBatch, ...] = ()
+    next_dataset_id: int = 1
+    next_batch_id: int = 1
+
+
+@dataclass(frozen=True)
+class BatchFailure:
+    """打开工程时画不出来的一批，和画图时的报错。"""
+
+    batch: SavedBatch
+    error: Exception
+
+
+@dataclass(frozen=True)
+class PreparedProject:
+    """
+    `~plotlib_gui.session.Session.prepare` 返回的候选工程。放弃切换时需调用 `release` 释放图形。
+
+    Attributes
+    ----------
+    content : ProjectContent
+        准备时用的内容。
+    batches : tuple of Batch
+        画好的批次。
+    failures : tuple of BatchFailure
+        画不出来的批次，换进会话时不包括它们。
+    """
+
+    content: ProjectContent
+    batches: tuple[Batch, ...]
+    failures: tuple[BatchFailure, ...] = ()
+
+    def release(self) -> None:
+        """不换了：释放画好的图。"""
+        for batch in self.batches:
+            batch.drawing.release()

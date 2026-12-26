@@ -17,7 +17,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self, cast
 
 import numpy as np
 
@@ -296,13 +296,16 @@ class EditTable(_Plain):
     table : TableData or None
         改了列或表头时的整表。
     shape : (int, int) or None
-        整表的形状。派生记录里只留形状、去掉 *table*，这样的步骤只供显示，不能重放。
+        整表的形状。
+    cell_count : int or None
+        改过的格数，只有派生记录里有。派生记录去掉 *cells* 和 *table*，只留格数、行数或形状，这样的步骤只供显示，不能重放。
     """
 
     cells: tuple[tuple[int, int, float | complex], ...] | None = None
     rows: int | None = None
     table: TableData | None = None
     shape: tuple[int, int] | None = None
+    cell_count: int | None = None
 
     kind: ClassVar[str] = 'edit_table'
     keeps_rows: ClassVar[bool] = False
@@ -380,12 +383,18 @@ type EditStep = EditOperation | EditTable | ConvertTable
 
 
 def display_step(step: EditStep) -> EditStep:
-    """生成用于派生来源说明的步骤，省略完整表格编辑的数值副本，保留形状及操作元数据。"""
-    if isinstance(step, EditTable) and step.table is not None:
-        return replace(step, table=None)
-    if isinstance(step, ConvertTable) and isinstance(step.step, EditTable) and step.step.table is not None:
-        return replace(step, step=replace(step.step, table=None))
-    return step
+    """
+    生成用于派生来源说明的步骤：去掉数据，只留说明要用的内容。
+
+    表格编辑只留改过的格数和行数，或整表的形状；拼接的数据集只留编号。来源跟着数据集一直留在会话里，
+    留着这些数据会多占内存，被拼接的数据集删除后也不能释放。
+    """
+    if isinstance(step, EditTable):
+        return replace(step, table=None, cells=None, cell_count=None if step.cells is None else len(step.cells))
+    if isinstance(step, ConvertTable):
+        return step if step.step is None else replace(step, step=cast('EditOperation | EditTable', display_step(step.step)))
+    return replace(step, params=tuple((key, FromDataset(value.dataset_id) if isinstance(value, DatasetSnapshot) else value)
+                                      for key, value in step.params))
 
 
 def _parsed(table: TableData | str, *, output: bool) -> DataSet:

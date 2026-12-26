@@ -18,7 +18,8 @@ from conftest import raises_key
 import pytest
 
 from plotlib import (DataSet, EditParameter, TableData, delete_channels, delete_rows, drop_empty_rows, edit_operations,
-                     format_cell, from_table, from_table_data, insert_index, join_columns, join_samples, mask_rows,
+                     crop_rows, format_cell, from_table, from_table_data, insert_index, join_columns, join_samples,
+                     mask_rows,
                      parse_cell, pick_channels, pick_samples, register_edit, rename_samples, set_units, sort_rows,
                      split_channels, to_table, to_table_data, trim_rows)
 from plotlib.errors import PlotlibRuntimeError, PlotlibTypeError, PlotlibValueError
@@ -368,6 +369,34 @@ def test_mask_rows_keeps_or_drops_rows_by_channel_range():
     ]
     for error, key, values, call in cases:
         with raises_key(error, key, **values):
+            call()
+
+
+def test_crop_rows_keeps_one_span_of_every_sample():
+    """crop_rows：按 X 通道或行序号留一段，两端都包含、可以不限；全部通道一起裁，编号和来源不变，samples 只裁这些样品。
+    端点只差舍入误差时不丢点，X 来回时几段都留，X 不是有限值的行去掉，没有点的样品得 0 行；样品首尾不齐的裁完行数一致。"""
+    data = edit_dataset()                                       # 样品 0：t = 0～3.5；样品 1：t = 0～5
+    cut = crop_rows(data, (1, 3), x=T)
+    assert column(cut, 0, T) == [1.0, 1.5, 2.0, 2.5, 3.0] and column(cut, 0, TEMP) == [32.0, 33.0, 34.0, 35.0, 36.0]
+    assert column(cut, 1, T) == [1.0, 2.0, 3.0] and layout(cut, 0) == layout(data, 0)
+    rows = crop_rows(data, (2, 5))
+    assert column(rows, 0, V1) == [12.0, 13.0, 14.0, 15.0] and column(rows, 1, V1) == [112.0, 113.0, 114.0, 115.0]
+    assert column(crop_rows(data, (6, None)), 1, T) == [] and column(crop_rows(data, (6, None)), 0, T) == [3.0, 3.5]
+    assert column(crop_rows(data, (None, 0), samples=[1]), 0, T) == column(data, 0, T)
+    drifted = made(np.array([[0.1 * k, k] for k in range(5)]), ['A', 'A'], ['t', 'V'], [0, 0])
+    assert drifted.data[3, 0] > 0.3 and crop_rows(drifted, (0.1, 0.3), x=0).data[:, 1].tolist() == [1, 2, 3]
+    back = made(np.array([[0., 0], [1, 1], [2, 2], [1, 3], [np.nan, 4], [0, 5]]), ['A', 'A'], ['x', 'y'], [0, 0])
+    assert crop_rows(back, (None, 1), x=0).data[:, 1].tolist() == [0, 1, 3, 5]
+    cases: list = [
+        (PlotlibTypeError, 'compute.span_type', lambda: crop_rows(data, None)),         # type: ignore[arg-type]
+        (PlotlibTypeError, 'compute.span_type', lambda: crop_rows(data, (1, 2, 3))),
+        (PlotlibValueError, 'compute.span_order', lambda: crop_rows(data, (3, 1))),
+        (PlotlibTypeError, 'editdataset.x_type', lambda: crop_rows(data, (0, 1), x=None)),      # type: ignore[arg-type]
+        (PlotlibValueError, 'editdataset.channel_unknown', lambda: crop_rows(data, (0, 1), x=9)),
+        (PlotlibValueError, 'editdataset.sample_unknown', lambda: crop_rows(data, (0, 1), samples=[5])),
+    ]
+    for error, key, call in cases:
+        with raises_key(error, key):
             call()
 
 
@@ -800,6 +829,7 @@ def test_edit_functions_return_new_dataset_and_keep_input():
         lambda: rename_samples(data, {0: 'Run A'}),
         lambda: join_samples([data, data]),
         lambda: mask_rows(data, V1, low=12),
+        lambda: crop_rows(data, (0, 2), x=T),
         lambda: sort_rows(data, V1, descending=True),
         lambda: drop_empty_rows(data),
         lambda: split_channels(data, T, [V1]),

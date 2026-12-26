@@ -19,6 +19,529 @@ from plotlib_gui.theme.qt_theme import apply_theme
 from plotlib_gui.view_types import ComputeFormValues, ComputePreviewValues
 
 
+def test_combine_dialog_methods_and_preview():
+    """跨组比较按组内位置，样品间按实际编号。试算与步骤转换使用同一份草稿。"""
+    from plotlib import combine_formula
+    from plotlib_gui.panels.combine import CombineDialog
+    from plotlib_gui.panels.form_fields import ChoiceField
+    from plotlib_gui.view_types import ChannelItem, GroupSchemeItem, SampleItem
+    from plotlib_gui.views import combine_method_items
+
+    app = create_application(["test"])
+    group = CombineDialog()
+    among = CombineDialog(grouped=False)
+    samples: list[SampleItem] = [{"id": i, "name": str(i)} for i in (8, 2, 5, 3, 1)]
+    schemes: list[GroupSchemeItem] = [{"name": "Pair", "groups": [{"name": "A", "num": [8, 2]}, {"name": "B", "num": [5, 3]}]}]
+    for dialog in (group, among):
+        dialog.set_methods(combine_method_items())
+        dialog.set_source({"id": 3, "name": "Data"}, samples, [{"id": 0, "unit": "s"}, {"id": 1, "unit": "V"}],
+                          schemes=schemes)
+        dialog.show()
+        app.processEvents()
+        assert dialog._x.currentData() == 0 and dialog._x.itemData(0) == "index"
+        assert not dialog._preview_button.isEnabled()
+        dialog._channels.set_selected([1])
+    try:
+        group._value.set_value("max")
+        group._within.method.set_value("pair")
+        assert group._between.isHidden() and not group._between_enabled.isChecked()
+        assert group._between.method.findData(None) < 0
+        group._between_enabled.setChecked(True)
+        group._between.stats.set_selected(["max", "min"])
+        group._between_enabled.setChecked(False)
+        collapsed = group._values()
+        assert collapsed is not None and collapsed["step"]["kind"] == "combine"
+        assert collapsed["step"]["between"] is None and group._between.isHidden()
+        group._between_enabled.setChecked(True)
+        assert not group._between.isHidden()
+        values = group._values()
+        assert values is not None and values["step"]["kind"] == "combine"
+        assert values.get("group_scheme") == "Pair" and values.get("x") is None and values["samples"] is None
+        step = values["step"]
+        assert step["within"] == {"name": "pair", "params": {"compare": 1, "reference": 0, "how": "diff"}}
+        assert step["between"] == {"name": "summary", "params": {"stats": ["min", "max"]}}
+        formula = combine_formula("max", within=("pair", {"compare": 1, "reference": 0, "how": "diff"}),
+                                  between=("summary", {"stats": ["min", "max"]}))
+        group.set_formula(values, list(formula.rows), list(formula.outputs), formula.layer)
+        assert group._preview_button.isEnabled() and group._steps_button.isEnabled()
+        group.set_preview(values, {"columns": [{"sample": 0, "channel": 0, "sample_name": "All",
+                                               "title": "Result", "unit": "V", "is_result": True}],
+                                   "rows": [[2.0]], "row_count": 1, "nonfinite": [], "layer": "all",
+                                   "omitted": [samples[-1]]})
+        assert group._create_button.isEnabled() and "1" in group._omitted.toolTip()
+        group._steps_button.click()
+        assert group._mode.currentIndex() == 1
+        assert group._formula_editor.values() == list(formula.rows)
+        assert group._selected_formula_outputs() == list(formula.outputs)
+        assert not group._create_button.isEnabled()
+        group._mode.setCurrentIndex(0)
+        group._within.method.set_value("summary")
+        group._within.stats.set_selected(["mean", "std"])
+        assert not group._create_button.isEnabled() and not group._preview_button.isEnabled()
+        group._feed.set_value("std")
+        fed = group._values()
+        assert fed is not None and fed["step"]["kind"] == "combine" and fed["step"]["feed"] == "std"
+        group._within.method.set_value("reference")
+        reference = group._values()
+        assert reference is not None and reference["step"]["kind"] == "combine"
+        assert not group._between_enabled.isEnabled() and group._between.isHidden()
+        assert not group._between.isEnabled() and reference["step"]["between"] is None
+        group.set_formula_error(values, "stale")
+        assert "stale" not in group._expression.toPlainText()
+        scopes = []
+        among.scope_changed.connect(lambda dataset, ids: scopes.append((dataset, ids)))
+        among._samples_field.set_selected([5, 3, 1])
+        assert scopes == [(3, [5, 3, 1])]
+        among._among.method.set_value("reference")
+        field = among._among.members["reference"]
+        assert [field.itemData(i) for i in range(field.count())] == [5, 3, 1]
+        field.set_value(3)
+        among._samples_field.set_selected([5, 1])
+        selected = among._values()
+        assert selected is not None and selected["samples"] == [5, 1]
+        assert selected["step"]["kind"] == "combine" and selected["step"]["among"] == {
+            "name": "reference", "params": {"reference": 5, "how": "diff"}}
+        among._samples_field.set_selected([])
+        assert not field.isEnabled() and among._values() is None
+        assert among._samples_field.selected_in_order() == [] and not among._preview_button.isEnabled()
+        among._samples_field.set_selected([5, 3, 1])
+        among._among.method.set_value("pair")
+        assert among._samples_field.isHidden() and field.count() == len(samples)
+        assert field.currentData() == 8
+        # 真正切换下拉索引。其他控件触发的刷新会掩盖参数信号丢失。
+        requests = []
+        checks = []
+        among.formula_requested.connect(requests.append)
+        among.x_check_requested.connect(checks.append)
+        channels: list[ChannelItem] = [{"id": 0, "unit": "s"}, {"id": 1, "unit": "V"}, {"id": 2, "unit": "A"}]
+        among.scope_changed.connect(lambda _, ids: among.set_channels(channels if 5 in ids else channels[:2]))
+        compare = among._among.members["compare"]
+        compare.set_value(5)
+        assert scopes[-1] == (3, [8, 5]) and checks[-1]["samples"] == [8, 5]
+        among._channels.set_selected([2])
+        among._channels.set_selected([2, 1])
+        assert requests[-1]["step"]["channels"] == [1, 2]
+        field.set_value(3)
+        assert scopes[-1] == (3, [5, 3]) and checks[-1]["samples"] == [5, 3]
+        compare.set_value(2)
+        assert among._channels.selected_in_order() == [1]
+        field.set_value(8)
+        pair = among._values()
+        assert pair is not None and pair["samples"] == [8, 2]
+        assert scopes[-1] == (3, [8, 2])
+        assert requests[-1] == pair
+        formula = combine_formula("curve", x=0, among=("pair", {"compare": 2, "reference": 8, "how": "diff"}))
+        among.set_formula(pair, list(formula.rows), list(formula.outputs), formula.layer)
+        among.set_preview(pair, {"columns": [{"sample": 0, "channel": 0, "sample_name": "All",
+                                              "title": "Result", "unit": "V", "is_result": True}],
+                                 "rows": [[2.0]], "row_count": 1, "nonfinite": [], "layer": "all", "omitted": []})
+        assert among._create_button.isEnabled()
+        how = among._among._fields["how"][1]
+        assert isinstance(how, ChoiceField)
+        how.set_value("ratio")
+        assert among._confirmed is None and not among._create_button.isEnabled()
+        assert requests[-1]["step"]["among"]["params"]["how"] == "ratio"
+        compare.set_value(8)
+        assert among._values() is None and not among._preview_button.isEnabled()
+        compare.set_value(2)
+        among.set_channels([{"id": 0, "unit": "s"}, {"id": 1, "unit": "V"}, {"id": 2, "unit": "A"}])
+        assert among._channels.selected_in_order() == [1]
+        among._channels.set_selected([1, 2])
+        among.set_channels([{"id": 0, "unit": "s"}, {"id": 1, "unit": "V"}])
+        assert among._channels.selected_in_order() == [1]
+        assert scopes[-1] == (3, [8, 2])
+        assert among._scope.text() == ui_text("compute.sample_count.other", count=2)
+        assert among._samples_field.selected_in_order() == [5, 3, 1]
+        among._among.method.set_value("summary")
+        assert not among._samples_field.isHidden()
+        summary = among._values()
+        assert summary is not None and summary["samples"] == [5, 3, 1]
+        among._among.method.set_value("reference")
+        assert field.currentData() == 5
+        among._among.method.set_value("pair")
+        assert field.currentData() == 8
+    finally:
+        for dialog in (group, among):
+            dialog.close()
+            dialog.deleteLater()
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def test_compute_scope_menus_and_closed_choice_wheel():
+    """跨成员函数按入口出现，收起的下拉框不拦截滚轮。"""
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QWheelEvent
+    from plotlib_gui.panels.combine import CombineDialog
+    from plotlib_gui.panels.compute import ComputeDialog
+    from plotlib_gui.panels.form_fields import ChoiceField
+
+    app = create_application(["test"])
+    field = ChoiceField([("A", 0), ("B", 1)])
+    wheel = QWheelEvent(QPointF(), QPointF(), QPoint(), QPoint(0, -120), Qt.MouseButton.NoButton,
+                        Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.ScrollUpdate, False)
+    app.sendEvent(field, wheel)
+    assert not wheel.isAccepted() and field.currentData() == 0
+    for dialog, key, example in (
+        (ComputeDialog(), "", "c1 ** 2"),
+        (CombineDialog(grouped=False), "compute.sample_functions", "c1 - s0.c1"),
+        (CombineDialog(), "compute.group_functions", "g.s1.c1 - g.s0.c1"),
+        (CombineDialog(mode="advanced"), "compute.group_functions", "c1 - s0.c1"),
+    ):
+        menu = dialog._function_menu(dialog)
+        from plotlib import formula_catalog
+
+        sections = {section.title(): section for section in menu.findChildren(QMenu)}
+        expected = set(formula_catalog())
+        if dialog._formula_scope not in ("group", None):
+            expected.remove("per_group")
+        if not key:
+            expected.difference_update({"per_sample", "position", "previous", "running_sum"})
+        for title in ("compute.categories", "compute.catalog_examples"):
+            root = sections[ui_text(title)]
+            assert {a.data() for sub in root.findChildren(QMenu) for a in sub.actions()} == expected
+        assert {a.data() for section in ("A–F", "G–L", "M–R", "S–Z")
+                for a in sections[section].actions()} == expected
+        examples = sections[ui_text("compute.examples")]
+        assert examples is not None and example in [a.text() for a in examples.actions()]
+        if key:
+            members = sections[ui_text(key)]
+            assert members is not None
+            assert "count" in {a.data() for a in members.actions()}
+            next(a for a in members.actions() if a.text().startswith("mean ")).trigger()
+            assert dialog._formula.toPlainText() == "mean()"
+        else:
+            assert ui_text("compute.group_functions") not in sections
+            assert ui_text("compute.sample_functions") not in sections
+        assert not dialog._splitter.childrenCollapsible()
+        dialog.deleteLater()
+    app.processEvents()
+
+
+@pytest.mark.parametrize("language", ["zh-CN", "en"])
+@pytest.mark.parametrize("grouped", [False, True])
+def test_formula_toolbar_fits_first_screen(monkeypatch, language, grouped):
+    """紧凑首屏保留工具栏和输出控件，长公式只在行区内滚动。"""
+    from PySide6.QtWidgets import QScrollArea
+    from plotlib_gui import i18n
+    from plotlib_gui.panels.combine import CombineDialog
+    from plotlib_gui.views import combine_method_items
+
+    app = create_application(["test"])
+    monkeypatch.setattr(i18n, "_language", language)
+    dialog = CombineDialog(grouped=grouped)
+    try:
+        apply_theme(dialog)
+        dialog.set_methods(combine_method_items())
+        dialog.set_source({"id": 1, "name": "Data"}, [{"id": 0, "name": "A"}, {"id": 1, "name": "B"}],
+                          [{"id": 0, "unit": "s"}, {"id": 1, "unit": "V"}],
+                          schemes=[{"name": "Pair", "groups": [{"name": "G", "num": [0, 1]}]}])
+        dialog.show()
+        dialog._mode.setCurrentIndex(1)
+        page = dialog._mode.currentWidget()
+        assert isinstance(page, QScrollArea)
+        for height in (dialog.height(), 500):
+            dialog.resize(820, height)
+            app.processEvents()
+            assert page.verticalScrollBar().maximum() == 0
+            assert page.horizontalScrollBar().maximum() == 0
+            assert dialog._formula_editor._scroll.verticalScrollBar().maximum() == 0
+            for button in (dialog._insert_channel, dialog._insert_constant, dialog._add_formula_row):
+                assert button.isVisible() and button.visibleRegion().boundingRect() == button.rect()
+        dialog.set_formula_rows([(f"v{i}", "max(y)", "sample") for i in range(8)], each=[1])
+        request = dialog._layered_request()
+        assert request is not None
+        dialog.set_layered_check(request, {"ok": True, "diagnostic": None, "channels": [], "missing": [],
+                                           "default_title": None, "layered": True, "uses_groups": False, "uses_y": True})
+        app.processEvents()
+        assert dialog._formula_outputs.isVisible() and dialog._formula_each.isVisible()
+        assert page.verticalScrollBar().maximum() == 0
+        assert dialog._formula_editor._scroll.verticalScrollBar().maximum() > 0
+        compact = dialog._formula_editor.height()
+        dialog.resize(820, 720)
+        app.processEvents()
+        assert dialog._formula_editor.height() > compact
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+        app.processEvents()
+
+
+def test_formula_layer_visibility_and_last_row_reset():
+    """初始行即可选层，删除最后一行应连同转步骤时的显式层标记一起清空。"""
+    from plotlib_gui.panels.formula_editor import FormulaEditor
+    from plotlib_gui.view_types import ComputeScope
+
+    app = create_application(["test"])
+    scopes: tuple[ComputeScope, ...] = ("sample", "among", "group")
+    for scope in scopes:
+        editor = FormulaEditor(scope=scope)
+        row = editor.rows[0]
+        assert bool(editor._blocks) == (scope != "sample")
+        assert not row.remove.isEnabled() and editor.single
+        row.expression.setPlainText("c1")
+        assert row.remove.isEnabled()
+        row.remove.click()
+        assert editor.values() == [("", "")]
+        if scope != "sample":
+            editor._blocks[0].layer.set_value("all")
+            assert not editor.single and editor.rows[0].remove.isEnabled()
+            editor.set_rows([("diff", "mean(c1)", "all")])
+            editor.rows[0].remove.click()
+            assert editor.single and not editor.rows[0].explicit_layer
+            assert not editor.rows[0].remove.isEnabled() and editor._blocks[0].layer.currentData() == "sample"
+        editor.deleteLater()
+    app.processEvents()
+
+
+def test_formula_blocks_preserve_order_and_merge_after_edits():
+    """块只是连续同层行的视图，跨块调整不改变变量文本或其他行的层。"""
+    from plotlib_gui.panels.formula_editor import FormulaEditor
+    from plotlib_gui.view_types import FormulaRows
+
+    app = create_application(["test"])
+    sheet = FormulaEditor(scope="group")
+    rows: FormulaRows = [("a", "c1"), ("b", "max(a)", "group"), ("c", "b + 1", "group"),
+                         ("d", "max(c)", "all"), ("e", "a", "sample")]
+    sheet.set_rows(rows)
+    sheet.show()
+    app.processEvents()
+    assert sheet.values() == rows
+    assert [(b.start, b.stop) for b in sheet._blocks] == [(0, 1), (1, 3), (3, 4), (4, 5)]
+    changes = []
+    sheet.changed.connect(lambda: changes.append(sheet.values()))
+    sheet._blocks[1].layer.set_value("sample")
+    assert len(changes) == 1 and sheet._blocks[0].stop == 3
+    assert sheet.values()[0] == ("a", "c1")
+    sheet._set_layer(1, 2, "group")
+    assert len(sheet._blocks) == 5
+    sheet._move(sheet.rows[1], 1)
+    assert [r[0] for r in sheet.values()] == ["a", "c", "b", "d", "e"]
+    assert sheet.values()[2] == rows[1]
+    assert [sheet._lines.indexOf(row) for row in sheet.rows] == [1, 2, 4, 6, 8]
+    sheet.rows[2].expression.setFocus()
+    QTest.keyClick(sheet.rows[2].expression, Qt.Key.Key_Return)
+    assert sheet.values()[3] == ("", "", "group")
+    assert sheet._blocks[1].stop == 4
+    menu = sheet._blocks[1].add.menu()
+    assert menu is not None and len(menu.actions()) == 2
+    menu.actions()[1].trigger()
+    assert sheet.values()[4] == ("", "", "all")
+    assert sheet._blocks[2].stop == 6
+    sheet.close()
+    sheet.deleteLater()
+
+
+def test_formula_block_delete_and_limit(monkeypatch):
+    """两层窗口直接插入另一层，取消删除保留草稿，标题不占行数。"""
+    from PySide6.QtWidgets import QMessageBox
+    from plotlib_gui.panels.formula_editor import FormulaEditor
+
+    app = create_application(["test"])
+    sheet = FormulaEditor(scope="among")
+    sheet.set_rows([("a", "c1"), ("b", "mean(a)", "all")])
+    sheet.resize(250, 260)
+    sheet.show()
+    app.processEvents()
+    assert not sheet._blocks[0].add.isVisible()
+    sheet._blocks[0].add_action.trigger()
+    assert sheet.values()[1] == ("", "", "all") and len(sheet._blocks) == 2
+    changes = []
+    sheet.changed.connect(lambda: changes.append(sheet.values()))
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: box.reject())
+    sheet._delete_block(1, 3)
+    assert not changes
+    def accept_delete(box: QMessageBox):
+        next(b for b in box.buttons() if box.buttonRole(b) == QMessageBox.ButtonRole.DestructiveRole).click()
+
+    monkeypatch.setattr(QMessageBox, "exec", accept_delete)
+    sheet._delete_block(1, 3)
+    assert changes == [[("a", "c1")]]
+    sheet._delete_block(0, 1)
+    assert sheet.single and sheet.values() == [("", "")] and not sheet.rows[0].remove.isEnabled()
+    sheet.set_rows([(f"v{i}", "c1", "all" if i % 2 else "sample") for i in range(32)])
+    assert len(sheet._blocks) == 32 and not sheet.can_add
+    assert all(not b.add.isEnabled() and not b.add_action.isEnabled() for b in sheet._blocks)
+    sheet.add_after_current()
+    assert len(sheet.rows) == 32
+    sheet.close()
+    sheet.deleteLater()
+
+
+def test_layered_formula_keep_scope_and_ignore_stale_check():
+    """步骤回填时保留层、方案和通道，改 X 后忽略旧检查。"""
+    from plotlib_gui.panels.combine import CombineDialog
+    from plotlib_gui.view_types import FormulaCheckValues, FormulaRows, LayeredCheckValues
+
+    app = create_application(["test"])
+    dialog = CombineDialog()
+    requests: list[LayeredCheckValues] = []
+    dialog.layered_check_requested.connect(requests.append)
+    try:
+        dialog.set_source({"id": 7, "name": "Data"}, [{"id": 4, "name": "A"}, {"id": 9, "name": "B"}],
+                          [{"id": 0, "unit": "s"}, {"id": 1, "unit": "V"}],
+                          schemes=[{"name": "Pair", "groups": [{"name": "First", "num": [4, 9]}]}])
+        dialog._mode.setCurrentIndex(1)
+        rows: FormulaRows = [("v", "max(y)", "sample"), ("d", "g.s1.v - g.s0.v", "group")]
+        dialog.set_formula_rows(rows, outputs=["d"], each=[1])
+        assert requests[-1] == {"dataset": 7, "samples": None, "rows": rows, "outputs": ["d"], "x": 0,
+                                "group_scheme": "Pair", "range": None, "x_tolerance": None, "scope": "group"}
+        check: FormulaCheckValues = {"ok": True, "diagnostic": None, "channels": [], "missing": [],
+                                     "default_title": None, "layered": True, "uses_groups": True, "uses_y": True}
+        dialog._x.set_value("index")
+        dialog.set_layered_check(requests[-2], check)
+        assert not dialog._preview_button.isEnabled()
+        dialog.set_layered_check(requests[-1], check)
+        values = dialog._values()
+        assert values is not None and values.get("group_scheme") == "Pair" and values.get("x") == "index"
+        assert values["step"] == {"kind": "formula_rows", "rows": rows, "outputs": ["d"], "each": [1]}
+        assert dialog._formula_editor._blocks[0].layer.count() == 3
+        assert not dialog._scheme.isHidden() and not dialog._x.isHidden()
+    finally:
+        dialog.deleteLater()
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def test_x_hint_follows_method_and_check_mode():
+    """切换方法复用同一概况，行数一致并不代表 X 对齐。"""
+    from plotlib_gui.panels.combine import CombineDialog
+    from plotlib_gui.view_types import XCheckValues, XOverviewValues
+    from plotlib_gui.views import combine_method_items
+
+    app = create_application(["test"])
+    dialog = CombineDialog()
+    checks: list[XCheckValues] = []
+    dialog.x_check_requested.connect(checks.append)
+    try:
+        dialog.set_methods(combine_method_items())
+        dialog.set_source({"id": 1, "name": "Data"}, [{"id": i, "name": str(i)} for i in range(4)],
+                          [{"id": 0, "unit": "s"}, {"id": 1, "unit": "V"}],
+                          schemes=[{"name": "Pairs", "groups": [{"name": "A", "num": [0, 1]},
+                                                                  {"name": "B", "num": [2, 3]}]}])
+        overview: XOverviewValues = {
+            "samples": [{"id": 3, "name": "3", "group": "B", "rows": 7, "low": 1., "high": 7.,
+                         "step": 1., "difference": 5., "matches": False, "group_difference": 0.2,
+                         "group_matches": True}],
+            "matches": False, "group_matches": True, "common": [1., 7.],
+        }
+        dialog.set_x_overview(checks[-1], overview)
+        hint = dialog._range.difference
+        table = dialog._overview._table
+        assert hint.text() == ui_text("combine.x_difference", value="0.2")
+
+        def cell(column: int, *, header: bool = False) -> str:
+            item = table.horizontalHeaderItem(column) if header else table.item(0, column)
+            assert item is not None
+            return item.text()
+
+        assert cell(7, header=True) == ui_text("combine.all_rows")
+        assert cell(7) == ui_text("combine.rows_mismatch")
+        assert cell(9) == ui_text("combine.rows_match")
+        assert ui_text("combine.rows_match") in dialog._overview._summary.text()
+        dialog._between_enabled.setChecked(True)
+        assert hint.text() == ui_text("combine.x_difference", value="5")
+        dialog._value.set_value("max")
+        assert hint.isHidden()
+        dialog._between_enabled.setChecked(False)
+        dialog._mode.setCurrentIndex(1)
+        assert hint.text() == ui_text("combine.x_difference", value="5")
+        dialog.set_x_overview_error(checks[-1], "Unavailable")
+        assert hint.isHidden()
+        overview["samples"][0]["difference"] = 2e-15
+        dialog.set_x_overview(checks[-1], overview)
+        assert hint.isHidden()
+        dialog._range.check.setChecked(True)
+        dialog.set_x_overview(checks[-1], overview)
+        assert hint.isHidden() and cell(9) == ui_text("combine.match")
+        assert cell(7, header=True) == ui_text("combine.all_status")
+    finally:
+        dialog.close()
+        app.processEvents()
+
+
+def test_combine_ranges_and_x_overview():
+    """概况独立于方法，过期回填不能覆盖新范围。Y 掩码转成步骤后只执行一次。"""
+    from plotlib_gui.panels.combine import CombineDialog
+    from plotlib_gui.view_types import XCheckValues, XOverviewValues
+    from plotlib_gui.views import combine_method_items
+
+    app = create_application(["test"])
+    dialog = CombineDialog(grouped=False)
+    checks: list[XCheckValues] = []
+    dialog.x_check_requested.connect(checks.append)
+    try:
+        dialog.set_methods(combine_method_items())
+        dialog.set_source({"id": 1, "name": "Data"}, [{"id": 2, "name": "A"}, {"id": 5, "name": "B"}],
+                          [{"id": 0, "unit": "s"}, {"id": 1, "unit": "V"}])
+        assert checks[-1]["x"] == 0 and checks[-1]["x_tolerance"] is None
+        assert dialog._values() is None
+        initial = checks[-1]
+        dialog._range.check.setChecked(True)
+        dialog._range.tolerance.setText("0.01")
+        assert checks[-1]["x_tolerance"] == 0.01
+        overview: XOverviewValues = {
+            "samples": [{"id": 2, "name": "A", "group": None, "rows": 7, "low": 1., "high": 8.,
+                         "step": 1., "difference": 0., "matches": True, "group_difference": None, "group_matches": None}],
+            "matches": True, "group_matches": None, "common": [1., 8.],
+        }
+        dialog.set_x_overview(initial, overview)
+        assert not dialog._overview._common.isEnabled()
+        dialog.set_x_overview(checks[-1], overview)
+        assert dialog._overview._table.rowCount() == 1
+        dialog._overview._common.click()
+        assert checks[-1]["range"] == {"by": "x", "low": 1., "high": 8.}
+        dialog._channels.set_selected([1])
+        dialog._range.kind.set_value("index")
+        dialog._range._bounds["index"].start.setText("1.5")
+        assert dialog._values() is None
+        dialog._range._bounds["index"].start.setText("1")
+        assert checks[-1]["range"] == {"by": "index", "low": 1., "high": None}
+        dialog._range.kind.set_value("y")
+        dialog._range._bounds["y"].stop.setText("5")
+        values = dialog._values()
+        assert values is not None and values.get("range") == {"by": "y", "low": None, "high": 5.}
+        dialog.set_formula(values, [("part", "where(y <= 5, y, nan)", "sample"),
+                                    ("result", "mean(part)", "all")], ["result"], "all")
+        dialog._steps_button.click()
+        assert dialog._range.kind.currentData() == "all" and checks[-1]["range"] is None
+        assert dialog._formula_editor._blocks[0].layer.count() == 2
+        assert dialog._formula_editor._blocks[0].layer.findData("group") == -1
+        dialog._mode.setCurrentIndex(0)
+        assert dialog._range.kind.currentData() == "y" and dialog._values() == values
+    finally:
+        dialog.deleteLater()
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def test_cross_sample_x_default_and_source_refresh():
+    """跨样品计算首次选通道 0，缺列退回序号，刷新保留手动选择。"""
+    from plotlib_gui.panels.combine import CombineDialog
+    from plotlib_gui.view_types import ChannelItem, DatasetOption, SampleItem
+
+    app = create_application(["test"])
+    source: DatasetOption = {"id": 7, "name": "Data"}
+    samples: list[SampleItem] = [{"id": 4, "name": "A"}]
+    channels: list[ChannelItem] = [{"id": 2, "unit": "V"}, {"id": 0, "unit": "s"}]
+    dialog = CombineDialog(grouped=False)
+    formula = CombineDialog()
+    try:
+        dialog.set_source(source, samples, channels[:1])
+        assert dialog._x.currentData() == "index"
+        formula.set_source(source, samples, channels)
+        assert formula._x.currentData() == 0
+        formula._x.set_value("index")
+        formula.set_source(source, samples, channels)
+        assert formula._x.currentData() == "index"
+        formula._x.set_value(2)
+        formula.set_source(source, samples, channels)
+        assert formula._x.currentData() == 2
+        formula.set_source(source, samples, channels[1:])
+        assert formula._x.currentData() == "index"
+    finally:
+        dialog.deleteLater()
+        formula.deleteLater()
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
 def test_formula_rows_keyboard_diagnostic_and_submission():
     """核对分行编辑、诊断和输出选择，以及套用通道在试算中的默认可见范围。"""
     from plotlib import FormulaError, parse_formula
@@ -92,7 +615,7 @@ def test_formula_rows_keyboard_diagnostic_and_submission():
         dialog._formula_outputs.set_selected(["base", "shift"])
         dialog._formula_each.set_selected([1])
         assert dialog._values() == {
-            "dataset": 7, "samples": None, "title": None,
+            "dataset": 7, "samples": None, "title": None, "scope": "sample",
             "step": {"kind": "formula_rows", "rows": [("base", "first(y)"), ("shift", "y - base + c0")],
                      "outputs": ["base", "shift"], "each": [1]},
         }
@@ -663,5 +1186,51 @@ def test_compute_dialog_confirms_only_current_preview():
         assert dialog._preview_button.isEnabled()
     finally:
         dialog.close()
+        dialog.deleteLater()
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def test_advanced_formula_scheme_is_opt_in_and_scope_is_omitted():
+    """高级公式保留未入组样品；选择方案才加入组路径，撤销选择后旧检查失效。"""
+    from plotlib_gui.panels.combine import CombineDialog
+    from plotlib_gui.view_types import FormulaCheckValues, GroupSchemeItem, LayeredCheckValues
+
+    app = create_application(["test"])
+    dialog = CombineDialog(mode="advanced")
+    checks: list[LayeredCheckValues] = []
+    dialog.layered_check_requested.connect(checks.append)
+    scheme: GroupSchemeItem = {"name": "Partial", "groups": [{"name": "A", "num": [4]}]}
+    try:
+        apply_theme(dialog)
+        dialog.set_source({"id": 7, "name": "Data"}, [{"id": 4, "name": "A"}, {"id": 9, "name": "B"}],
+                          [{"id": 0, "unit": "s"}, {"id": 1, "unit": "V"}])
+        dialog.show()
+        app.processEvents()
+        assert dialog._mode.count() == 1 and dialog._mode.tabBar().isHidden()
+        assert not dialog._scheme.isEnabled() and not hasattr(dialog, "_steps_button")
+        dialog.set_formula_rows([("v", "c1 - previous(c1)", "sample")], outputs=["v"])
+        dialog.set_group_schemes([scheme])
+        assert checks[-1]["samples"] == [4, 9] and checks[-1]["scope"] is None
+        assert checks[-1]["group_scheme"] is None and dialog._scheme.currentText() == ui_text("combine.no_grouping")
+        check: FormulaCheckValues = {"ok": True, "diagnostic": None, "channels": [1], "missing": [],
+                                     "default_title": "v", "layered": True, "uses_groups": False, "uses_y": False}
+        dialog.set_layered_check(checks[-1], check)
+        draft = dialog._values()
+        assert draft is not None and "scope" not in draft
+        dialog.set_formula_rows([("", "")])
+        dialog._advanced_example()
+        dialog._scheme.setCurrentIndex(1)
+        current = checks[-1]
+        assert current["outputs"] == ["top"] and current["group_scheme"] == "Partial"
+        assert current["rows"] == [("h", "peak_height(c1, c0)", "sample"),
+                                   ("d", "max(h) - min(h)", "group"), ("top", "max(d)", "all")]
+        dialog._update_channel_menu()
+        menu = dialog._insert_channel.menu()
+        assert menu is not None
+        assert {ui_text("common.sample"), ui_text("common.group")} <= {a.text() for a in menu.actions()}
+        dialog.set_group_schemes([])
+        dialog.set_layered_check(current, check)
+        assert not dialog._preview_button.isEnabled() and dialog._scheme.currentData() is None
+    finally:
         dialog.deleteLater()
         app.sendPostedEvents(None, QEvent.Type.DeferredDelete)

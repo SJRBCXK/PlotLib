@@ -10,7 +10,7 @@
     python docs/api/sync_api.py
 
 - 版本号：`read_version` 从 pyproject.toml 读，conf.py 用它设 ``release`` 和网页标题，改版本只改 pyproject 一处；
-- 登记新对象：检查 ``plotlib`` 和 ``plotlib_prep`` 各自的 ``__all__``，
+- 登记新对象：检查 ``plotlib``、``plotlib.operators`` 和 ``plotlib_prep`` 各自的 ``__all__``，
   优先放入同一模块的公开对象所在分节。找不到同模块分节时使用对应包的其他接口分节。
 
 检查会列出缺少的公开对象、重复条目和无法解析的路径。改名或删除的对象需要同步处理旧条目和引用。
@@ -28,8 +28,8 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[2]
 REFERENCE = Path(__file__).resolve().parent / 'reference.rst'
 PACKAGE = 'plotlib'
-PACKAGES = (PACKAGE, 'plotlib_prep')
-_OTHER_TITLES = {PACKAGE: '其他', 'plotlib_prep': '其他预处理接口'}
+PACKAGES = (PACKAGE, 'plotlib.operators', 'plotlib_prep')
+_OTHER_TITLES = {PACKAGE: '其他', 'plotlib.operators': '其他数组算子', 'plotlib_prep': '其他预处理接口'}
 _OTHER_SECTION_BODY = [
     '',
     '以下对象由 ``docs/api/sync_api.py`` 自动登记，可以移到合适的分节。',
@@ -142,7 +142,7 @@ def _target_block(blocks: list[_Block], package: str, module: str, exported: set
     在当前包内优先选择含同模块公开对象的块，其次使用该包的其他接口分节。
     """
     best, best_score = None, 0
-    package_blocks = [block for block in blocks if block.module.partition('.')[0] == package]
+    package_blocks = [block for block in blocks if block.module == package]
     for block in package_blocks:
         for _, entry in block.entries:
             target = _qualified(block.module, entry)
@@ -165,7 +165,7 @@ def sync_reference(text: str, names: list[str] | None = None) -> tuple[str, list
     text : str
         reference.rst 的内容。
     names : list of str, optional
-        指定时仅登记这些 ``plotlib`` 属性名。省略时同步两个包的 ``__all__``。
+        指定时仅登记这些 ``plotlib`` 属性名。省略时同步所有登记包的 ``__all__``。
 
     Returns
     -------
@@ -187,7 +187,8 @@ def sync_reference(text: str, names: list[str] | None = None) -> tuple[str, list
         blocks = _parse(lines)              # 每加一个重新解析：插入会挪动后面的行号
         if f'{package}.{name}' in _registered(lines, blocks):
             continue
-        module = getattr(packages[package], name).__module__
+        # 列名元组等公开常量没有 __module__，使用所在包的兜底分节。
+        module = getattr(getattr(packages[package], name), '__module__', package)
         block = _target_block(blocks, package, module, exported)
         if block is None:
             title = _OTHER_TITLES[package]

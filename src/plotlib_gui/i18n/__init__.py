@@ -28,6 +28,11 @@ def set_language(language: str) -> None:
     _language = language
 
 
+def current_language() -> str:
+    """返回当前界面语言代码，供独立窗口加载各自的文案。"""
+    return _language
+
+
 def ui_text(key: str, /, **values: object) -> str:
     """按语义键查找文案，并用命名参数格式化。所选语言缺键时读取简体中文。"""
     message = _catalog(_language).get(key)

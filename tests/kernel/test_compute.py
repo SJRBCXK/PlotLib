@@ -683,6 +683,14 @@ def test_baseline_algorithms_find_curved_baseline():
         assert np.isnan(found[[10, 20]]).all() and np.isfinite(np.delete(found, [10, 20])).all(), algorithm
         assert np.abs(np.delete(found - truth, [10, 20])).max() < tolerance, algorithm
     few = np.array([[1.0, nan], [2.0, nan]])
+    for count in (15, 16, 23, 100):                             # 点很少、平滑度极大：就是一条直线，不能算出 NaN
+        x = np.arange(float(count))
+        np.testing.assert_allclose(baseline(1 + 0.1 * x, x=x, algorithm='arpls', lam=1e20), 1 + 0.1 * x, atol=1e-3)
+    for count, lam in ((7468, 5e12), (100_000, 1e16)):          # 点很多、平滑度很大时，方程组不能算到失真
+        x = np.linspace(0, 100, count)
+        y = 5 + 0.05 * x + 2 * np.exp(-np.square(x - 50) / 2) + 0.02 * np.random.default_rng(0).standard_normal(count)
+        found = baseline(y, x=x, algorithm='arpls', lam=lam)
+        assert np.abs(found - 5 - 0.05 * x).max() < 0.05, count
     for algorithm in ('linear', 'modpoly', 'snip', 'arpls'):
         with warnings.catch_warnings():
             warnings.simplefilter('error')
@@ -1374,12 +1382,24 @@ def test_resample_handles_grid_edge_cases(registry):
         resample([1.0, 2.0], x=[3.0, 3.0], n=3)
     with raises_key(PlotlibValueError, 'compute.resample_count'):
         resample([1.0, 2.0], x=[0.0, 1e300], step=1e-10)
+    too_many: list[dict[str, Any]] = [dict(step=1e-9), dict(n=10 ** 12)]
+    for kwargs in too_many:                  # 表示得了但放不下：先拦下，不去申请内存
+        for method in ('linear', 'bin'):
+            with raises_key(PlotlibValueError, 'compute.resample_count'):
+                resample([1.0, 2.0], x=[0.0, 1.0], method=method, **kwargs)
 
 
 def test_resample_operation_shares_union_grid(registry):
     """登记的 resample（提取方式，输出带新 x 列，跨样品准备算共用网格）：各样品第 0 列是同一个网格，默认取 x 的并集、
     步长取各样品间隔中位数的最小值，样品 x 范围外为 NaN；列名是样品名，x 列标题同 x 通道、指回 x 源列；
-    span、n 照用。登记时 prepare 要能调用；prepare 拿到全部样品的数据，返回的参数交给每个样品。"""
+    span、n 照用。登记时 prepare 要能调用；prepare 拿到全部样品的数据，返回的参数交给每个样品。
+    复数数据按实部、虚部各自重采样，x 真是复数时报错。"""
+    z = DataSet().form_array(np.array([[0, 1 + 1j], [1, 3 + 5j], [2, 5 + 9j]]), ['Z'] * 2, ['t', 'z'], 0, repeat_times=2)
+    for method in ('linear', 'bin'):
+        out = run_operation(select(z, 'z'), 'resample', x=0, step=1, method=method)
+        np.testing.assert_allclose(out.data, [[0, 1 + 1j], [1, 3 + 5j], [2, 5 + 9j]])
+        with raises_key(PlotlibTypeError, 'compute.x_complex', name='resample'):
+            run_operation(select(z, 't'), 'resample', x=1, step=1, method=method)
     ds = DataSet()
     xs = (np.linspace(0, 1, 11), np.linspace(0.5, 2, 31))           # 间隔 0.1、0.05
     for sample, x in enumerate(xs):
@@ -1485,6 +1505,9 @@ def test_operators_check_x():
                 operator(values, x=x, **kwargs)
         with raises_key(PlotlibTypeError, 'compute.x_complex', name=name):
             operator(values, x=np.arange(4.0) + 1j, **kwargs)
+        # 整张表按复数存时，实数的 x 也是复数类型
+        np.testing.assert_array_equal(operator(values, x=np.arange(4.0) + 0j, **kwargs),
+                                      operator(values, x=np.arange(4.0), **kwargs))
 
 
 def test_x_can_be_row_index(registry):

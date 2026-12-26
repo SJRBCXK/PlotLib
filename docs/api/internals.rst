@@ -9,7 +9,9 @@
 
 ``dataloader`` 负责文件读取，``dataset`` 定义按样品和通道访问的容器与列视图，
 ``selection`` 按条件建立选区，保存源数据集和原表列位置。
-``compute`` 提供样品视图、登记算子和结果归并，``formula`` 用受限表达式逐样品求值，并复用视图和归并。
+``compute`` 提供样品视图、登记算子和结果归并。
+``operators`` 将逐列计算、寻峰测量和峰形拟合分别放在 ``core``、``peak_finding``、``peak_fitting`` 中。
+``formula`` 解析表达式，``formula_layers`` 处理样品、组和全体之间的引用，``combine`` 将组合方法展开为分层公式。
 ``editdataset`` 负责生成独立的编辑结果，保留列来源，并提供表格文本和结构化数据的往返校验。
 ``group`` 管理样品分组与配置，不负责执行计算。
 
@@ -40,6 +42,11 @@
 ``src/plotlib_gui/`` 通过与脚本相同的库接口绘图。启动入口 ``__main__`` 解析语言与 Qt 参数，
 由 ``app.run`` 建立应用、窗口、会话和接线，组件通过信号提交用户操作。组件数据与文案的维护入口见
 `桌面程序组件文档 <https://github.com/SJRBCXK/PlotLib/blob/main/docs/gui/gui_components.md>`__。
+
+独立的 ``plotlib_peaks`` 也可以从命令行启动。主程序通过 ``wiring.peaks`` 按需打开窗口，
+传入所选数据集或组对应的样品。窗口内由 ``Document`` 管理共用设置、逐样品结果与撤销历史，
+``analysis`` 调用数组算子，``canvas`` 只绘制场景并发出编辑请求。输出时 ``results`` 将结果整理成
+``Result``，主程序按 ``same_samples`` 决定是否沿用分组，并将曲线来源映射回原数据集。
 
 .. list-table::
    :widths: 37 63
@@ -100,6 +107,8 @@
      - 职责
    * - ``wiring.__init__``
      - ``Wiring`` 总装、``SessionBridge`` 通知桥、目录刷新与主窗口退出确认。
+   * - ``wiring.project``
+     - ``ProjectWiring`` 管理工程路径、保存确认、最近工程和部分恢复保护。
    * - ``wiring.common``
      - ``WiringPart`` 共用基类、操作反馈、只读预览来源及图窗标题等辅助函数。
    * - ``wiring.datasets``
@@ -122,8 +131,32 @@
 各协调器共用 Session 和主窗口，通过回调完成跨域操作，避免形成模块之间的循环依赖。
 
 ``SessionBridge`` 将 Session 的话题通知转换为 Qt 信号，载荷只含变化对象编号，接收方读取最新会话状态。
-通知的连接顺序由总装统一确定。关闭主窗口时先确认编组草稿，再逐个处理数据集工作台；所有确认通过后关闭子对话框及图窗。
+通知的连接顺序由总装统一确定。关闭主窗口时先确认编组草稿，再逐个处理数据集工作台；再检查工程是否需要保存。所有确认通过后关闭子对话框及图窗。
 业务动作失败由 ``wiring.common.report_error`` 显示详情，界面刷新中的未处理异常交给 ``app.install_error_hook`` 安装的钩子。
+
+工程文件与会话切换
+~~~~~~~~~~~~~~~~~~
+
+``plotlib_gui.project`` 读写版本化的 ZIP 文件。目录、编号和批次设置存入 ``project.json``，
+每个数据集分别保存数值数组和列信息。例如编号 1 对应 ``data/d1.npy`` 和 ``data/d1.columns.json``。
+批次只保存当前生效的绘图设置和单图修改，打开时重新绘制。
+
+保存时，``Session.content()`` 引用会话内的数据集和配方。调用方应在下一次修改前用
+``write_project`` 写入同目录临时文件，替换目标成功后才调用 ``Session.mark_saved()``。
+读取时可先独立检查文件，不必创建 Qt 窗口：
+
+.. code-block:: python
+
+   from plotlib_gui.project import read_project
+
+   content = read_project("实验记录/样品 A.plb")
+   for entry in content.datasets:
+       print(entry.id, entry.name)
+
+``read_project`` 校验文件结构，``Session.prepare`` 在当前会话之外重绘批次。
+准备成功并确认切换后，接线层关闭旧图窗、重置三个目录，再用 ``Session.replace`` 换入候选工程。
+即使两个工程使用相同编号，旧选区也不会迁移。放弃候选工程时调用 ``PreparedProject.release()`` 释放图形。
+若 ``failures`` 非空，接线层列出失败批次并保护原路径；此状态独立于会话的修改标记。
 
 目录与工作台
 ~~~~~~~~~~~~
@@ -187,7 +220,8 @@ Shift 扩选使用同一锚点生成矩形选区，隐藏列跳过，元数据�
 
 ``Session.compute_dataset`` 重新执行计算，成功后才登记带 ``DerivedSource.compute`` 的子数据集并通知目录。
 相同计算请求和不变的输入下，内置算子或公式的结果与试算一致。附带的请求可以用于后续重算，
-子数据集在登记时固定，并保留原样品号及父数据集来源。分组方案从空配置开始。
+子数据集在登记时固定，并保留父数据集来源。样品号不变时复制父数据集的分组方案，剔除未参与的样品及空组、空方案；
+每组或全部层的结果样品号从 0 重编，分组方案为空。
 
 需要 X 的算子在 ``OperationStep.x`` 中保存原通道号或 ``'index'``。后者按每个样品的有效行范围生成零基序号。
 带通滤波的上下限在表单中是两元素列表，``forms.compute_request`` 将它冻结为元组，``forms.compute_values`` 回填成列表。
@@ -243,7 +277,8 @@ Shift 扩选使用同一锚点生成矩形选区，隐藏列跳过，元数据�
    assert view["rows"] == [[0.0, 6.0, 8.0, 1.0]] and view["row_count"] == 2
    child = session.compute_dataset(request)
    entry = session.entry(child)
-   assert entry.source.compute == request and entry.schemes == {}
+   assert entry.source.compute == request
+   assert entry.schemes["分组方案 1"].sample_ids("Control") == [1]
    assert entry.dataset.data.tolist() == preview.dataset.data.tolist()
 
 分行公式使用 ``FormulaRowsStep``。示例选择样品 1 的两个通道，每个通道输出首值和相对首值的变化。

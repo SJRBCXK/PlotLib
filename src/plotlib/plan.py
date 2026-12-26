@@ -18,7 +18,7 @@ from typing import Any, Literal, cast
 
 import numpy as np
 
-from .dataset import DataSet
+from .dataset import DataSet, _as_real
 from .errors import PlotlibRuntimeError, PlotlibTypeError, PlotlibValueError
 from .plot_spec import (DEFAULT_COLORBAR, Axis, BarMode, ColorbarStyle, Curve, FigureMember, FigureSpec, Layer, Layout,
                         LineSpec, LineStyle, Members, ScatterMap, ScatterSpec, ScatterStyle)
@@ -82,9 +82,18 @@ def get_xy_data(dataset: DataSet, sample_idx: int, channel_x: int, channel_y: in
     ------
     RuntimeError
         数据集里没有这个样品的这个通道。
+    ValueError
+        这一列是复数（``plan.complex``）。虚部全是 0 的列按实数取。
     """
-    Row_x, x_label, x_unit = get_column_data(dataset, sample_idx, channel_x, plotrange, positions=positions)
-    Row_y, y_label, y_unit = get_column_data(dataset, sample_idx, channel_y, plotrange, positions=positions)
+    def read(channel: int) -> tuple[np.ndarray, str, str]:
+        column, label, unit = get_column_data(dataset, sample_idx, channel, plotrange, positions=positions)
+        real = _as_real(column)
+        if real is None:
+            raise PlotlibValueError('plan.complex', sample=sample_idx, channel=channel, unit=unit)
+        return real, label, unit
+
+    Row_x, x_label, x_unit = read(channel_x)
+    Row_y, y_label, y_unit = read(channel_y)
 
     if neglog_x:
         Row_x = np.abs(Row_x)
@@ -524,10 +533,10 @@ def _mapping_values(dataset: DataSet, sample: int, channel: int, rows: slice,
                     positions: Mapping[tuple[int, int], int], role: str) -> np.ndarray:
     """取一个样品映射通道的 *rows* 那几行（至少双精度）；是复数或有无穷大时报错。"""
     column, _, unit = get_column_data(dataset, sample, channel, positions=positions)
-    column = column[rows]
-    if np.iscomplexobj(column):
+    column = _as_real(column[rows])
+    if column is None:
         raise PlotlibValueError('plan.map_complex', sample=sample, channel=channel, unit=unit, field=role)
-    column = np.asarray(column, dtype=np.promote_types(np.asarray(column).dtype, np.float64))
+    column = column.astype(np.promote_types(column.dtype, np.float64))
     if np.isinf(column).any():
         raise PlotlibValueError('plan.map_infinite', sample=sample, channel=channel, unit=unit, field=role)
     return column

@@ -16,6 +16,7 @@ from types import TracebackType
 
 import matplotlib
 import shiboken6
+from PySide6.QtCore import QSettings, QTimer
 from PySide6.QtWidgets import QApplication
 
 import plotlib
@@ -85,7 +86,7 @@ def create_application(argv: Sequence[str] | None = None, *, language: str = DEF
     return app
 
 
-def run(argv: Sequence[str] | None = None, *, language: str = DEFAULT_LANGUAGE) -> int:
+def run(argv: Sequence[str] | None = None, *, language: str = DEFAULT_LANGUAGE, project: str | None = None) -> int:
     """
     启动桌面程序，直到用户退出。
 
@@ -93,17 +94,26 @@ def run(argv: Sequence[str] | None = None, *, language: str = DEFAULT_LANGUAGE) 
     ----------
     argv, language
         同 `create_application`。
+    project : str or None, optional
+        启动后打开的工程文件。打不开时照常进入空的程序，弹窗说明原因。
 
     Returns
     -------
     int
         事件循环的退出状态码。
+
+    Notes
+    -----
+    最近工程存在当前用户的配置文件 ``PlotLib/PlotLib.ini`` 里，位置由 Qt 按系统决定。
     """
     app = create_application(argv, language=language)
     window = MainWindow()
-    Wiring(Session(), window)
+    wiring = Wiring(Session(), window, settings=QSettings(QSettings.Format.IniFormat, QSettings.Scope.UserScope,
+                                                          'PlotLib', 'PlotLib'))
     install_error_hook(window)
     window.show()
+    if project is not None:
+        QTimer.singleShot(0, wiring, lambda: wiring.open_project(project))      # 等窗口显示出来再读文件
     return app.exec()
 
 

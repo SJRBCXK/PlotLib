@@ -8,6 +8,7 @@
 docs/
     README.md                   本文：文档地图
     glossary.md                 词汇表
+    code_map.md                 代码地图：每个文件的关键类和方法、主要调用链
     kernel/   kernel_plan.md  kernel_log/      库：计划与日志（索引、日期分卷、历史归档）
     gui/      gui_plan.md  gui_log/            桌面程序：计划与日志（同上）
               gui_components.md  gui_design_prompt.txt   组件与接口 / 设计输入
@@ -34,6 +35,7 @@ docs/
 | [`../CLAUDE.md`](../CLAUDE.md) | 所有参与者 | 协作规矩和指向：项目地图、约定、前后端分工、往来格式、测试与验证、做完一步之后 | 现状 | 约定变了（先提议，用户定稿） |
 | [`../AGENTS.md`](../AGENTS.md) | Codex 等读 `AGENTS.md` 的工具 | 只指向 `CLAUDE.md` | 现状 | 一般不用改 |
 | [`glossary.md`](glossary.md) | 所有参与者 | 样品、通道、分组等用词 | 参考 | 新增或改用词 |
+| [`code_map.md`](code_map.md) | 所有参与者 | 每个文件的关键类和方法、七条主要调用链、想改什么去哪里 | 参考 | 模块增删、主要调用链变了，由后端在事项结项时更新 |
 | [`kernel/kernel_plan.md`](kernel/kernel_plan.md) | 用户、后端 | 库的主表（按提出时间接续，`L` 编号）、约定、架构、未完成事项的详情 | 现状 | 后端在库的事项或排期变化时更新 |
 | [内核日志索引](kernel/kernel_log/README.md) | 用户、后端 | 库的按日执行记录、历史归档（含附录 A～C 和柱状图、散点图的设计原文） | 记录 | 每一步做完，追加到当日分卷 |
 | [`gui/gui_plan.md`](gui/gui_plan.md) | 用户、后端、前端 | 桌面程序的现状、架构、决定、模块结构、路线、待办 | 现状 | 前端随桌面程序进度更新，后端在往来帖同步其进展 |

@@ -36,6 +36,7 @@ from dataclasses import fields, replace
 from types import UnionType
 from typing import Any, Literal, TypeAliasType, Union, cast, get_args, get_origin, get_type_hints
 
+from plotlib.combine import CombineValue
 from plotlib.editdataset import edit_operations
 from plotlib.figure_editor import (AppearanceChanges, BarChanges, CurveChanges, FigureChanges, FigurePatch,
                                    MemberChanges)
@@ -45,12 +46,15 @@ from plotlib.plot_spec import (AxisStyle, BarStyle, ColorbarStyle, CurveKind, Fi
 from .editdataset import (DatasetSnapshot, EditOperation, EditStep, FromDataset, RowBound, RowsFromPoints, RowsSnapshot,
                           edit_operation)
 from .errors import DesktopValueError
-from .requests import (BarRequest, ComputeRequest, CurveRequest, FormulaRowsStep, FormulaStep, OperationStep,
-                       PerSampleValues, PlotAppearanceSettings, PointOffsets)
+from .requests import (BarRequest, CombineStep, ComputeRequest, ComputeStep, CurveRequest, FormulaRowsStep,
+                       FormulaStep, MethodSetting, OperationStep, PerSampleValues, PlotAppearanceSettings, PointOffsets,
+                       ValueRange)
 from .view_types import (AppearanceValues, AxisValues, BarFormValues, BarSeriesStyleEntry, BarStyleValues,
-                         ColorbarValues, ComputeFormValues, ComputeParameterValue, CurveFormValues, FormulaComputeValues,
+                         ColorbarValues, CombineComputeValues, CombineMethodValues, ComputeFormValues,
+                         ComputeParameterValue, CurveFormValues, FormulaComputeValues,
                          FormulaRowsComputeValues, OperationComputeValues, FigureEditPatchValues, FigureKindValue, FigureRefValues,
-                         LayerValues, ScatterMapValues, EditFormValues, EditRowBound, EditRowsSnapshot)
+                         LayerValues, ScatterMapValues, EditFormValues, EditRowBound, EditRowsSnapshot,
+                         ValueRangeValues)
 
 # 表单不开放的字段：设置里有值时转不回表单（界面按样品和分组配色，不给单条线指定颜色）
 _EXCLUDED: dict[type, frozenset[str]] = {LineStyle: frozenset({'color'})}
@@ -275,12 +279,13 @@ def _tuplify_all(value: Any) -> Any:
 def compute_request(values: ComputeFormValues) -> ComputeRequest:
     """将草稿转为计算请求，保留样品、通道、参数、公式各行、输出和套用通道的顺序。
 
-    公式原文原样带入。None 表示全部样品、自动标题或没有套用通道，空标题由空字符串表示。
+    公式原文原样带入，行带不带「层」也照原样。None 表示全部样品、自动标题或没有套用通道，空标题由空字符串表示。
+    公式和成套方法用的 X、分组方案名、范围、X 允许误差和所在窗口可以省略，省略按 None 处理；分组的成员由 Session 计算时填。
     参数里的列表（如带通的一对截止频率）存成元组，设置保持不可变。
     这里只转换数据结构，参数值和公式在计算时校验。
     """
     step = values['step']
-    computed: OperationStep | FormulaStep | FormulaRowsStep
+    computed: ComputeStep
     if step['kind'] == 'operation':
         computed = OperationStep(name=step['name'], channels=tuple(step['channels']), x=step['x'],
                                  params=tuple((name, _step_param(name, value)) for name, value in step['params'].items()))
@@ -288,22 +293,28 @@ def compute_request(values: ComputeFormValues) -> ComputeRequest:
         each = step.get('each')
         computed = FormulaStep(text=step['text'], each=None if each is None else tuple(each))
     elif step['kind'] == 'formula_rows':
-        computed = FormulaRowsStep(rows=tuple((variable, expression) for variable, expression in step['rows']),
+        computed = FormulaRowsStep(rows=tuple(step['rows']),
                                    outputs=tuple(step['outputs']),
                                    each=None if step['each'] is None else tuple(step['each']))
+    elif step['kind'] == 'combine':
+        computed = CombineStep(channels=tuple(step['channels']), value=cast(CombineValue, step['value']),
+                               among=_method(step['among']), within=_method(step['within']),
+                               between=_method(step['between']), feed=step['feed'], keep=tuple(step['keep']))
     else:
         raise DesktopValueError('error.form.option_invalid', field='ComputeFormValues.step.kind',
-                                value=step['kind'], choices="'operation', 'formula', 'formula_rows'")
+                                value=step['kind'], choices="'operation', 'formula', 'formula_rows', 'combine'")
     samples = values['samples']
     return ComputeRequest(dataset_id=values['dataset'], samples=None if samples is None else tuple(samples),
-                          step=computed, title=values['title'])
+                          step=computed, title=values['title'], x=values.get('x'),
+                          group_scheme=values.get('group_scheme'), range=value_range(values.get('range')),
+                          x_tolerance=values.get('x_tolerance'), scope=values.get('scope'))
 
 
 def compute_values(request: ComputeRequest) -> ComputeFormValues:
     """从已记录的计算请求恢复界面草稿，保留自动标题与显式空标题的区别；单式公式没有套用通道时不带 ``each``；
-    参数里的元组转回列表。"""
+    参数里的元组转回列表。X、分组方案名、范围、X 允许误差和所在窗口有值才写。分组的成员快照不进表单：重新提交时按方案那时的成员计算。"""
     step = request.step
-    form_step: OperationComputeValues | FormulaComputeValues | FormulaRowsComputeValues
+    form_step: OperationComputeValues | FormulaComputeValues | FormulaRowsComputeValues | CombineComputeValues
     if isinstance(step, OperationStep):
         form_step = {'kind': 'operation', 'name': step.name, 'channels': list(step.channels), 'x': step.x,
                      'params': {name: _form_param(value) for name, value in step.params}}
@@ -311,11 +322,52 @@ def compute_values(request: ComputeRequest) -> ComputeFormValues:
         form_step = {'kind': 'formula', 'text': step.text}
         if step.each is not None:
             form_step['each'] = list(step.each)
+    elif isinstance(step, CombineStep):
+        form_step = {'kind': 'combine', 'channels': list(step.channels), 'value': step.value,
+                     'among': _method_values(step.among), 'within': _method_values(step.within),
+                     'between': _method_values(step.between), 'feed': step.feed, 'keep': list(step.keep)}
     else:
         form_step = {'kind': 'formula_rows', 'rows': list(step.rows), 'outputs': list(step.outputs),
                      'each': None if step.each is None else list(step.each)}
-    return {'dataset': request.dataset_id, 'samples': None if request.samples is None else list(request.samples),
-            'step': form_step, 'title': request.title}
+    values: ComputeFormValues = {'dataset': request.dataset_id, 'step': form_step, 'title': request.title,
+                                 'samples': None if request.samples is None else list(request.samples)}
+    if request.x is not None:
+        values['x'] = request.x
+    if request.group_scheme is not None:
+        values['group_scheme'] = request.group_scheme
+    if request.range is not None:
+        values['range'] = {'by': request.range.by, 'low': request.range.low, 'high': request.range.high}
+    if request.x_tolerance is not None:
+        values['x_tolerance'] = request.x_tolerance
+    if request.scope is not None:
+        values['scope'] = request.scope
+    return values
+
+
+def value_range(values: ValueRangeValues | None) -> ValueRange | None:
+    """范围的表单值 → 设置；两端都没填时是不限定，返回 None。"""
+    if values is None or (values['low'] is None and values['high'] is None):
+        return None
+    if values['by'] not in ('index', 'x', 'y'):
+        raise DesktopValueError('error.form.option_invalid', field='ValueRangeValues.by', value=values['by'],
+                                choices="'index', 'x', 'y'")
+    return ValueRange(values['by'], values['low'], values['high'])
+
+
+def _method(values: CombineMethodValues | None) -> MethodSetting | None:
+    """一段成套方法的表单值 → 设置：参数按表单顺序，多选的列表存成元组。"""
+    if values is None:
+        return None
+    return values['name'], tuple((name, tuple(value) if isinstance(value, list) else value)
+                                 for name, value in values['params'].items())
+
+
+def _method_values(setting: MethodSetting | None) -> CombineMethodValues | None:
+    """`_method` 的反方向。"""
+    if setting is None:
+        return None
+    return {'name': setting[0], 'params': {name: list(value) if isinstance(value, tuple) else value
+                                           for name, value in setting[1]}}
 
 
 def _step_param(name: str, value: ComputeParameterValue) -> Any:

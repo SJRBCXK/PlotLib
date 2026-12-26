@@ -16,7 +16,7 @@ import pytest
 from conftest import raises_key
 
 import plotlib
-from plotlib import (Dataloader, DataPlotter, DataSet, Group, GroupBuilder, OutputTable, Selection, TableData,
+from plotlib import (Dataloader, DataPlotter, DataSet, Group, GroupBuilder, OutputTable, Selection, TableData, combine,
                      delete_channels, from_table_data, group_views, insert_index, interior_gaps, join_columns,
                      join_samples, merge, merge_groups, pick_samples, points, resampled_channels, run_formula,
                      run_operation, sample_views, select, set_units, split_channels, to_table, to_table_data, trim_rows)
@@ -252,6 +252,7 @@ def test_every_entry_that_takes_a_dataset_rejects_output_tables():
         'merge_groups': lambda: merge_groups(table, Group(data, {'g': {'num': [7]}}), {}),
         'run_operation': lambda: run_operation(table, 'normalize'),
         'run_formula': lambda: run_formula(table, 'c1'),
+        'combine': lambda: combine(table, 1, 'max', among=('summary', {'stats': ['mean']})),
         'resampled_channels': lambda: resampled_channels(table, 'filter', x=0, kind='lowpass', cutoff=0.1, order=2),
         'interior_gaps': lambda: interior_gaps(table),
         'points': lambda: points(table, data),

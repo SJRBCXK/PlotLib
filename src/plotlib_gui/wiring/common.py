@@ -29,7 +29,8 @@ from plotlib_gui.views import dataset_options, group_scheme_items, preview_colum
 type PlotForm = CurvePlotForm | BarPlotForm
 
 _DATASET_ACTIONS = ('data_preview', 'compute_data', 'compute_formula',     # 要先选中一个数据集
-                    'compute_normalize', 'compute_smooth', 'onset', 'edit_dataset')
+                    'compute_among', 'compute_group', 'compute_advanced',
+                    'compute_normalize', 'compute_smooth', 'onset', 'peaks', 'edit_dataset')
 
 
 class WiringPart(QObject):
@@ -70,7 +71,7 @@ class WiringPart(QObject):
             window.group_list.set_schemes(None, [])
             window.status_strip.set_summary(ui_text('status.no_dataset'))
         else:
-            window.group_list.set_schemes(entry.id, group_scheme_items(self._session, entry.id))
+            window.group_list.set_schemes(entry.id, group_scheme_items(self._session, entry.id), entry.name)
             dataset = entry.dataset
             window.group_list.set_samples(sample_items(dataset))      # 组摘要用实际编号查找样品名。
             window.status_strip.set_summary(ui_count('status.dataset_summary', dataset.num_samples,

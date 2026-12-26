@@ -453,9 +453,8 @@ class EditDatasetWiring(WiringPart):
         if draft is None:
             dialog.close_confirmed()
             return True
-        table_changed = draft.locked and dialog.table_changed()
         output = draft.table_type == 'output'
-        if (draft.dirty or table_changed) and not (output and self._is_exported(dialog)):
+        if self._is_unsaved(dialog):
             bring_up(dialog)                       # 退出程序时逐个问，先把这个窗口提到最前
             choice = dialog.confirm_close(not output, output)
             if choice == 'keep':
@@ -472,6 +471,18 @@ class EditDatasetWiring(WiringPart):
             draft.cancel_table_edit()
         dialog.close_confirmed()
         return True
+
+    def _is_unsaved(self, dialog: EditDatasetDialog) -> bool:
+        """有没保存的改动：草稿或表格改过；输出表整表导出过、之后没再改的不算。"""
+        draft = self._benches[dialog].draft
+        if draft is None or not (draft.dirty or (draft.locked and dialog.table_changed())):
+            return False
+        return draft.table_type != 'output' or not self._is_exported(dialog)
+
+    @property
+    def unsaved(self) -> int:
+        """有没保存的改动的工作台有几个。"""
+        return sum(self._is_unsaved(dialog) for dialog in self._benches)
 
     def _is_exported(self, dialog: EditDatasetDialog) -> bool:
         """窗口里现在的表和最近一次整表导出的一样。按内容比，改了又改回去也算没改。"""

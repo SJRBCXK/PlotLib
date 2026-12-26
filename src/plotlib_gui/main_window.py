@@ -3,7 +3,10 @@
 快捷栏和菜单共用动作。外部接线通过动作可用状态和操作信号与主窗口交互。
 """
 
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Literal
 
 from PySide6.QtCore import QEvent, QObject, QSize, QTimer, Qt, Signal, Slot
 from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPaintEvent, QPainter
@@ -14,6 +17,7 @@ from PySide6.QtWidgets import (
     QMdiArea,
     QMdiSubWindow,
     QMenu,
+    QMessageBox,
     QSplitter,
     QStyle,
     QStyleOptionToolButton,
@@ -31,7 +35,7 @@ from plotlib_gui.panels.catalog import DataSetList, GroupList, ResultTree
 from plotlib_gui.panels.feedback import ErrorDialog, StatusStrip
 from plotlib_gui.panels.figure_window import FigureWindow, ZOOM_SHORTCUTS, ZOOM_STEP, cascade_subwindows
 from plotlib_gui.panels.file_dialogs import ImportDialog
-from plotlib_gui.theme.qt_theme import apply_theme, make_label, make_panel, render_hidpi_icon
+from plotlib_gui.theme.qt_theme import apply_theme, make_action_button, make_label, make_panel, plain_tooltip, render_hidpi_icon
 
 _WORKSPACE_HORIZONTAL_MARGIN = 16
 
@@ -89,6 +93,7 @@ class _CatalogPinButton(QToolButton):
 
 class MainWindow(QMainWindow):
     """提供菜单、快捷栏、对象目录和绘图子窗口的主工作区。"""
+    new_project_requested = Signal()
     open_project_requested = Signal(str)
     save_project_requested = Signal(object)
     export_requested = Signal()
@@ -99,7 +104,9 @@ class MainWindow(QMainWindow):
     edit_dataset_requested = Signal()
     compute_requested = Signal(str)
     compute_operation_requested = Signal(str)
+    combine_requested = Signal(str)  # among 为样品间，group 为分组计算，advanced 为高级公式。
     onset_requested = Signal()
+    peaks_requested = Signal()
     plot_form_requested = Signal(str)
 
     def __init__(self):
@@ -130,7 +137,7 @@ class MainWindow(QMainWindow):
         self.group_list.count_changed.connect(lambda count: self._set_catalog_count(1, count))
         self.result_tree.count_changed.connect(lambda count: self._set_catalog_count(2, count))
         self.setStatusBar(self.status_strip)
-        self.setWindowTitle("PlotLib")
+        self.set_project(None, False)
         apply_theme(self)
         self.catalog_tabs.tabBar().installEventFilter(self)
         self._fit_toolbar()
@@ -230,13 +237,25 @@ class MainWindow(QMainWindow):
         menu_bar.setNativeMenuBar(False)
 
         file_menu = menu_bar.addMenu(ui_text("workspace.menu.file"))
-        self._add_action(file_menu, "open_project", ui_text("workspace.open_project_action"), self._choose_project)
+        self._add_action(file_menu, "new_project", ui_text("workspace.new_project"), self.new_project_requested.emit)
+        opened = self._add_action(file_menu, "open_project", ui_text("workspace.open_project_action"), self._choose_project)
+        self._recent_projects = file_menu.addMenu(ui_text("workspace.recent_projects"))
+        self._recent_projects.setToolTipsVisible(True)
+        self._recent_projects.setEnabled(False)
+        opened.enabledChanged.connect(self._sync_recent_projects)
+        file_menu.addSeparator()
         self._add_action(
             file_menu, "save_project", ui_text("workspace.save_project"), lambda: self.save_project_requested.emit(None),
         )
         self._add_action(
             file_menu, "save_project_as", ui_text("workspace.save_project_as_action"), self._choose_project_destination,
         )
+        for name, key in (("new_project", "Ctrl+N"), ("open_project", "Ctrl+O"),
+                          ("save_project", "Ctrl+S"), ("save_project_as", "Ctrl+Shift+S")):
+            action = self._actions[name]
+            action.setShortcut(QKeySequence(key))
+            action.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
+            self.addAction(action)
         file_menu.addSeparator()
         self._add_action(file_menu, "export", ui_text("workspace.export_figure"), self.export_requested.emit)
         file_menu.addSeparator()
@@ -263,7 +282,11 @@ class MainWindow(QMainWindow):
         formula = self._add_action(analysis_menu, "compute_formula", ui_text("workspace.compute_formula_action"),
                                    lambda: self.compute_requested.emit("formula"))
         formula.setIconText(ui_text("workspace.compute_formula_shortcut"))
+        for mode in ("among", "group", "advanced"):
+            self._add_action(analysis_menu, f"compute_{mode}", ui_text(f"workspace.compute_{mode}_action"),
+                             lambda selected=mode: self.combine_requested.emit(selected))
         self._add_action(analysis_menu, "onset", ui_text("onset.action"), self.onset_requested.emit)
+        self._add_action(analysis_menu, "peaks", ui_text("peaks.action"), self.peaks_requested.emit)
 
         plot_menu = menu_bar.addMenu(ui_text("workspace.menu.plot"))
         self._add_action(
@@ -342,13 +365,67 @@ class MainWindow(QMainWindow):
             else:
                 window.zoom_by(factor)
 
+    def set_project(self, name: str | None, modified: bool, *, partial: bool = False,
+                    default_path: str | Path | None = None):
+        """同步标题和另存建议路径。由接线层决定部分恢复时的副本名。"""
+        self._project_destination = str(default_path or name or (ui_text("workspace.untitled_project") + ".plb"))
+        title = name or ui_text("workspace.untitled_project")
+        if modified:
+            title += " *"
+        if partial:
+            title += " · " + ui_text("workspace.project_partial")
+        self.setWindowTitle(f"{title} — PlotLib")
+
+    def _sync_recent_projects(self):
+        """最近工程与打开工程共用忙碌状态，空菜单始终禁用。"""
+        self._recent_projects.setEnabled(self._actions["open_project"].isEnabled() and not self._recent_projects.isEmpty())
+
+    def set_recent_projects(self, paths: Sequence[str | Path]):
+        """按传入顺序重建菜单。重名时显示父目录，打开时始终使用原路径。"""
+        menu = self._recent_projects
+        menu.clear()
+        names = Counter(Path(path).name.casefold() for path in paths)
+        for path in paths:
+            file = Path(path)
+            label = file.name
+            if names[label.casefold()] > 1:
+                label += f" — {file.parent}"
+            action = menu.addAction(label.replace("&", "&&"))
+            action.setToolTip(plain_tooltip(str(path)))
+            action.triggered.connect(lambda checked=False, target=str(path): self.open_project_requested.emit(target))
+        self._sync_recent_projects()
+
+    def confirm_project_close(self, name: str | None) -> Literal["save", "discard", "cancel"]:
+        """询问未保存的工程。关闭弹窗或按 Esc 取消切换，保存由调用方执行。"""
+        box = QMessageBox(self)
+        box.setObjectName("projectClose")
+        box.setWindowTitle(ui_text("workspace.project_close_title"))
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setText(ui_text("workspace.project_close", name=name or ui_text("workspace.untitled_project")))
+        save = make_action_button(ui_text("workspace.project_save"), primary=True)
+        discard = make_action_button(ui_text("workspace.project_discard"))
+        discard.setProperty("variant", "danger")
+        cancel = make_action_button(ui_text("common.cancel"))
+        box.addButton(save, QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(discard, QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton(cancel, QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(save)
+        box.setEscapeButton(cancel)
+        box.exec()
+        clicked = box.clickedButton()
+        box.deleteLater()
+        if clicked is save:
+            return "save"
+        return "discard" if clicked is discard else "cancel"
+
     def _choose_project(self):
         path, _ = QFileDialog.getOpenFileName(self, ui_text("workspace.open_project"), "", ui_text("filters.project"))
         if path:
             self.open_project_requested.emit(path)
 
     def _choose_project_destination(self):
-        path, _ = QFileDialog.getSaveFileName(self, ui_text("workspace.save_project_as"), "", ui_text("filters.project"))
+        path, _ = QFileDialog.getSaveFileName(self, ui_text("workspace.save_project_as"),
+                                              self._project_destination, ui_text("filters.project"))
         if path:
             self.save_project_requested.emit(path)
 

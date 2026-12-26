@@ -105,7 +105,7 @@ class ResultItem(TypedDict):
     dataset_name: NotRequired[str]  # 批次行的主标题。
     detail_label: NotRequired[str]  # 批次行的副标签，如「9 张」或 Plotly。
     custom_name: NotRequired[str | None]
-    removed_count: NotRequired[int]  # 当前批次中保留的删除标记数。
+    removed_count: NotRequired[int]  # 当前分图方式下已删除、可以恢复的图数。
 
 
 class PreviewColumnItem(TypedDict):
@@ -167,7 +167,95 @@ class FormulaComputeValues(TypedDict):
     each: NotRequired[list[int]]  # 仅在使用 y 时填写。
 
 
-type FormulaRows = list[tuple[str, str]]  # 按界面顺序保留变量名和表达式原文。
+type FormulaLayer = Literal["sample", "group", "all"]
+type ComputeScope = Literal["sample", "among", "group"]
+type FormulaRows = list[tuple[str, str] | tuple[str, str, FormulaLayer]]  # 省略层时按每个样品执行。
+
+
+class ValueRangeValues(TypedDict):
+    """取值前的闭区间，序号从 0 起，缺省一端表示该侧不限。"""
+
+    by: Literal["index", "x", "y"]
+    low: float | None
+    high: float | None
+
+
+class XCheckValues(TypedDict):
+    """按当前范围和核对方式请求 X 概况，独立于计算通道和方法。"""
+
+    dataset: int
+    samples: list[int] | None
+    x: ComputeX
+    range: ValueRangeValues | None
+    x_tolerance: float | None  # None 只比较行数，0 仅容许舍入误差。
+    group_scheme: str | None
+
+
+class LayeredCheckValues(XCheckValues):
+    """分层公式检查绑定输入、执行范围与窗口允许的写法。"""
+
+    rows: FormulaRows
+    outputs: list[str]
+    scope: ComputeScope | None  # 高级公式不限制层或成员引用。
+
+
+class XSampleItem(SampleItem):
+    """一条样品曲线裁切后的 X 概况，差值相对首个样品或本组首个样品。"""
+
+    group: str | None
+    rows: int
+    low: float | None
+    high: float | None
+    step: float | None
+    difference: float | None
+    matches: bool
+    group_difference: float | None
+    group_matches: bool | None
+
+
+class XOverviewValues(TypedDict):
+    """按样品或组序排列的核对结果，common 为 X 的共同区间。"""
+
+    samples: list[XSampleItem]
+    matches: bool
+    group_matches: bool | None
+    common: list[float] | None
+
+
+class CombineParameterItem(TypedDict):
+    """库登记的参数。成员候选由当前样品范围或分组方案提供。"""
+
+    name: str
+    type: Literal["choice", "choices", "member"]
+    choices: list[str]
+
+
+class CombineMethodItem(TypedDict):
+    """一种可用于样品间、组内或组间计算的方法。"""
+
+    name: str
+    per_member: bool  # 每个成员各得一个结果，组内使用时不能继续做组间计算。
+    parameters: list[CombineParameterItem]
+
+
+class CombineMethodValues(TypedDict):
+    """单段设置，只提交当前方法的参数。"""
+
+    name: str
+    params: dict[str, int | str | list[str]]
+
+
+class CombineComputeValues(TypedDict):
+    """按通道套用同一套方法。样品间单独执行，组间接在组内之后。"""
+
+    kind: Literal["combine"]
+    channels: list[int]
+    value: str
+    among: CombineMethodValues | None
+    within: CombineMethodValues | None
+    between: CombineMethodValues | None
+    feed: str | None  # 组内多项汇总时选一项供组间计算。
+    keep: list[Literal["value", "within"]]  # 除末步外额外保留的结果。
 
 
 class FormulaRowsComputeValues(TypedDict):
@@ -184,8 +272,13 @@ class ComputeFormValues(TypedDict):
 
     dataset: int
     samples: list[int] | None  # None 表示全部样品。列表按所选样品顺序传递。
-    step: OperationComputeValues | FormulaComputeValues | FormulaRowsComputeValues
+    step: OperationComputeValues | FormulaComputeValues | FormulaRowsComputeValues | CombineComputeValues
     title: str | None  # None 使用自动标题；空字符串显式隐藏结果列标题。
+    x: NotRequired[ComputeX]  # 成套方法或分层公式的 X，内置计算沿用 step.x。
+    group_scheme: NotRequired[str | None]  # 方案快照由 Session 生成。
+    range: NotRequired[ValueRangeValues | None]
+    x_tolerance: NotRequired[float | None]
+    scope: NotRequired[ComputeScope]  # 省略时兼容不限制写法的旧请求。
 
 
 class ComputeParameterItem(TypedDict):
@@ -232,6 +325,8 @@ class FormulaCheckValues(TypedDict):
     default_title: str | None  # 检查阶段可推断的单列标题；用到 y 时等试算生成。
     uses_y: NotRequired[bool]
     variables: NotRequired[list[str]]  # 分行解析成功时按行返回规整后的变量名。
+    layered: NotRequired[bool]  # 需要跨样品计算时显示 X。
+    uses_groups: NotRequired[bool]  # 需要分组时显示方案选择。
 
 
 class ComputePreviewColumnItem(PreviewColumnItem):
@@ -282,6 +377,9 @@ class ComputePreviewValues(TypedDict):
     resampled: NotRequired[list[ComputeResampledItem]]  # 兼容尚未提供重采样统计的预览。
     gaps: NotRequired[list[ComputeGapItem]]  # 兼容尚未提供输入缺测统计的预览。
     offsets: NotRequired[list[ComputeOffsetItem]]  # 裁行时回填；None 偏移表示该样品保留零行。
+    layer: NotRequired[FormulaLayer]  # 结果中最细的输出层。
+    omitted: NotRequired[list[SampleItem]]  # 没有参加分组计算的样品。
+    outside: NotRequired[list[FormulaMissingChannelsItem]]  # Y 范围内没有匹配点的样品和通道。
 
 
 class EditUnboundedRows(TypedDict):

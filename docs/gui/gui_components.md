@@ -61,6 +61,7 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 | `file_dialogs.py` | 导入与导出设置 |
 | `reorder.py` | 样品重排 `ReorderDialog`、统一编组工作台 `GroupWorkbenchDialog` |
 | `compute.py` | 数据集计算窗口 `ComputeDialog` |
+| `combine.py` | 分组计算、样品间计算和高级公式窗口 `CombineDialog` |
 | `formula_editor.py` | 计算窗口的分行公式编辑区 |
 | `collect.py` | 原始文件收集向导 `CollectWizard` |
 | `feedback.py` | 状态栏与错误详情 |
@@ -101,7 +102,7 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 ## 3. 组件清单
 
 按优先级分两批。第一批是「导入数据 → 分组 → 绘图 → 看图」跑通所需的，验收只看这条闭环；第二批可以晚一点。
-工程文件的打开和保存、导出在 G4 之后才接通，组件可以先画，但不算第一批的验收项。
+工程文件的交互与接线分工见 [D02](gui_plan.md#d02-detail)。
 
 ### 第一批
 
@@ -110,10 +111,10 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 菜单从左到右为「文件｜数据｜分组｜分析｜绘图｜视图」。
 
 - **菜单**：
-  - 文件：打开工程…（`*.plb`）、保存工程、工程另存为…、导出当前图…、退出（工程和导出在 G4 之后接通）；
+  - 文件：新建工程、打开工程…（`*.plb`）、最近工程、保存工程、工程另存为…、导出当前图…、退出；
   - 数据：导入数据…（打开 3.2 的导入对话框）、数据预览与数据集处理…（3.23）；
   - 分组：管理分组、新建分组；
-  - 分析：「计算数据…」打开内置计算页，「公式计算…」打开公式页（3.21），「起始点检测…」打开专页（3.22）。入口使用当前数据集；
+  - 分析：「计算数据…」打开内置计算页，「公式计算…」打开公式页（3.21），「起始点检测…」打开专页（3.22），「寻峰与拟合…」请求打开独立分析窗口。入口使用当前数据集；
   - 绘图：折线图…、散点图…、柱状图…：各打开对应的绘图设置窗口（3.6、3.13），折线图和散点图打开的是同一个曲线图设置，只是新图层的默认画法不同；
     设置窗口里的「绘制」按钮才真正提交；
   - 视图：显示目录（Ctrl+B）、层叠窗口、平铺窗口、关闭全部窗口。层叠按绘图区可用大小排布可见图窗，优先露出标题栏，保留最小化停靠区和活动图窗。后排图窗可点击标题栏激活。
@@ -124,9 +125,13 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 - **数据集树外框**：聚焦和常态均使用透明边框，选中行仍有颜色反馈，保留键盘导航。
 - **中央**：`QMdiArea`，装图窗（3.8），目录折叠及调宽始终保留同一容器和既有图窗。
 - **状态栏**：见 3.10。
-- **信号**：每个菜单项一个，如 `open_project_requested(path)`、`save_project_requested(path | None)`、`export_requested`。
+- **信号**：新建发 `new_project_requested()`，打开与最近工程发 `open_project_requested(path)`，保存发 `save_project_requested(None)`，另存为发 `save_project_requested(path)`。
   需要选文件的操作，由主窗口弹出文件对话框，选好后带上路径发出；取消就不发。
-- **方法**：窗口标题用 Qt 的 `setWindowTitle(str)` 设置。`set_action_enabled(name, bool)` 控制菜单及对应快捷按钮的可用状态，参数仍由库校验。`set_catalog_visible(visible)` 供窗口内部动作及预览统一控制目录可见性，目录回填接口保持现有契约。
+- **方法**：`set_project(name, modified, *, partial=False, default_path=None)` 接收另存建议路径并显示工程名，未命名时传 `None`。星号和「部分恢复」互相独立。`set_action_enabled(name, bool)` 控制菜单及对应快捷按钮的可用状态，参数仍由库校验。`set_catalog_visible(visible)` 供窗口内部动作及预览统一控制目录可见性，目录回填接口保持现有契约。
+
+- **文件动作**：`new_project`、`open_project`、`save_project`、`save_project_as` 分别对应 Ctrl+N、Ctrl+O、Ctrl+S、Ctrl+Shift+S。接线层控制启停。`set_recent_projects(paths)` 按传入顺序展示，重名附父目录，悬停显示原路径。列表为空或打开动作禁用时不可用。
+- **关闭确认**：`confirm_project_close(name)` 返回 `save`、`discard` 或 `cancel`。保存为默认动作，Esc 和关闭弹窗取消切换。接线层在保存失败或另存取消时终止切换。
+- **切换工程**：确认切换后在回填新目录前分别调用 `dataset_list.reset()`、`group_list.reset()`、`result_tree.reset()`，清空旧树、选区、摘要、图窗状态和滚动位置，不改变目录宽度与固定状态。工程内普通刷新继续使用原回填方法。
 
 #### 3.2 导入对话框 `ImportDialog` 和数据集目录 `DataSetList`
 
@@ -134,6 +139,7 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 
 - `ImportDialog`：选文件（路径）、**每个样品占几列**（整数，≥ 2，含样品名那一列；读数据必须要这个数）。点「导入」后发出
   `open_requested(path: str, columns_per_sample: int)`，主窗口以 `open_data_requested(path, columns_per_sample)` 转发。取消不发请求。导入的结果是**新增**一个数据集。
+- `DataSetList` 保留最后一项选择，点空白或从空白拖动均不改变选区，多选可逐项减选。组与图形页仍可清空选区。
 - `DataSetList` 在每个数据集下固定显示「样品」和「子数据集」文件夹。导入的数据在顶层，派生数据集收在父项的「子数据集」文件夹。
 - 数据集名用 13 px 半粗体。容器行用浅底、线性图标与右对齐的正文字体计数，字族与图形页副信息一致。样品行和分组摘要共用固定宽度的等宽编号徽标，名称右端省略。悬停提示保留完整名称，容器计数和样品编号也可通过无障碍文本读取。
   `set_datasets(datasets: Sequence[DatasetItem])` 接收 `id`、`name` 和 `parent`。导入条目的 `parent` 为 `None`，派生条目保留父编号。父项已删除时，派生条目显示在顶层。
@@ -156,7 +162,7 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 
 每个数据集可以有零套或多套分组方案。每套方案属于一个数据集。
 
-- `set_schemes(dataset_id, schemes)` 回填方案和分组两级树。组行显示名称、样品号列表与指定的样式小样。组条目如 `{'name': 'A', 'num': [0, 3], 'linestyle': 'dash'}`。
+- `set_schemes(dataset_id, schemes, dataset_name="")` 回填两级树。传入所属数据集名时，页首右端省略长名并提供完整提示，空方案提示也包含名称；重置或未传名称时隐藏页首。组行显示名称、样品号列表与指定的样式小样。组条目如 `{'name': 'A', 'num': [0, 3], 'linestyle': 'dash'}`。
   `dataset_id=None` 表示没有选中数据集。
 - 单选时摘要显示组名、成员数和样式小样，成员按保存顺序显示编号和样品名。多选时每组有独立小节标题，显示组名、组内成员数和已配置的颜色，接着按保存顺序列出本组全部成员。顶栏总样品数按实际编号去重。长名称可悬停看全文，成员较多时用 8 px 滚动条。
 - 双击或回车编辑当前方案或组。删除和查看数值通过右键菜单，Delete 键删除选区。单删确认框显示名称，多选删除菜单和确认框显示数量。
@@ -347,7 +353,7 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 
 #### 3.21 计算窗口 `ComputeDialog`（D06）
 
-窗口标题旁显示当前数据集和样品范围。左侧切换「内置计算」与「公式」，右侧结果区提供独立的样品、通道筛选和数值表格。
+窗口标题旁显示当前数据集和样品范围。三个计算窗口的左右栏默认按 5∶6 分配，拖动中间手柄可调宽，任一栏均不可折叠。下拉框收起时滚轮交给外层表单。左侧切换「内置计算」与「公式」，右侧结果区提供独立的样品、通道筛选和数值表格。
 
 - 内置计算提供范数、归一化、平滑、求导、按列汇总、起点归零、缩放平移、累积积分、基线扣除和滤波。需要 X 的算子默认使用每个样品从 0 起的行序号，也可从下拉框选原通道作 X。序号模式下全部原通道均可参与计算。计算通道复用 3.16 的批量勾选，原通道选项使用相同的编号徽标。X 下拉框的「序号」预留同宽徽标位置，文字与通道名称左对齐。
 - 新窗口的计算通道与公式套用通道默认不勾选，可在下拉框中全选。切换算子保留已勾选的计算通道，回填已有设置时使用保存的选择。只引用固定通道 `cN` 的公式依据公式本身取列。
@@ -400,6 +406,24 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 - 计算：归一化、分组汇总等；
 - Plotly 滑块的其他设置。曲线累积开关见 3.6。
 
+#### 3.24 分组计算与样品间计算 `CombineDialog`（D47）
+
+- D50 高级公式复用 `CombineDialog(mode="advanced")`，只显示公式编辑、样品、可选方案、X、范围、X 核对与概况、结果预览。主窗口动作 `compute_advanced` 发 `combine_requested("advanced")`。原有 `grouped` 构造方式继续可用。
+- 高级公式默认不使用分组，方案变更后保留仍存在的选择，方案被删或换数据集时回到不分组。勾选的样品不会因未入组自动消失。按样品、按组、全部三层均可用，函数目录不按 `across` 过滤。分层检查传 `scope=None`，预览和创建省略 `scope`。
+
+- 样品间计算和分组计算各有独立入口。分组页按方案顺序显示组号，组内位置自 0 起。通道初始不勾选。内置计算、组合方法和公式套用通道都按列表顺序提交，回填旧选择时同样处理。
+- 两个窗口的方法页和公式页共用标签列宽。默认与紧凑尺寸下，公式编辑区随可用高度伸缩，工具栏首屏可见。长公式在行区内滚动，额外范围字段或长诊断超出窗口时允许整页滚动。组间计算默认折叠，勾选后才可选择方法和「同时输出组内结果」。关闭或组内方法不支持时隐藏参数并保留草稿，不提交组间方法、输入和输出选项。
+- 样品间、分组和高级公式将相邻同层行显示为一个块，普通计算不显示块。标题不占用行号，原始行序、诊断位置、隐式样品层和显式层均保留。单行无变量且层为「每个样品」时仍按单式处理。删除最后一行清空内容并复位计算层，只有干净空行禁用删除。
+- 回车和加号在本行后加同层行。标题「新块」插在整块后，样品间一键切到另一层，分组选其他两层之一。窄窗在标题更多菜单新建。标题换层作用于整块，行内更多菜单仅改本行。移动保留层，整块删除有内容时确认，不连删后续引用。
+- 函数菜单读取 `formula_catalog()`。除高级公式外，先按 `across` 限定窗口，再生成分类、字母索引和示例。成员汇总取 `reduces`，含 `count` 在内共 13 项，极值定位单列。普通示例不自动改层。高级公式的三层峰高差示例替换整份公式，已有内容时先确认。
+- 「与前一个比」按当前成员顺序求差值、比值或变化率。第一个成员结果缺测，组内比较不跨组，逐成员输出不再接组间计算。
+- 样品间计算先选通道和取值方式，再按方法选择实际样品号。汇总使用勾选样品；两个相比只提交比较对象和参考对象，隐藏样品多选并保留原勾选。都与参考比仅从已勾选样品中取参考，取消原参考时选首个已选样品，清空时禁用参考和计算。
+- 方法参数根据登记生成。整条曲线和极值位置显示 X。分组、样品间计算及分层公式默认使用通道 0，缺少时使用序号。刷新保留仍可用的选择，包括手动选择的序号。组内多项汇总接组间时须选一项作为输入；逐成员结果禁用组间。保留中间结果只提交当前可用选项。
+- 两类计算共用 `ComputeWindow` 的试算、筛选和创建逻辑。右栏先展示后端展开的步骤，再按需显示结果表和未参与的样品。筛选只改变显示。只有对应草稿的试算成功后才能创建。
+- `CombineRange` 共享序号、X 范围与核对设置。方法页另有 Y 范围，转换时由后端展开为掩码表达式。X 核对默认关闭，只核对行数；开启后容差与 X 同单位。概况表列出全体和组内核对，支持回填共同范围。关闭核对时只写「行数一致／行数不同」，开启后显示「对齐／未对齐」。
+- 核对关闭且用到 X 时，在开关下提示 X 最大差值。只做组内计算取各组内部的最大差值，组间、样品间和公式页取全体最大差值。跳过不可比较项，零值或小于典型点距百万分之一的差值不提示。提示不影响试算与创建。
+- 转成步骤在同一窗口切到公式页，保留实际样品、方案、通道和 X。普通计算仅逐样品，样品间支持样品和全部两层，分组支持三层。插入菜单按入口列出样品或分组引用。
+
 ## 4. 组件接口（G4.5 定稿）
 
 下面的总表和规则是 2026-11-30 前后端一起定的（讨论过程见 `collab/threads.md`），之后的改动（如 `DatasetItem.source`）已同步进表。
@@ -420,7 +444,7 @@ G4.5b 起，组件参数、表单返回值和画廊数据共用 [`view_types.py`
 | `GroupConfigValues` | `dict[str, GroupOptions]` | 重排和批量编组共用。组名键按预览行序排列，每组至少有 `num`，默认样式键省略。提交信号用 Qt 的 `object` 参数保留字典的插入顺序。 |
 | `GroupPlanner` | `planner(samples, *, groups=None, size=None, linestyles=True, names=None) -> GroupConfigValues` | `samples` 和返回的 `num` 使用实际样品号。`groups` 与 `size` 恰填一个。工作台传当前草稿的组名 `names: Sequence[str]` 以续号，旧调用省略此项。输入错误以 `ValueError` 抛出，面板显示异常原文。 |
 | `CollectValues` | `folder: str`、`file_type: str`、`skip_lines: int`、`channels: list[tuple[str, int]]`、`output: str` | 通道由标签和从 1 开始的源列号组成，顺序即输出列顺序。配置 JSON 对应 `file_type`、`skip_lines`、`channels` 三项。 |
-| `ResultItem` | `id: int`、`title: str`、`dataset: int`、`figures: list[ResultFigureItem]`；可省 `dataset_name: str`、`detail_label: str`、`custom_name: str \| None`、`removed_count: int` | 批次行的数据集名称、副标签、自定义名称和已删除图数。旧载荷仍可回填，`title` 保留为可读标题及无障碍文本。 |
+| `ResultItem` | `id: int`、`title: str`、`dataset: int`、`figures: list[ResultFigureItem]`；可省 `dataset_name: str`、`detail_label: str`、`custom_name: str \| None`、`removed_count: int` | 批次行的数据集名称、副标签、自定义名称和当前分图方式下可恢复的已删除图数。旧载荷仍可回填，`title` 保留为可读标题及无障碍文本。 |
 | `ResultFigureItem` | `key: int \| str \| None`、`title: str`、`window_state: Literal["visible", "hidden", "closed"]`、`active: bool`；可省 `custom_name: str \| None`、`default_title: str` | Matplotlib 使用真实图键，Plotly 每批一条「全部页」，GUI 用 `None` 标识。只有可见窗口可以激活。自定义名和默认标题分别供改名框回填和占位。 |
 | `PreviewColumnItem` | `sample: int`、`channel: int`、`title: str`；可省 `sample_name: str`、`unit: str`、`channel_label: str`、`channel_source: str` | 对应 `DataSet` 中实际存在的列。面板可为表头、筛选项和提示补充 `channel_label`，缺省时沿用单位。`channel_source` 补充筛选项和提示中的源通道说明。 |
 | `ExportValues` | `scope`、`format`、`dpi: int \| None`、`folder: str`、`name: str`、`root: str \| None`、`subfolders: dict[int, str \| None]`、`prefix: str`、`suffix: str` | `name` 仅单图使用，PNG 提供 DPI。整组与多选可设置前后缀；总文件夹为 `None` 时直接用保存位置，单批的子文件夹为 `None` 时直接写入其父目录。 |
@@ -480,6 +504,7 @@ G4.5b 定义窗口状态三态，G4.5f 接入隐藏窗口及其目录显示。�
 - 正向转换时 `dataset` 为 `None`、`figsize` 只填了一边，都报 `ValueError`，由接线层弹窗。表单最好在这两种情况下先禁用「绘制」，`forms.py` 是兜底。
 - 选项值标 `str`，转成请求时由 `forms.py` 用库的 `Literal`（`typing.get_args`）检查，不合法报 `ValueError`，不在 GUI 里另抄一份选项表。
 - 计算表单（D06，2026-12-08）：`compute_request` 把 `ComputeFormValues` 转成 `ComputeRequest`，list 转成 tuple，`params` 按填写顺序存成 `(参数名, 值)` 对；`step.kind` 不是 `operation`、`formula` 或 `formula_rows` 时报 `ValueError`。`compute_values` 反向转换，两个方向往返完全相等。公式（L48a，2026-12-08）：单式 `each` 转成 `FormulaStep.each`（不用 `y` 时表单不带这个键、请求为 None）；分行的 `rows`、`outputs`、`each` 按原顺序转成 `FormulaRowsStep` 的元组，`each=None` 原样保留。参数值本身由库在试算时检查。
+- 分层公式与成套方法（D47，2026-12-25）：`rows` 的第三项「层」写没写都原样保留。`CombineComputeValues` 转成 `CombineStep`，各段方法存成 `(方法名, ((参数名, 值), …))`，多选参数转成元组。`x`、`group_scheme` 省略按 `None` 处理，反向转换时有值才写。请求里的分组成员快照不进表单，重新提交时按方案当时的成员计算。`range` 两端都没填时按不限处理；`x_tolerance` 为 `None` 是不核对 X，0 是只放过舍入误差；`scope` 省略时不限制公式写法。
 
 **定稿补充**
 
@@ -557,6 +582,10 @@ C2 目录接线已完成。批量窗口键 `ResultWindowKey` 为 `(batch_id, fig
 | `OperationComputeValues` | 表单的 `step` | `kind='operation'`，传登记名、原通道号列表、X 来源及参数。通道顺序原样传递。`x` 为原通道号、`'index'`（各样品从 0 起的行序号）或 `None`（算子无需 X）。 |
 | `FormulaComputeValues` | 表单的 `step` | `kind='formula'`，传 `text` 原文。使用 `y` 时另传有序的 `each` 通道列表。 |
 | `FormulaRowsComputeValues` | 表单的 `step` | `kind='formula_rows'`，传有序的 `rows`（变量与表达式原文）、输出变量列表 `outputs` 和套用通道 `each`。不用 `y` 时 `each=None`。 |
+| `FormulaRows` | 公式行 | `(变量, 表达式)` 或 `(变量, 表达式, 层)`。层为 `sample`、`group` 或 `all`，省略时按样品计算。 |
+| `CombineComputeValues` | 表单的 `step` | `kind='combine'`，传 `channels`、`value` 和方法设置。样品间用 `among`，分组用 `within` 和可选的 `between`。每段为 `name` 与 `params`，未用方法为 `None`。多项汇总用 `feed` 选取输入，`keep` 记录中间结果。 |
+| 分层计算附加字段 | 表单与视图投影 | `ComputeFormValues` 可带 `x`、`group_scheme`、`scope`、`range` 和 `x_tolerance`。试算可带 `layer`、未参与的 `omitted` 和 Y 范围内无匹配点的 `outside`。 |
+| `XCheckValues`、`XOverviewValues` | 面板 ↔ 接线 | 概况请求带数据集、样品、方案、X、范围和容差。返回样品行数、X 边界、典型点距、与首样品及组内首样品的差值和核对状态、共同范围。 |
 | `ComputeOperationItem` | 视图投影 → 面板 | 按登记顺序提供 `name`、`needs_x`、`mode` 和 `parameters`。参数项含名称及可省的默认值，缺少默认值表示必填，显式 `None` 表示默认值为空。可用 `parts` 按登记顺序提供多个结果部分的名字，窗口为各部分保留自动标题。 |
 | `FormulaCheckValues` | 视图投影 → 面板 | `ok` 表示公式可用于当前范围。语法出错给出 `diagnostic` 的错误键、文案和可选字符范围；解析通过后提供引用的原通道号、各样品缺少的通道及可用时的自动列标题。 |
 | `ComputePreviewValues` | 视图投影 → 面板 | `columns` 复用预览表头并用 `is_result` 标记结果列。数值 `rows` 取完整计算的前若干行，`row_count` 为完整表格行数，`nonfinite` 记录各样品的非有限结果行数。`resampled` 为可省的 `list[ComputeResampledItem]`，每项含样品 `id`、`name` 和已临时插值的源 `channels: list[int]`。公式和未重采样的计算填空列表。结果列可省 `source_channel: int`，表示从直接父数据集查到的源通道号。 |
@@ -574,6 +603,9 @@ C2 目录接线已完成。批量窗口键 `ResultWindowKey` 为 `(batch_id, fig
 
 - 接线通过 `set_source(dataset, samples, channels, selected_samples=...)` 绑定数据集和有序选区，通过 `set_operations(items)` 提供计算清单。未指定选区时按全部样品处理。
 - `DataSetList.compute_requested(int)` 对右键数据集请求计算。`samples_compute_requested(int, list)` 仅对同一数据集中的纯样品选区启用，传所属数据集编号和按目录顺序去重的样品号。
+- `combine_requested(str)` 传 `among` 或 `group`。接线先用 `set_methods` 传方法登记，再用 `set_source` 传数据集、样品、通道和方案。窗口发 `formula_requested(values)`，接线回填 `set_formula(values, rows, outputs, layer)` 或 `set_formula_error(values, message)`。「转成步骤」在当前窗口回填已展开的行和输出并切换页签。
+- 分层检查用 `layered_check_requested(values)`，接线回填 `set_layered_check(values, check)`。单式跨样品引用使用空变量名和空输出列表。
+- `x_check_requested(values)` 独立于方法和通道勾选。接线回填 `set_x_overview(values, overview)` 或 `set_x_overview_error(values, message)`，过期返回直接忽略。
 - 主窗口「分析」菜单的 `compute_data` 与 `compute_formula` 发出 `compute_requested(str)`，载荷分别为 `operation` 和 `formula`。快捷栏共用 `compute_formula`，另由 `compute_normalize` 与 `compute_smooth` 发出 `compute_operation_requested(str)`，载荷分别为 `normalize` 和 `smooth`。
 - 打开计算窗口时先回填算子和来源，再用 `set_mode(mode)` 选择页签。快捷算子通过 `set_operation(name)` 预选已登记的算子。已填写的参数保留，未登记的名称忽略，页签由 `set_mode` 决定。
 - 父数据集改名时，`set_dataset_name(name)` 只更新显示名称，保留样品范围、通道勾选、公式草稿和已确认的预览。
@@ -593,6 +625,9 @@ C2 目录接线已完成。批量窗口键 `ResultWindowKey` 为 `(batch_id, fig
 | `OnsetDiagnosisValues` | 视图投影 → 面板 | `algorithm`、`feature_kind` 标示判定过程。`x`、`y`、`feature` 共用网格，保留源行序；特征的 NaN 留白。`resampled` 基于 X、Y 均有效的点。`quiet` 按 X 值升序；`level`、`band`、`detected`、`onset` 缺失用 `None`，阈值带单侧缺失也用 `None`。 |
 | `OnsetDiagnosisErrorValues` | 接线 → 面板 | `key` 为错误键，`message` 为当前语言的完整提示，`field` 为参数键（通道字段可用 `x`、`channels`），未知位置为 `None`。 |
 
+- 独立寻峰窗口的绿色虚线控制全局 X 范围，左键拖动、释放提交，范围外保留灰色曲线。蓝色积分线只调整选中的峰。「恢复默认」保留 X、Y 通道，重置共用设置。「恢复自动结果」只作用于当前样品。
+- `MainWindow.peaks_requested()` 请求分析当前数据集。动作键为 `peaks`，默认禁用，由接线层随数据集选择启停。
+- `GroupList.peaks_groups_requested(dataset_id, scheme, names)` 请求分析同一方案下选中的组，组名按目录顺序传递。方案节点、混选和跨方案选择不提供此入口。
 - `MainWindow.onset_requested()` 请求为目录当前数据集打开 `panels.onset.OnsetDialog`。动作键为 `onset`，随数据集启停。对话框用于诊断预览和创建子数据集，可与其他计算窗口一样按父数据集追踪关闭、改名。
 - `set_source(dataset, samples, channels, selected_samples=...)` 绑定来源，与 `ComputeDialog` 的签名一致。页内切换批量样品时，`scope_changed(int, object)` 发送数据集编号及样品号列表或 `None`，接线同步调用 `set_channels(channels)` 回填该范围的共同通道。空范围的面板自行清空通道。
 - `diagnosis_requested(object)` 发送 `ComputeFormValues`，`step.name` 为 `onset`，只给当前一个样品和一个 Y 通道，`x` 可为原通道号或 `'index'`。`set_diagnosis(values, diagnosis)` 或 `set_diagnosis_error(values, error)` 回填原请求和结果。页面对照当前诊断请求，未检出作为正常结果显示。

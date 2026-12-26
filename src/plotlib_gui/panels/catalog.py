@@ -161,14 +161,39 @@ class _CatalogTree(QTreeWidget):
     delete_pressed = Signal()
     rename_pressed = Signal()
 
-    def __init__(self):
+    def __init__(self, *, keep_selection: bool = False):
         super().__init__()
+        self._keep_selection = keep_selection
+        self._blank_press = False
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
 
     def selectionCommand(self, index: QModelIndex | QPersistentModelIndex, event: QEvent | None = None):
-        if _right_mouse(event):
-            return QItemSelectionModel.SelectionFlag.NoUpdate
-        return super().selectionCommand(index, event)
+        flags = QItemSelectionModel.SelectionFlag
+        if _right_mouse(event) or (self._keep_selection and not index.isValid()):
+            return flags.NoUpdate
+        command = super().selectionCommand(index, event)
+        # 唯一选中的数据集仍驱动分组和计算。保留正常的多选减选及程序重置。
+        if self._keep_selection and command & (flags.Toggle | flags.Deselect):
+            if self.selectionModel().isSelected(index) and len(self.selectedIndexes()) == 1:
+                return flags.NoUpdate
+        return command
+
+    def mousePressEvent(self, event: QMouseEvent):
+        # Qt 从空白处开始框选后会直接改选区，绕开 selectionCommand。
+        self._blank_press = (self._keep_selection and event.button() == Qt.MouseButton.LeftButton
+                             and not self.indexAt(event.position().toPoint()).isValid())
+        if not self._blank_press:
+            super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: QMouseEvent):
+        if not self._blank_press:
+            super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent):
+        if self._blank_press:
+            self._blank_press = False
+            return
+        super().mouseReleaseEvent(event)
 
     def selected_in_order(self) -> list[QTreeWidgetItem]:
         """按树中顺序取所选条目，包括折叠分支中保留的选择。"""
@@ -335,7 +360,7 @@ class DataSetList(QWidget):
         self._samples: dict[int, list[SampleItem]] = {}
         self._last_current: int | None = None
 
-        self._tree = _CatalogTree()
+        self._tree = _CatalogTree(keep_selection=True)
         self._tree.setObjectName("datasetTree")
         self._tree.setAccessibleName(ui_text("catalog.dataset_tree"))
         self._tree.setHeaderHidden(True)
@@ -368,6 +393,11 @@ class DataSetList(QWidget):
         self._tree.delete_pressed.connect(self._delete_selection)
         self._tree.rename_pressed.connect(self._rename_selection)
         self._tree.customContextMenuRequested.connect(self._context_menu)
+
+    def reset(self):
+        """切换工程前清除旧树和样品缓存，避免复用相同编号的选区。"""
+        self.set_datasets([])
+        self._tree.scrollToTop()
 
     def set_datasets(self, datasets: Sequence[DatasetItem]):
         """重建目录，按稳定键恢复仍存在的展开项、选区和焦点。
@@ -771,6 +801,7 @@ class GroupList(QWidget):
     new_group_in_scheme_requested = Signal(int, object)  # 方案名或待创建草稿的 None。
     edit_group_in_scheme_requested = Signal(int, str, str)
     scheme_group_values_requested = Signal(int, str, list)
+    peaks_groups_requested = Signal(int, str, list)
     delete_scheme_groups_requested = Signal(int, str, list)
 
     def __init__(self):
@@ -781,6 +812,9 @@ class GroupList(QWidget):
         self._scheme_rows: dict[_SchemeRowKey, QTreeWidgetItem] = {}
         self._scheme_groups: dict[tuple[str, str], GroupItem] = {}
 
+        self._dataset_name = ElidedLabel()
+        self._dataset_name.setObjectName("groupDatasetName")
+        self._dataset_name.setContentsMargins(8, 6, 8, 6)
         self._scheme_tree = _CatalogTree()
         self._scheme_tree.setObjectName("groupSchemeTree")
         self._scheme_tree.setAccessibleName(ui_text("group_scheme.directory"))
@@ -851,6 +885,7 @@ class GroupList(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
+        layout.addWidget(self._dataset_name)
         layout.addWidget(self._content, 1)
         self._controls = QWidget()
         controls = QVBoxLayout(self._controls)
@@ -863,8 +898,22 @@ class GroupList(QWidget):
 
         self.set_schemes(None, [])
 
-    def set_schemes(self, dataset_id: int | None, schemes: Sequence[GroupSchemeItem]):
-        """回填两级目录。同一数据集刷新时保留仍存在的展开、选区和焦点。"""
+    def reset(self):
+        """解除方案与旧数据集的绑定，清空成员摘要和样式提示。"""
+        self.set_schemes(None, [])
+        self._sample_names.clear()
+        self._scheme_tree.scrollToTop()
+        self._summary_name.set_full_text("")
+        self._summary_count.clear()
+        for swatch in self._style_swatches:
+            swatch.clear()
+            swatch.setToolTip("")
+
+    def set_schemes(self, dataset_id: int | None, schemes: Sequence[GroupSchemeItem], dataset_name: str = "") -> None:
+        """按编号恢复同一数据集的选区和展开状态，改名时同步更新页首与空态。"""
+        dataset_name = dataset_name if dataset_id is not None else ""
+        self._dataset_name.set_full_text(dataset_name)
+        self._dataset_name.setVisible(bool(dataset_name))
         same_dataset = dataset_id == self._dataset_id
         tree = self._scheme_tree
         selected = self._selected_scheme_keys() if same_dataset else []
@@ -895,7 +944,13 @@ class GroupList(QWidget):
                     self._scheme_groups[group_key] = group
                 root.setExpanded(expanded.get(name, True))
             tree.restore_selection(self._scheme_rows, selected, focus)
-        self._empty.setText(ui_text("common.select_dataset_first") if dataset_id is None else ui_text("group_scheme.empty"))
+        if dataset_id is None:
+            message = ui_text("common.select_dataset_first")
+        elif dataset_name:
+            message = ui_text("group_scheme.empty_dataset", name=dataset_name)
+        else:
+            message = ui_text("group_scheme.empty")
+        self._empty.setText(message)
         self._content.setCurrentWidget(tree if self._scheme_rows else self._empty)
         self._new.setVisible(dataset_id is not None)
         self._new_scheme.setVisible(dataset_id is not None)
@@ -1054,6 +1109,10 @@ class GroupList(QWidget):
             names = [key[1] for key in groups]
             label = ui_count("groups.values_many", len(groups)) if len(groups) > 1 else ui_text("group_workbench.values")
             menu.addAction(label, lambda: self.scheme_group_values_requested.emit(dataset_id, scheme, names))
+            peaks = menu.addAction(
+                ui_text("peaks.action"), lambda: self.peaks_groups_requested.emit(dataset_id, scheme, names),
+            )
+            peaks.setEnabled(_connected(self, self.peaks_groups_requested))
             if len(groups) == 1:
                 menu.addAction(ui_text("groups.edit"), lambda: self._edit_scheme_row(groups[0]))
         elif len(keys) == 1:
@@ -1258,6 +1317,11 @@ class ResultTree(QWidget):
     def set_editing_enabled(self, enabled: bool):
         """在接线层具备编辑动作后显示批次和图形编辑入口。"""
         self._editing_enabled = enabled
+
+    def reset(self):
+        """丢弃旧批次的选择、展开和图窗状态，保留编辑入口的接线能力。"""
+        self.set_results([])
+        self._tree.scrollToTop()
 
     def set_results(self, batches: Sequence[ResultItem]):
         """重建批次及图形行，并恢复仍在目录中的选择与展开状态。"""

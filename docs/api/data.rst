@@ -442,6 +442,9 @@ X 的有效值须严格单调，可递增或递减，也可不等距。下例先
 - ``method='bin'`` 按网格点周围左闭右开的区间取有限值的平均，空箱为 NaN。往返曲线应先拆成单程，避免把两支混在同一箱。
   显式传入多点 ``grid`` 时，箱宽由网格间隔决定。单点分箱网格需要用 ``step`` 给出箱宽。
 
+分箱重采样可保留复数信号。将结果用于绘图时，若信号有非零虚部，请先选取实部、虚部或幅值。
+公式中的 ``percentile`` 也要求实数输入。
+
 下面两个样品的 X 范围不同，调用登记算子生成共用网格。各样品的第 0 列是同一组 X，随后是重采样后的信号。
 
 .. testcode:: data
@@ -457,6 +460,58 @@ X 的有效值须严格单调，可递增或递减，也可不等距。下例先
 .. testoutput:: data
 
    [[0.0, 0.0, 0.0, nan], [1.0, 10.0, 1.0, 10.0], [2.0, 20.0, 2.0, 20.0], [3.0, nan, 3.0, 30.0]]
+
+.. _peak-workflow:
+
+寻峰、测量和拟合
+----------------
+
+想找出峰所在的采样点，用 :func:`~plotlib.operators.peaks`。想报告峰高、半高宽或面积，用
+:func:`~plotlib.operators.peak_table`。需要把重叠信号分解成多个模型分量时，再做拟合。
+
+下面用一条带常数背景的高斯曲线说明三个步骤。第一个窗口覆盖峰顶，第二个窗口没有峰。
+指定窗口后，输出顺序与窗口顺序一致。保留空窗口的 NaN 可以避免后续峰号错位。
+
+.. testcode:: peak-workflow
+
+   import numpy as np
+   from plotlib.operators import PEAK_PARTS, peaks, peak_table
+
+   x = np.linspace(0, 10, 401)
+   signal = np.exp(-0.5 * ((x - 4) / 0.6) ** 2)
+   y = signal + 1
+   positions = peaks(y, x=x, windows=[(2, 6), (7, 9)])
+   print(positions.tolist())
+   measurement = dict(zip(PEAK_PARTS, peak_table(y, x=x)[0]))
+   print(int(measurement["index"]), round(float(measurement["width"]), 3))
+
+.. testoutput:: peak-workflow
+
+   [4.0, nan]
+   160 1.413
+
+``index`` 从 0 开始，对应原始数组的行。峰表中的 ``x`` 由峰顶附近的点估算，可能位于两行之间。
+默认从峰两侧的基线量取高度，面积按该基线积分。限制窗口或保留峰数只筛选输出，
+邻峰仍参与积分区间的划分。用 :func:`~plotlib.operators.peak_details` 可查看基线端点与候选峰。
+
+下面排除空窗口，以实测峰位初始化高斯峰和常数背景。拟合前也可手动给出多个初始位置。
+拟合后先检查收敛状态和触及参数边界的列表，再结合残差判断模型是否合适。
+
+.. testcode:: peak-workflow
+
+   from plotlib.operators import start_peaks, fit_peaks
+
+   initial, background = start_peaks(y, x=x, at=positions[np.isfinite(positions)],
+                                     background="constant")
+   result = fit_peaks(y, x=x, peaks=initial, background=background)
+   print(result.converged, result.bounded)
+   print(round(float(result.peaks[0].values["position"]), 3))
+   residual = y - result.curve
+
+.. testoutput:: peak-workflow
+
+   True ()
+   4.0
 
 检查参与计算的中间缺测
 ----------------------
@@ -680,7 +735,7 @@ X 的有效值须严格单调，可递增或递减，也可不等距。下例先
 用公式生成通道
 --------------
 
-:func:`~plotlib.run_formula` 对选区内的每个样品执行同一份公式，将结果列追加到该样品。
+:func:`~plotlib.run_formula` 默认对选区内的每个样品执行同一份公式，将结果列追加到该样品。分行公式还可按组或对全部成员求值。
 下面的单式公式为每个样品追加一列。
 ``c0``、``c1`` 等指源数据集中的通道号，与选区的列顺序无关。每个所选样品都须包含公式引用的通道。
 省略 ``units`` 时，库把公式中的通道号展开为原列标题，作为结果列标题。
@@ -710,6 +765,22 @@ X 的有效值须严格单调，可递增或递减，也可不等距。下例先
 公式保留运算产生的 NaN 和无穷大。公式引用的通道必须在每个样品的选区内，包括条件表达式两端引用的通道。
 常量公式没有通道依赖，也为每个样品追加一列。
 :func:`~plotlib.formula_functions` 返回只读的函数与参数个数范围，例如 ``round`` 对应 ``(1, 2)``。
+构建函数菜单时，用 :func:`~plotlib.formula_catalog` 获取按类别排列的 :class:`~plotlib.FormulaFunction`。
+``across`` 表示入口要求，``reduces`` 表示能否跨成员汇总。两者相互独立。
+
+.. testcode:: layered
+
+   from plotlib import formula_catalog
+
+   catalog = formula_catalog()
+   print(catalog["where"].parameters, catalog["where"].required)
+   print(catalog["count"].across, catalog["count"].reduces)
+
+.. testoutput:: layered
+
+   ('condition', 'value', 'other') 2
+   None True
+
 :func:`~plotlib.parse_formula` 只检查公式。能定位的错误通过 :class:`~plotlib.FormulaError` 的
 ``start`` 和 ``end`` 给出对应输入内的字符范围，从 0 起计，含起点、不含终点。
 
@@ -784,6 +855,122 @@ X 的有效值须严格单调，可递增或递减，也可不等距。下例先
 .. testoutput:: data
 
    2 expression origin
+
+按样品和分组计算
+~~~~~~~~~~~~~~~~
+
+分行公式的第三项指定执行层。省略或填 ``"sample"`` 时每个样品算一次，
+``"group"`` 每组算一次，``"all"`` 只算一次。组内位置按分组保存顺序从 0 开始。
+例如 ``g.s1.v`` 取当前组第二个成员的变量 ``v``，``s3.c1`` 取 3 号样品的通道 1。
+逐点运算要求行数一致。库中 ``x_tolerance`` 默认是 0，只允许舍入误差。可指定与 X 同单位的绝对容差，
+或传 ``None`` 仅按行对应。只比较各样品的标量极值时，允许原曲线长度不同。
+用 :func:`~plotlib.crop_rows` 可先按序号或 X 闭区间裁切各样品的全部通道，保留原通道号与样品号。
+方法的 ``y_range`` 则在取值前将范围外的点视为缺测，保留原行位置。
+
+下面先取每个样品的电压最大值，再求每组第二个样品与第一个样品的差，
+最后输出组间最小差和最大差。用 :func:`~plotlib.combine_formula` 可查看展开的步骤，
+用 :func:`~plotlib.combine` 直接计算。
+
+.. testcode:: layered
+
+   import numpy as np
+   from plotlib import DataSet, Group, combine, combine_formula, run_formula
+
+   data = DataSet()
+   for i, top in enumerate([2, 5, 3, 10]):
+       values = np.array([[0, 0], [1, top]], dtype=float)
+       data.expandata(DataSet().form_array(values, [str(i)] * 2, ["Time (s)", "V"], i, repeat_times=2))
+   groups = Group(data, {"A": {"num": [0, 1]}, "B": {"num": [2, 3]}})
+   methods = dict(within=("pair", {"compare": 1, "reference": 0, "how": "diff"}),
+                  between=("summary", {"stats": ["min", "max"]}))
+   steps = combine_formula("max", **methods)
+   result = combine(data, 1, "max", groups=groups, **methods)
+   by_rows = run_formula(data, steps.rows, outputs=steps.outputs, each=[1], groups=groups)
+   print(steps.layer, result.data.tolist())
+   np.testing.assert_allclose(result.data, by_rows.data)
+
+.. testoutput:: layered
+
+   all [[3.0, 7.0]]
+
+遍历与相邻比较
+~~~~~~~~~~~~~~
+
+沿用上例的两组电压曲线。先取每个样品的峰值，再求组内均值时，每个样品只贡献一个值。
+如果直接在组层写 ``mean(c1)``，得到的则是按对应行求平均的曲线。
+
+.. testcode:: layered
+
+   peaks = [("p", "max(c1)"), ("avg", "mean(p)", "group")]
+   average = run_formula(data, peaks, outputs="avg", groups=groups)
+   inline = [("avg", "mean(per_sample(max(c1)))", "group")]
+   np.testing.assert_allclose(average.data, run_formula(data, inline, groups=groups).data)
+   print(average.data.tolist())
+
+.. testoutput:: layered
+
+   [[3.5, 6.5]]
+
+``per_sample`` 和 ``per_group`` 分别在每个样品或每组内计算括号中的表达式，再由外层汇总。
+``count(p > 3)`` 统计条件成立的成员数，``where(p > 3, p)`` 将其余值置为缺测。
+
+比较相邻样品时，可用 ``within=("previous", {"how": "diff"})``，也可以显式写出以下步骤。
+样品按分组方案中的次序排列，每组首个样品没有前一个成员，因此差值为缺测。
+
+.. testcode:: layered
+
+   from plotlib import sample_views
+
+   rows = [("p", "max(c1)"), ("delta", "p - previous(p)")]
+   changes = run_formula(data, rows, outputs="delta", groups=groups)
+   print([sample[2][0].item() for sample in sample_views(changes)])
+
+.. testoutput:: layered
+
+   [nan, 3.0, nan, 7.0]
+
+``position(p)`` 从 0 开始计数。未指定分组时，样品按选区顺序排列。
+``running_sum(p)`` 沿成员次序累加，``cumsum(c1)`` 沿单条曲线的行累加。
+成员次序函数只接受通道、``y`` 或已定义的变量。要比较复杂表达式，请先把它赋给变量。
+
+.. _peak-formula:
+
+用分层公式比较各组的峰高差
+--------------------------
+
+下例构造四个样品，每个样品的通道 0 是时间，通道 1 是电压。先对每条曲线提取一个峰高，
+再在各组内求最大峰高与最小峰高之差，最后比较两组的差值。
+
+.. testcode:: peak-workflow
+
+   from plotlib import DataSet, Group, run_formula
+
+   data = DataSet()
+   for i, height in enumerate([2, 5, 3, 10]):
+       values = np.column_stack((x, height * signal))
+       sample = DataSet().form_array(values, [str(i)] * 2, ["Time (s)", "V"], i, repeat_times=2)
+       data.expandata(sample)
+   groups = Group(data, {"A": {"num": [0, 1]}, "B": {"num": [2, 3]}})
+   rows = [
+       ("h", "peak_height(c1, c0)", "sample"),
+       ("d", "max(h) - min(h)", "group"),
+       ("top", "max(d)", "all"),
+   ]
+   result = run_formula(data, rows, outputs="top", groups=groups)
+   print(round(float(result.data[0, 0]), 3))
+
+.. testoutput:: peak-workflow
+
+   7.0
+
+``peak_x``、``peak_height``、``peak_width`` 和 ``peak_area`` 分别返回峰位、峰高、半高宽和面积。
+每个函数只取指定 X 闭区间内突出度最大的上峰，找不到时返回 NaN。省略边界时搜索整条曲线。
+例如 ``peak_area(subtract_baseline(c1, c0), c0, 2, 6)`` 先扣除多项式基线，再在区间内选峰。
+``subtract_baseline`` 默认使用二阶多项式，第三个参数可指定阶数。窗口限制选峰位置，不指定积分端点。
+
+频率跨越多个数量级时，可对正频率用 ``peak_height(c1, log10(c0))``。
+这会改变分析所用的横坐标。此时 ``peak_x`` 返回频率的常用对数，窗口上下限也要用对数值；
+半高宽以十倍频程计，面积按对数频率积分。要按 Hz 报告峰位，可用 ``10 ** peak_x(c1, log10(c0))``。
 
 从旧计算接口迁移
 ----------------

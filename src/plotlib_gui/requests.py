@@ -21,7 +21,9 @@ from typing import Any, Literal
 from plotlib.plot_spec import (AxisStyle, BarDimension, BarMode, BarStyle, ColorbarStyle, FrameStyle, Layer,
                                LegendStyle, LineStyle, Members, TickStyle)
 from plotlib.plotter import DataPlotter
+from plotlib.combine import CombineFormula, CombineValue, combine_formula
 from plotlib.compute import Reduction
+from plotlib.formula_layers import FormulaLayer
 from plotlib.style import Backend
 
 
@@ -203,6 +205,9 @@ class FormulaStep:
     each: tuple[int, ...] | None = None
 
 
+type FormulaRow = tuple[str, str] | tuple[str, str, FormulaLayer]
+
+
 @dataclass(frozen=True)
 class FormulaRowsStep:
     """
@@ -210,20 +215,88 @@ class FormulaRowsStep:
 
     Attributes
     ----------
-    rows : tuple of (str, str)
-        各行的变量和表达式原文，按界面顺序。
+    rows : tuple of (str, str) or (str, str, str)
+        各行的变量和表达式原文，按界面顺序。第三项是层，``'group'`` 每组算一次，``'all'`` 只算一次；
+        不写或写 ``'sample'`` 时每个样品算一次。
     outputs : tuple of str
         明确选为结果列的变量。每次套用按这个顺序输出。
     each : tuple of int or None
         公式用了 ``y`` 时套用的通道，每个通道依次给出各个输出；没用 ``y`` 时为 None。
     """
 
-    rows: tuple[tuple[str, str], ...]
+    rows: tuple[FormulaRow, ...]
     outputs: tuple[str, ...]
     each: tuple[int, ...] | None = None
 
 
-type ComputeStep = OperationStep | FormulaStep | FormulaRowsStep
+type MethodSetting = tuple[str, tuple[tuple[str, Any], ...]]        # (方法名, ((参数名, 值), ...))，多选的值是元组
+
+
+@dataclass(frozen=True)
+class CombineStep:
+    """
+    用成套方法把几个样品放在一起算（`plotlib.combine`）：样品间，或组内再接组间。
+
+    Attributes
+    ----------
+    channels : tuple of int
+        参与计算的通道（原通道号），逐个算，按这个顺序输出。
+    value : str
+        每个样品取什么，见 `plotlib.combine_formula`，如 ``'curve'``、``'max'``。
+    among, within, between : (str, tuple) or None
+        样品间、组内、组间的方法和参数，如 ``('pair', (('compare', 1), ('reference', 0), ('how', 'diff')))``。
+        样品间单独用；组间要接在组内后面。
+    feed : str or None
+        组内有几个统计量时，用哪个接着算组间。
+    keep : tuple of str
+        还要输出的中间结果，``'value'``、``'within'``。
+    """
+
+    channels: tuple[int, ...]
+    value: CombineValue = 'curve'
+    among: MethodSetting | None = None
+    within: MethodSetting | None = None
+    between: MethodSetting | None = None
+    feed: str | None = None
+    keep: tuple[Literal['value', 'within'], ...] = ()
+
+
+def method_setting(setting: MethodSetting | None) -> tuple[str, dict[str, Any]] | None:
+    """设置里的方法和参数 → `plotlib.combine` 的写法。"""
+    return None if setting is None else (setting[0], dict(setting[1]))
+
+
+def combine_step_formula(step: CombineStep, x: int | Literal['index'] | None,
+                         y_range: tuple[float | None, float | None] | None = None) -> CombineFormula:
+    """成套方法的设置写出的分层公式，窗口显示算式、目录悬停和「转成步骤」都用它。"""
+    return combine_formula(step.value, x=x, among=method_setting(step.among), within=method_setting(step.within),
+                           between=method_setting(step.between), feed=step.feed, keep=step.keep, y_range=y_range)
+
+
+type ComputeStep = OperationStep | FormulaStep | FormulaRowsStep | CombineStep
+type ComputeScope = Literal['sample', 'among', 'group']
+
+
+@dataclass(frozen=True)
+class ValueRange:
+    """
+    几个样品放在一起算之前，先限定用哪一段。
+
+    Attributes
+    ----------
+    by : {'index', 'x', 'y'}
+        按行序号（从 0 数）、X 或 Y 限定。前两种把范围外的行裁掉，样品的全部通道一起裁；
+        ``'y'`` 只用于成套方法，把范围外的值当缺测，行和 X 不动。
+    low, high : float or None
+        两端都包含，None 是不限。
+    """
+
+    by: Literal['index', 'x', 'y']
+    low: float | None = None
+    high: float | None = None
+
+
+type GroupMembers = tuple[tuple[str, tuple[int, ...]], ...]         # ((组名, 样品号), ...)，按方案顺序
 
 
 @dataclass(frozen=True)
@@ -240,13 +313,39 @@ class ComputeRequest:
         父数据集编号。
     samples : tuple of int or None
         参与计算的样品号，按这个顺序；None 表示全部样品（按样品号排序）。
-    step : OperationStep, FormulaStep or FormulaRowsStep
-        算子的登记名和参数，或单式、分行公式的输入与输出设置。
+    step : OperationStep, FormulaStep, FormulaRowsStep or CombineStep
+        算子的登记名和参数，单式、分行公式的输入与输出设置，或成套方法的设置。
     title : str or None
         结果列的标题（实际单位）；None 用自动生成的标题，``''`` 表示明确不写标题。
+    x : int, 'index' or None
+        公式和成套方法把几个样品的曲线放在一起算时，按哪个通道核对 X，``'index'`` 是行序号；不需要时为 None。
+        登记的计算用 `OperationStep.x`，不看这里。
+    group_scheme : str or None
+        用到分组时的分组方案名；没用到时为 None。
+    groups : tuple of (str, tuple of int)
+        计算时那套方案的组和成员快照。提交时留空，由 Session 按 *group_scheme* 填好再算、再存进来源；
+        已经有快照时照快照算，和方案现在的样子无关。
+    range : ValueRange or None
+        公式和成套方法先限定用哪一段；None 是全部。登记的计算不看这一项和下面两项。
+    x_tolerance : float or None
+        None 不核对 X，曲线直接按行对应，只要行数相同；一个数是核对 X，每一行最多差这么多，和 X 同单位。
+    scope : {'sample', 'among', 'group'} or None
+        公式从哪个窗口来，决定能用哪些写法：``'sample'`` 只算单个样品，``'among'`` 能用别的样品但不能用分组，
+        ``'group'`` 按组取值、只算编了组的样品。None 不限制。
     """
 
     dataset_id: int
     samples: tuple[int, ...] | None
     step: ComputeStep
     title: str | None = None
+    x: int | Literal['index'] | None = None
+    group_scheme: str | None = None
+    groups: GroupMembers = ()
+    range: ValueRange | None = None
+    x_tolerance: float | None = None
+    scope: ComputeScope | None = None
+
+    @property
+    def y_range(self) -> tuple[float | None, float | None] | None:
+        """按 Y 限定时的 ``(下限, 上限)``，否则为 None。"""
+        return (self.range.low, self.range.high) if self.range is not None and self.range.by == 'y' else None

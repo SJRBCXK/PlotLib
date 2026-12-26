@@ -38,6 +38,7 @@ def apply_axis(ax, letter: str, native: dict) -> None:
     -----
     指定轴类型时，先更新刻度类型，再应用范围和格式。对数轴的主刻度位于 10 的整数次幂。
     范围中的 None 表示自动计算相应边界。两端均为 None 时，后续添加绘图对象也会触发自动缩放。
+    对数轴上没有正数可定范围时用 1～10；指定了上限时保留上限。
     """
     axis = ax.xaxis if letter == 'x' else ax.yaxis
     if 'scale' in native:
@@ -55,6 +56,10 @@ def apply_axis(ax, letter: str, native: dict) -> None:
             ax.set_xlim(left=low, right=high)
         else:
             ax.set_ylim(bottom=low, top=high)
+    if native.get('scale') == 'log' and min(axis.get_view_interval()) <= 0 and not math.isfinite(axis.get_minpos()):
+        # 没有正数可定范围时，Matplotlib 可能沿用线性轴的范围，下限不是正数，画刻度时报错
+        high = native.get('limits', (None, None))[1] or 10
+        (ax.set_xlim if letter == 'x' else ax.set_ylim)(min(1, high / 10), high, auto=None)
     if 'formatter' in native:
         axis.set_major_formatter(FuncFormatter(native['formatter']))
     if 'color' in native:

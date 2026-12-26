@@ -8,25 +8,27 @@ draw_request 是「设置 → 库调用」的翻译；检验方法是拿同样�
 import subprocess
 import sys
 import warnings
+from dataclasses import replace
 from typing import Literal
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 
-from conftest import add_groups, write_samples_file
+from conftest import add_groups, raises_key, write_samples_file
 from plotlib import (AxesFormatter, AxisStyle, BarStyle, ColorbarStyle, DataPlotter, Group, Layer, LineStyle,
-                     Selection, point_offsets, points, run_formula, run_operation, select)
+                     Selection, combine, point_offsets, points, run_formula, run_operation, select)
 from plotlib.formatters import make_axes_formatter
 from plotlib.operators import uniform_grid
 from plotlib.dataset import DataSet
+from plotlib.editdataset import crop_rows
 from plotlib.errors import PlotlibValueError, PlotlibWarning
 from plotlib.plan import sample_name
 from plotlib.plot_spec import FigureRef, ScatterMap
 from plotlib_gui.records import DatasetEntry, DerivedSource, FileSource
-from plotlib_gui.requests import (BarRequest, ComputeRequest, CurveRequest, FormulaRowsStep, FormulaStep,
-                                  OperationStep, PerSampleValues, PlotAppearanceSettings, PointOffsets)
-from plotlib_gui.errors import DesktopKeyError
+from plotlib_gui.requests import (BarRequest, CombineStep, ComputeRequest, CurveRequest, FormulaRow, FormulaRowsStep,
+                                  FormulaStep, OperationStep, PerSampleValues, PlotAppearanceSettings, PointOffsets, ValueRange)
+from plotlib_gui.errors import DesktopKeyError, DesktopValueError, FormulaScopeError
 from plotlib_gui.session import Session
 from plotlib_gui.translate import draw_request
 
@@ -578,14 +580,16 @@ def positions(dataset, samples, channels):
 
 
 def test_compute_dataset_registers_a_child_like_the_library(tmp_path):
-    """登记的计算和公式都登记成子数据集：数据和直接调用库完全相同，来源记着这份设置，不继承分组方案，只通知一次。
+    """登记的计算和公式都登记成子数据集：数据和直接调用库完全相同，来源记着这份设置，每次先后通知数据集和分组。
+    样品号不变，父数据集的分组方案复制一份，去掉没参与的样品，空了的组和方案不留。
     样品不写就是全部，写了按写的顺序；登记的计算只用选的通道，公式能用所选样品的全部通道；
     单式公式的套用通道、分行公式的行、输出和套用通道原样交给库。"""
     session = Session()
     heard = []
     session.subscribe(lambda topic, item_id: heard.append((topic, item_id)))
     session.load(write_file(tmp_path, 'a.csv', 4), columns_per_sample=4)
-    session.add_scheme(1, config={'G': {'num': [0, 1]}})
+    session.add_scheme(1, config={'G': {'num': [0, 1], 'color': 'red'}, 'H': {'num': [3]}})
+    session.add_scheme(1, config={'K': {'num': [3]}})
     parent = session.entry(1).dataset
     heard.clear()
     every = (0, 1, 2, 3)
@@ -611,12 +615,18 @@ def test_compute_dataset_registers_a_child_like_the_library(tmp_path):
          lambda: run_formula(Selection(parent, positions(parent, every, (0, 1, 2))), [('d', 'y - first(y)')],
                              outputs=['d'], each=[1, 2])),
     ]
+    second = '分组方案 2'
+    kept_groups = {None: {S1: {'G': [0, 1], 'H': [3]}, second: {'K': [3]}}, (2, 0): {S1: {'G': [0]}},
+                   (1,): {S1: {'G': [1]}}, (3, 1): {S1: {'G': [1], 'H': [3]}, second: {'K': [3]}}}
     for number, (request, library) in enumerate(cases, start=2):
         assert session.compute_dataset(request) == number
         entry, expected = session.entry(number), library()
-        assert heard == [('datasets', n) for n in range(2, number + 1)]
+        assert heard == [(topic, n) for n in range(2, number + 1) for topic in ('datasets', 'groups')]
         assert entry.source == DerivedSource(parent_id=1, description='计算', compute=request)
-        assert (entry.name, entry.schemes) == ('a.csv（计算）', {})
+        assert entry.name == 'a.csv（计算）'
+        kept = {scheme: {name: groups.sample_ids(name) for name in groups} for scheme, groups in entry.schemes.items()}
+        assert kept == kept_groups[request.samples]
+        assert entry.schemes[S1].color('G') == 'red' and entry.schemes[S1].dataset is entry.dataset
         np.testing.assert_array_equal(entry.dataset.data, expected.data)
         for field in ('sample_idx', 'channel_idx', 'units', 'names', 'father_idx'):
             assert getattr(entry.dataset, field) == getattr(expected, field), (request.step, field)
@@ -631,6 +641,188 @@ def test_compute_dataset_registers_a_child_like_the_library(tmp_path):
     assert isinstance(named.source, DerivedSource)
     assert (named.name, named.source.description) == ('归一化', '计算：归一化')
     assert sorted(set(parent.sample_idx)) == [0, 1, 2, 3] and session.entry(1).schemes     # 父数据集不变
+
+
+def test_compute_range_and_x_check(tmp_path):
+    """限定范围：行序号、X 先裁行再算，结果等于对裁好的数据直接算，保留原通道的结果也是裁过的，样品号和分组照旧；
+    Y 把范围外的值当缺测，一个点都没有的（样品, 通道）在试算里列出。范围里没有数据的样品报错，只看参与计算的样品。
+    X 核对按设置传给库；分组窗口的公式只算编了组的样品。来源记下这些设置，悬停能看到。"""
+    session = Session()
+    session.load(write_file(tmp_path, 'a.csv', 3), columns_per_sample=4)
+    parent = session.entry(1).dataset
+    session.add_scheme(1, config={'A': {'num': [1, 0]}}, scheme_name=lambda n: '方案')
+    against, mean = ('reference', (('reference', 0), ('how', 'diff'))), ('summary', (('stats', ('mean',)),))
+    t = parent.data[:, 0]
+    spans: list = [(ValueRange('index', 1, 3), (1, 3), 'index'), (ValueRange('x', t[2], None), (t[2], None), 0)]
+    for span, bounds, x in spans:
+        request = ComputeRequest(1, None, CombineStep((1, 2), among=against), x=0, range=span, x_tolerance=0)
+        entry = session.entry(session.compute_dataset(request))
+        expected = combine(crop_rows(parent, bounds, x=x), [1, 2], x=0, among=(against[0], dict(against[1])))
+        np.testing.assert_array_equal(entry.dataset.data, expected.data)
+        assert entry.dataset.sample_idx == expected.sample_idx and entry.dataset.father_idx == expected.father_idx
+        assert list(entry.schemes) == ['方案'] and entry.dataset.data.shape[0] < parent.data.shape[0]
+        assert isinstance(entry.source, DerivedSource) and entry.source.compute == request
+        assert session.preview_compute(request).sample_rows == tuple((s, entry.dataset.data.shape[0]) for s in range(3))
+
+    top = [parent.data[:, parent.column_positions[(s, 1)]].max() for s in range(3)]
+    limit = (top[1] + top[2]) / 2                               # 只有样品 2 的通道 1 够得到
+    masked = ComputeRequest(1, None, CombineStep((1,), 'max', among=mean), range=ValueRange('y', limit, None))
+    preview = session.preview_compute(masked)
+    assert preview.dataset.data.tolist() == [[top[2]]] and preview.outside == ((0, 1), (1, 1))
+    grouped = replace(masked, step=CombineStep((1,), 'max', within=mean), group_scheme='方案')
+    assert session.preview_compute(grouped).outside == ((0, 1), (1, 1))
+
+    # 样品 2 的 X 整体错开：核对时报错，不核对或误差够大时能算；裁空的样品报错，没编组的不算
+    moved = parent.sample_idx.index(2)
+    parent.data[:, moved] += 100
+    average = ComputeRequest(1, None, CombineStep((1,), among=mean), x=0)
+    for tolerance, fits in ((0, False), (100, True), (None, True)):
+        request = replace(average, x_tolerance=tolerance)
+        if fits:
+            session.check_compute(request)
+            session.preview_compute(request)
+        else:
+            for call in (session.check_compute, session.preview_compute):
+                with raises_key(PlotlibValueError, 'formula.x_mismatch'):
+                    call(request)
+    early = replace(average, range=ValueRange('x', None, 50))
+    with pytest.raises(DesktopValueError) as caught:
+        session.preview_compute(early)
+    assert (caught.value.key, caught.value.values) == ('error.session.range_empty', {'samples': '2'})
+    session.check_compute(replace(early, step=CombineStep((1,), within=mean), group_scheme='方案'))
+    rows = FormulaRowsStep((('m', 'max(c1)'),), ('m',))
+    formula = replace(early, step=rows, scope='group', group_scheme='方案')
+    result = session.preview_compute(formula)
+    assert sorted(set(result.dataset.sample_idx)) == [0, 1] and result.omitted == (2,)
+    for wrong, key in ((replace(formula, scope='among', step=FormulaStep('max(g.s0.c1)')), 'error.formula.scope_among'),
+                       (replace(early, x=None), 'error.session.range_x_required'),
+                       (replace(early, x=None, step=rows), 'error.session.range_x_required'),
+                       (replace(formula, range=ValueRange('y', 0, 1)), 'error.session.range_y_formula')):
+        with pytest.raises(ValueError) as caught:
+            session.preview_compute(wrong)
+        assert caught.value.key == key, wrong                   # type: ignore[attr-defined]
+
+
+def test_member_functions_follow_window_scope(tmp_path):
+    """遍历和成员次序函数：计算数据都不能用，样品间不能按组；分组窗口在本组里排，样品间按所选样品排。"""
+    session = Session()
+    session.load(write_file(tmp_path, 'a.csv', 4), columns_per_sample=4)
+    session.add_scheme(1, config={'A': {'num': [2, 0]}, 'B': {'num': [1, 3]}}, scheme_name=lambda n: '方案')
+    parent = session.entry(1).dataset
+    top = {s: parent.data[:, parent.column_positions[(s, 1)]].max() for s in range(4)}
+
+    def steps(request: ComputeRequest) -> dict[int, float]:
+        output = session.preview_compute(request).dataset
+        return {s: output.data[0, output.column_positions[(s, 3)]] for s in range(4)}
+
+    rows = FormulaRowsStep((('p', 'max(c1)'), ('d', 'p - previous(p)')), ('d',))
+    grouped = ComputeRequest(1, None, rows, scope='group', group_scheme='方案')
+    np.testing.assert_allclose(list(steps(grouped).values()), [top[0] - top[2], np.nan, np.nan, top[3] - top[1]])
+    np.testing.assert_allclose(list(steps(replace(grouped, scope=None)).values()), list(steps(grouped).values()))
+    among = ComputeRequest(1, None, rows, scope='among')
+    want = [np.nan, top[1] - top[0], top[2] - top[1], top[3] - top[2]]
+    np.testing.assert_allclose(list(steps(among).values()), want)
+    method = ComputeRequest(1, None, CombineStep((1,), 'max', among=('previous', (('how', 'diff'),))))
+    np.testing.assert_allclose(list(steps(method).values()), want)
+    session.preview_compute(replace(grouped, step=FormulaStep('c1 - per_group(mean(c1))'), x=0))
+    mixed = replace(grouped, scope=None, step=FormulaRowsStep(     # 不限制：样品号、组和三种层一起用，别的窗口都不收
+        (('p', 'max(c1) - max(s0.c1)', 'sample'), ('d', 'p - g.s0.p', 'sample'), ('w', 'max(p)', 'group'), ('t', 'max(w)', 'all')),
+        ('d', 't')))
+    output = session.preview_compute(mixed).dataset
+    first = {0: 2, 1: 1, 2: 2, 3: 1}
+    for s in range(4):
+        np.testing.assert_allclose(output.data[0, output.column_positions[(s, 3)]], top[s] - top[first[s]])
+        np.testing.assert_allclose(output.data[0, output.column_positions[(s, 4)]], max(top.values()) - top[0])
+    for scope in ('sample', 'among', 'group'):
+        with pytest.raises(FormulaScopeError):
+            session.check_compute(replace(mixed, scope=scope))
+    for request, key, marked in (
+            (replace(among, scope='sample'), 'error.formula.scope_sample', (2, 4, 15)),
+            (replace(among, scope='sample', step=FormulaStep('per_sample(max(c1))')), 'error.formula.scope_sample', (None, 0, 19)),
+            (replace(among, step=FormulaStep('1 + per_group(mean(c1))')), 'error.formula.scope_among', (None, 4, 23))):
+        with pytest.raises(FormulaScopeError) as caught:
+            session.check_compute(request)
+        error = caught.value
+        assert (error.key, (error.row, error.start, error.end)) == (key, marked)
+
+
+def test_compute_together_uses_group_snapshot(tmp_path):
+    """分层公式和成套方法：数据和直接调用库相同；来源存着分组快照，方案改成员、删除后按它重算仍得到原结果；
+    每组、全部一个样品的结果没有分组方案，每个样品的结果带上方案。"""
+    session = Session()
+    session.load(write_file(tmp_path, 'a.csv', 5), columns_per_sample=4)
+    config = {'A': {'num': [1, 0]}, 'B': {'num': [2, 3]}}
+    session.add_scheme(1, config=config, scheme_name=lambda n: '方案')
+    parent = session.entry(1).dataset
+    groups = Group(parent, config)
+    pair = ('pair', (('compare', 1), ('reference', 0), ('how', 'diff')))
+    against = ('reference', (('reference', 0), ('how', 'ratio')))
+    stats = ('summary', (('stats', ('max', 'min')),))
+    lib_pair, lib_against, lib_stats = ((name, dict(params)) for name, params in (pair, against, stats))
+    rows: tuple[FormulaRow, ...] = (('p', 'max(y)'), ('d', 'g.s1.p - g.s0.p', 'group'), ('top', 'max(d)', 'all'))
+    chosen = select(parent, 'samples', [4, 1, 0])
+    typical = CombineStep((1, 2), 'max', within=pair, between=stats, keep=('within',))
+    average = FormulaRowsStep((('avg', 'mean(c1)', 'group'),), ('avg',))
+    cases = [   # (设置, 直接调用库, 结果是哪一层)
+        (ComputeRequest(1, None, typical, group_scheme='方案'),
+         lambda: combine(parent, [1, 2], 'max', within=lib_pair, between=lib_stats, keep=['within'], groups=groups),
+         'group'),
+        (ComputeRequest(1, None, CombineStep((1,), within=against), x=0, group_scheme='方案'),
+         lambda: combine(parent, 1, x=0, within=lib_against, groups=groups), 'sample'),
+        (ComputeRequest(1, (4, 1, 0), CombineStep((2,), 'mean', among=stats), group_scheme='用不到'),
+         lambda: combine(chosen, 2, 'mean', among=lib_stats, all_name='全部'), 'all'),
+        (ComputeRequest(1, None, FormulaRowsStep(rows, ('d', 'top'), each=(1, 2)), group_scheme='方案'),
+         lambda: run_formula(parent, rows, outputs=['d', 'top'], each=[1, 2], groups=groups), 'group'),
+        (ComputeRequest(1, (0, 1), FormulaStep('c1 - s0.c1'), x='index'),
+         lambda: run_formula(select(parent, 'samples', [0, 1]), 'c1 - s0.c1', x='index'), 'sample'),
+        (ComputeRequest(1, None, average, x=0, group_scheme='方案'),
+         lambda: run_formula(parent, average.rows, groups=groups, x=0), 'group'),
+    ]
+    stored = []
+    for request, library, layer in cases:
+        preview = session.preview_compute(request)
+        entry, expected = session.entry(session.compute_dataset(request)), library()
+        for result in (preview.dataset, entry.dataset):
+            np.testing.assert_array_equal(result.data, expected.data)
+            for field in ('sample_idx', 'channel_idx', 'units', 'names', 'father_idx'):
+                assert getattr(result, field) == getattr(expected, field), (request.step, field)
+        assert preview.layer == layer and list(entry.schemes) == (['方案'] if layer == 'sample' else [])
+        assert isinstance(entry.source, DerivedSource) and entry.source.compute is not None
+        uses = request.group_scheme == '方案'
+        assert entry.source.compute == replace(request, group_scheme='方案' if uses else None,
+                                               groups=(('A', (1, 0)), ('B', (2, 3))) if uses else ())
+        stored.append((entry.source.compute, entry.dataset.data))
+    assert session.preview_compute(cases[0][0]).omitted == (4,)                         # 没编组的样品不参与
+    assert session.preview_compute(cases[2][0]).omitted == ()
+    # 标题只改结果列，曲线结果的 X 列照旧；全是空值也算结果的行
+    titled = session.preview_compute(replace(cases[5][0], title='平均 (V)'))
+    assert titled.dataset.units == ['t(s)', '平均 (V)'] * 2 and titled.sample_rows == ((0, 5), (1, 5))
+    for text, x, lines in (('mean(c1) * nan', 0, 5), ('nan', None, 1)):
+        empty = session.preview_compute(ComputeRequest(1, None, FormulaRowsStep((('v', text, 'all'),), ('v',)), x=x))
+        assert (empty.sample_rows, empty.nonfinite) == (((0, lines),), ((0, lines),))
+
+    changed = {'A': {'num': [4]}}
+    session.replace_groups(1, changed, base=session.entry(1).schemes['方案'].to_config(), scheme='方案')
+    for request, data in stored:                                                         # 重算用存下的快照
+        np.testing.assert_array_equal(session.preview_compute(request).dataset.data, data)
+    session.delete_schemes(1, ['方案'])
+    before = list(session.datasets)
+
+    def step(*args, **settings):
+        return ComputeRequest(1, None, CombineStep(*args, **settings))
+    required = 'error.session.compute_scheme_required'
+    for request, error, key in [
+            (cases[0][0], KeyError, 'error.session.scheme_missing'),
+            (replace(cases[0][0], group_scheme=None), ValueError, required),
+            (replace(cases[3][0], group_scheme=None), ValueError, required),
+            (step((), 'max', among=stats), ValueError, 'error.session.compute_channels_empty'),
+            (step((9,), 'max', among=stats), ValueError, 'error.session.channels_missing'),
+            (step((1,), among=stats), ValueError, 'combine.x_needed'),
+            (step((1,), 'max'), ValueError, 'combine.steps_missing')]:
+        for action in (session.preview_compute, session.compute_dataset):
+            with pytest.raises(error) as caught:
+                action(request)
+            assert getattr(caught.value, 'key', None) == key and list(session.datasets) == before
 
 
 def adopt(session, dataset):
@@ -1045,7 +1237,16 @@ def test_remove_and_restore_figures(tmp_path):
     assert batch.listed == [0, 1, 2] and heard == [('entries', second)]
     assert batch.entry(1).name == '样品 A' and batch.figures[1].artists[0].get_linewidth() == 7
 
+    # 删图后换了分图方式：删掉的图现在没有，不算进可恢复的，恢复不动它；换回来仍是删掉的，这时才能恢复
     session.remove_figures(targets(second, 1))
+    session.propose_batch(second, batch.revision, CurveRequest(dataset_id=a))
+    assert batch.removed == [] and batch.listed == ['main']
+    heard.clear()
+    session.restore_figures(second)
+    assert heard == []
+    session.propose_batch_undo(second, batch.revision)
+    assert (batch.removed, batch.listed) == ([1], [0, 2])
+
     assert session.emptied_batches([*targets(second, 0, 2), *targets(pages, 0, 1, 2)]) == [second, pages]
     session.remove_figures([*targets(second, 0, 2), *targets(pages, 0, 1, 2)])      # 剩下的全选中：整批删掉
     assert session.batches == {}

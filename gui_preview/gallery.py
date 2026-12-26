@@ -24,6 +24,7 @@ from plotlib_gui.forms import compute_request
 from plotlib_gui.main_window import MainWindow
 from plotlib_gui.panels.bar_plot_form import BarPlotForm
 from plotlib_gui.panels.collect import CollectWizard
+from plotlib_gui.panels.combine import CombineDialog
 from plotlib_gui.panels.compute import ComputeDialog
 from plotlib_gui.panels.editdataset import EditDatasetDialog
 from plotlib_gui.panels.curve_plot_form import CurvePlotForm, default_layer
@@ -216,7 +217,8 @@ def populate_group_preview(window: MainWindow, state: str):
                 {"name": name, "groups": [{"name": group, **options} for group, options in config.items()]}
                 for name, config in configs.get(dataset_id, {}).items()
             ]
-        panel.set_schemes(dataset_id, schemes)
+        label = next((item["name"] for item in _DEMO_DATASETS if item["id"] == dataset_id), "")
+        panel.set_schemes(dataset_id, schemes, label)
         samples = _DEMO_SAMPLE_IDS[dataset_id] if dataset_id is not None else []
         panel.set_samples([{"id": sample, "name": f"Run {sample} · Film"} for sample in samples])
 
@@ -848,6 +850,32 @@ def _onset_preview_window(window: MainWindow, session: Session, dataset_id: int)
     return dialog
 
 
+def _preview_combine(window: MainWindow, *, grouped: bool):
+    """使用同一份成对数据展示组间极值和样品间对照曲线。"""
+    dataset = DataSet()
+    time = np.linspace(0, 1, 60)
+    for id_, name, scale in ((0, "A1", 2), (1, "A2", 5), (2, "B1", 3), (3, "B2", 10), (4, "C", 4)):
+        values = np.column_stack([time, time * scale])
+        dataset.expandata(DataSet().form_array(values, [name] * 2, ["Time (s)", "Signal (V)"], id_, repeat_times=2))
+    session = Session()
+    session.datasets[0] = DatasetEntry(0, "relaxation.csv", dataset, {}, FileSource("relaxation.csv", 3))
+    session.add_scheme(0, config={"A": {"num": [0, 1]}, "B": {"num": [2, 3]}},
+                       scheme_name=lambda n: ui_text("group_scheme.default_name", n=n))
+    Wiring(session, window)
+    window.dataset_list.set_current(0)
+    window.combine_requested.emit("group" if grouped else "among")
+    dialog = window.findChild(CombineDialog)
+    assert dialog is not None
+    if grouped:
+        dialog._value.set_value("max")
+        dialog._within.method.set_value("pair")
+        dialog._between_enabled.setChecked(True)
+        dialog._between.stats.set_selected(["min", "max"])
+    else:
+        dialog._among.method.set_value("reference")
+    dialog._channels.set_selected([1])
+
+
 def _preview_onset(window: MainWindow):
     """用长记录中的短暂起点展示诊断视窗与批量结果。"""
     dataset = DataSet()
@@ -1087,6 +1115,9 @@ def build_preview(state: str) -> MainWindow:
             filtered=state == "dataset-workbench-filtered", processing=state in ("edit-dataset", "dataset-workbench-processing")))
         return window
 
+    if state in ("compute-group", "compute-among"):
+        QTimer.singleShot(0, lambda: _preview_combine(window, grouped=state == "compute-group"))
+        return window
     if state == "onset":
         QTimer.singleShot(0, lambda: _preview_onset(window))
     if state in ("analysis-shortcuts", "compute-operation", "compute-filter", "compute-gaps", "compute-slice", "compute-resample",
@@ -1119,7 +1150,7 @@ def build_preview(state: str) -> MainWindow:
         window.group_list.set_schemes(1, [
             {"name": "Reference", "groups": [{"name": "Control", "num": [0, 4], "linestyle": "solid"}]},
             {"name": "Experiment", "groups": [{"name": "Control", "num": [3]}, {"name": "Stress", "num": [8, 11]}]},
-        ])
+        ], _DEMO_DATASETS[0]["name"])
         window.group_list.select_scheme("Experiment")
         return window
 
@@ -1174,6 +1205,7 @@ def main():
             "export", "export-plotly", "export-mixed", "error-details", "reorder", "derive", "collect",
             "analysis-shortcuts", "compute-operation", "compute-formula", "compute-formula-rows", "compute-error",
             "compute-checklist", "compute-filter", "compute-gaps", "compute-slice", "compute-resample", "onset",
+            "compute-group", "compute-among",
             "edit-dataset", "edit-dataset-table", "dataset-workbench", "dataset-workbench-edit",
             "dataset-workbench-filtered", "dataset-workbench-processing", "data-output-workbench",
             "data-export", "data-export-output", "data-export-invalid",

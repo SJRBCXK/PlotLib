@@ -33,6 +33,7 @@ from plotlib_gui.i18n import DEFAULT_LANGUAGE, LANGUAGES, ui_count, ui_text
 from plotlib_gui.main_window import MainWindow
 from plotlib_gui.panels.bar_plot_form import BarPlotForm
 from plotlib_gui.panels.collect import CollectWizard
+from plotlib_gui.panels.combine import CombineDialog
 from plotlib_gui.panels.compute import ComputeDialog
 from plotlib_gui.panels.editdataset import EditDatasetDialog, _BoundField, _Ranges, _RegisteredOperationFields
 from plotlib_gui.panels.onset import OnsetDialog
@@ -102,6 +103,8 @@ _PREVIEWS = (
     ("compute-gaps", "compute-gaps", ComputeDialog),
     ("compute-slice", "compute-slice", ComputeDialog),
     ("compute-resample", "compute-resample", ComputeDialog),
+    ("compute-group", "compute-group", CombineDialog),
+    ("compute-among", "compute-among", CombineDialog),
     ("onset", "onset", OnsetDialog),
     ("compute-formula", "compute-formula", ComputeDialog),
     ("compute-formula-rows", "compute-formula-rows", ComputeDialog),
@@ -474,6 +477,27 @@ def _capture_variants(window: MainWindow, state: str, capture: Callable[[str, QW
         dialog._resample_fields.n.setText("16")
         dialog._preview_button.click()
         capture("compute-resample-bin", dialog)
+    elif state in ("compute-group", "compute-among"):
+        dialog = _child(window, CombineDialog)
+        dialog._range.kind.set_value("x")
+        dialog._range._bounds["x"].start.setText("0.2")
+        dialog._range.check.setChecked(True)
+        capture(f"{state}-range", dialog)
+        dialog._range.overview.click()
+        capture(f"{state}-x-overview", dialog._overview)
+        dialog._overview.close()
+        dialog._preview_button.click()
+        capture(f"{state}-preview", dialog)
+        dialog._steps_button.click()
+        capture(f"{state}-formula", dialog)
+        dialog._mode.setCurrentIndex(0)
+        if state == "compute-among":
+            dialog._samples_field.set_selected([1, 3, 4])
+            capture("compute-among-reference", dialog)
+            dialog._among.method.set_value("pair")
+            capture("compute-among-pair", dialog)
+            dialog._among.method.set_value("summary")
+            capture("compute-among-summary", dialog)
     elif state == "onset":
         dialog = _child(window, OnsetDialog)
         capture("onset-focus", dialog)
@@ -584,7 +608,7 @@ def _capture_group_polish(app: QApplication, capture: Callable[[str, QWidget], N
         panel.set_schemes(1, [{"name": "Reference", "groups": [
             {"name": "Run series", "num": [0, 4, 1, 5, 2, 6, 3], "linestyle": "dash"},
             {"name": "Repeated samples in a grouping scheme with a long name", "num": [4, 0], "color": "#008080"},
-        ]}])
+        ]}], "piezo.csv")
         panel.set_samples([{"id": sample, "name": f"Run{sample} · AI_100uA_1h-rev-negative-repeat.csv"}
                            for sample in range(7)])
         root = panel._scheme_tree.topLevelItem(0)
@@ -659,6 +683,7 @@ def _render_previews(app: QApplication, output: Path, *, compact: bool, scale: i
                 minimum = widget.minimumSizeHint().expandedTo(widget.minimumSize())
                 widget.resize(minimum.width(), max(minimum.height(), 480))
             elif compact and state in ("compute-formula", "compute-formula-rows", "compute-error", "compute-filter",
+                                       "compute-group", "compute-among",
                                        "compute-gaps", "compute-slice", "compute-resample", "onset", "data-preview", "edit-dataset", "edit-dataset-table",
                                        "dataset-workbench", "dataset-workbench-edit", "dataset-workbench-filtered",
                                        "dataset-workbench-processing", "data-output-workbench"):

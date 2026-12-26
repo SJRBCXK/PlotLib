@@ -17,8 +17,8 @@ from dataclasses import dataclass, replace
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
 
-from .dataset import _is_index
-from .errors import PlotlibTypeError, PlotlibValueError
+from ..dataset import _as_real, _is_index
+from ..errors import PlotlibTypeError, PlotlibValueError
 
 
 def _as_table(values, name: str) -> tuple[np.ndarray, bool]:
@@ -380,7 +380,7 @@ def scale(values, *, factor: float = 1.0, offset: float = 0.0) -> np.ndarray:
 
 
 def _as_x(x, rows: int, name: str) -> np.ndarray:
-    """算子的 x：一维实数、长度等于行数，至少双精度；``'index'`` 是行序号 0, 1, …, rows − 1。"""
+    """算子的 x：一维实数（虚部全是 0 的复数也算）、长度等于行数，至少双精度；``'index'`` 是行序号 0, 1, …, rows − 1。"""
     if isinstance(x, str):
         if x != 'index':
             raise PlotlibTypeError('compute.x_text', name=name, value=x)
@@ -388,7 +388,8 @@ def _as_x(x, rows: int, name: str) -> np.ndarray:
     x = np.asarray(x)
     if x.ndim != 1 or x.shape[0] != rows:
         raise PlotlibValueError('compute.x_shape', name=name, rows=rows, shape=x.shape)
-    if np.iscomplexobj(x):
+    x = _as_real(x)
+    if x is None:
         raise PlotlibTypeError('compute.x_complex', name=name)
     return x.astype(np.promote_types(x.dtype, np.float64))
 
@@ -601,14 +602,44 @@ def _snip_baseline(y: np.ndarray, half_window: int) -> np.ndarray | None:
     return found
 
 
+_STIFFEST = 1e10            # lam 再大，方程组就病态得算不准
+
+
+def _blocks(rows: int, lam: float) -> tuple[int, float]:
+    """
+    光滑曲线的方程 ``(W + lam·DᵀD) z = W y`` 要几个点并成一个来解，和并点后的 lam。
+
+    方程组随 lam 变得病态，双精度算不准；这时曲线在很多点上都近乎直线，几个点并成一个再解，结果一样。
+    弯曲尺度按点数的四次方计，所以每 k 个点并一个，lam 除以 k⁴。最少并成 8 块，这时 lam 到了上限就已经是直线，不再加大。
+    """
+    count = max(1, min(math.ceil((lam / _STIFFEST) ** 0.25), rows // 8))
+    return count, min(lam / count ** 4, _STIFFEST)
+
+
+def _spread(found: np.ndarray, count: int, rows: int) -> np.ndarray:
+    """并点后的曲线 → 原来的各点：按各块的中点线性插值，两端顺着延长。"""
+    if count == 1:
+        return found
+    centers = np.arange(found.size) * count + (count - 1) / 2
+    places = np.arange(rows)
+    result = np.interp(places, centers, found)
+    for end, near, outer in ((0, 1, places < centers[0]), (-1, -2, places > centers[-1])):
+        result[outer] = found[end] + (found[end] - found[near]) / (centers[end] - centers[near]) * (places[outer] - centers[end])
+    return result
+
+
 def _arpls_baseline(y: np.ndarray, lam: float, tol: float = 1e-3, max_iter: int = 50) -> np.ndarray | None:
     """arPLS：解 (W + lam·DᵀD) z = W y（D 是二阶差分），按负残差的均值和标准差更新权重，权重的相对变化小于 *tol* 时停。"""
     from scipy import sparse                                          # 用到时才导入，不拖慢 import plotlib
     from scipy.sparse.linalg import spsolve
 
-    rows = y.size
-    if rows < 3:
+    if y.size < 3:
         return None
+    whole = y.size
+    count, lam = _blocks(whole, lam)
+    if count > 1:
+        y = y[:whole // count * count].reshape(-1, count).mean(axis=1)
+    rows = y.size
     identity = sparse.csr_array(sparse.eye_array(rows))
     difference = identity[:-2] - 2 * identity[1:-1] + identity[2:]     # 二阶差分：每行 y[i] - 2y[i+1] + y[i+2]
     penalty = lam * (difference.T @ difference)
@@ -627,7 +658,7 @@ def _arpls_baseline(y: np.ndarray, lam: float, tol: float = 1e-3, max_iter: int 
         weights = new
         if change < tol:
             break
-    return np.asarray(found, dtype=float)
+    return _spread(np.asarray(found, dtype=float), count, whole)
 
 
 def _corrected_and_baseline(values, *, x, algorithm: str = 'modpoly', points: int = 5, degree: int = 2,
@@ -921,7 +952,7 @@ def resample(values, *, x, step: float | None = None, n: int | None = None,
         *step* 不是实数；*n* 不是整数（``bool`` 不算）；*span* 写法不对；*x* 是复数或写成 ``'index'`` 以外的字符串。
     ValueError
         *step* 不是正的有限值；*n* 小于 2；*step*、*n* 都给了；范围只有一个点却给了 *n*；
-        网格点数多到浮点数表示不了；*method* 不认识；*grid* 不合要求；
+        网格点数超过 1 亿；*method* 不认识；*grid* 不合要求；
         *span* 有 NaN 或起点大于终点；没有有效的 x；默认步长或箱宽定不出来；``'linear'`` 时合并后的 x 不严格单调
         （报错带上最大回撤占 x 范围的比例，供判断是噪声抖动还是往返扫描）；*x* 形状不对；*values* 不是一维或二维。
 
@@ -975,6 +1006,7 @@ def _resample_prepare(xs: Sequence[np.ndarray], tables: Sequence[np.ndarray], pa
     if method not in _RESAMPLE_METHODS:
         raise PlotlibValueError('compute.resample_method', value=method, choices=', '.join(map(repr, _RESAMPLE_METHODS)))
     step = _checked_resample_step(params.get('step'), params.get('n'))
+    xs = [_as_x(x, table.shape[0], 'resample') for x, table in zip(xs, tables)]
     grid, width = _resample_grid(xs, tables, step, params.get('n'), params.get('span'), method)
     if method == 'bin' and grid.size == 1:
         return {'grid': grid, 'step': width}
@@ -1017,6 +1049,9 @@ def _checked_resample_grid(grid, method: str) -> np.ndarray:
     return values
 
 
+_MAX_GRID_POINTS = 10 ** 8      # 重采样网格的点数上限
+
+
 def _resample_grid(xs: Sequence[np.ndarray], tables: Sequence[np.ndarray], step: float | None, n: int | None,
                    span, method: str) -> tuple[np.ndarray, float | None]:
     """
@@ -1035,6 +1070,7 @@ def _resample_grid(xs: Sequence[np.ndarray], tables: Sequence[np.ndarray], step:
     if n is not None:
         if low == high:                                         # n 个点挤在一处，网格不再严格递增
             raise PlotlibValueError('compute.resample_n_point', value=low, n=n)
+        _check_grid_count(n)
         t = np.arange(n) / (n - 1)
         return low * (1 - t) + high * t, None                   # 不用 linspace：high − low 可能溢出
     if step is None:
@@ -1044,14 +1080,19 @@ def _resample_grid(xs: Sequence[np.ndarray], tables: Sequence[np.ndarray], step:
         base = float(f'{base:.12g}')                            # 自动步长取 12 位有效数字：linspace 的差值误差不进网格
         step = base if method == 'linear' else _cv_width(xs, tables, base, low, high)
     steps = float(_scaled_offset(high, low, step))
-    if not math.isfinite(steps + 1):
-        raise PlotlibValueError('compute.resample_count', step=step, low=low, high=high)
+    _check_grid_count(steps + 1)
     count = int(math.floor(steps + _SPAN_RTOL)) + 1             # 末点只差浮点误差时也算在内
     with np.errstate(over='ignore', invalid='ignore'):
         grid = low + step * np.arange(count)
         if not np.isfinite(grid).all():                         # step × k 溢出：减半算再翻倍（乘除 2 不丢精度）
             grid = (low / 2 + step / 2 * np.arange(count)) * 2
     return grid, step
+
+
+def _check_grid_count(count: float) -> None:
+    """网格点数超过上限时报错，免得内存不够；算出来是无穷大的也在这里拦下。"""
+    if count > _MAX_GRID_POINTS:
+        raise PlotlibValueError('compute.resample_count', count=float(count), limit=_MAX_GRID_POINTS)
 
 
 def _scaled_offset(x, low: float, width: float):

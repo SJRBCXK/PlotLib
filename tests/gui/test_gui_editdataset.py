@@ -22,8 +22,8 @@ from plotlib import (DataSet, EditParameter, OutputTable, TableData, delete_chan
                      to_table_data, trim_rows)
 from plotlib.errors import PlotlibError, PlotlibTypeError, PlotlibValueError
 from plotlib_gui import editdataset
-from plotlib_gui.editdataset import (DatasetDraft, DatasetSnapshot, EditOperation, EditTable, FromDataset,
-                                     RowsFromPoints, RowsSnapshot, edit_operation)
+from plotlib_gui.editdataset import (ConvertTable, DatasetDraft, DatasetSnapshot, EditOperation, EditTable,
+                                     FromDataset, RowsFromPoints, RowsSnapshot, edit_operation)
 from plotlib_gui.errors import DesktopError, DesktopValueError
 from plotlib_gui.forms import edit_param_value, edit_step, operation_step
 from plotlib_gui.i18n import ui_text
@@ -376,7 +376,7 @@ def test_result_cache_is_bounded_and_does_not_change_results(session, monkeypatc
 
 def test_saving_registers_a_derived_dataset(session):
     """保存：按步骤从底数据集重算，登记成派生数据集（父编号是底数据集，father_idx 指向它的列），结果和草稿一样；
-    来源记下步骤，整表的表格编辑只留形状；不继承分组方案；默认名字接说明；通知一次。底数据集删了也能保存。
+    来源记下步骤，整表的表格编辑只留形状；默认名字接说明；通知一次。底数据集删了也能保存。
     没有步骤、引用还没换成快照、整表只剩形状的步骤、库报错时会话不变、不通知。"""
     heard = []
     session.subscribe(lambda topic, item: heard.append((topic, item)))
@@ -412,6 +412,80 @@ def test_saving_registers_a_derived_dataset(session):
     with raises_key(PlotlibTypeError, 'dataset.output_table'):      # 输出表不进目录
         session.add_edited_dataset(1, OutputTable.from_dataset(draft.base), (edit_operation('sort_rows', channel=0),))
     assert (len(session.datasets), session._next_dataset_id, heard) == (count, next_id, [])
+
+
+def test_source_steps_hold_no_data(session):
+    """来源里的步骤去掉数据、说明不变：表格编辑只留格数和行数，拼接只留编号；先转换类型再编辑的一步也一样。"""
+    session.datasets[2] = DatasetEntry(2, 'other', base_dataset(), {}, FileSource('other', 3))
+    session._next_dataset_id = 3
+    draft = DatasetDraft(session, 1)
+    draft.apply(edit_operation('join_samples', other=2))
+    table = draft.begin_table_edit()
+    values = table.values.copy()
+    values[:4, 1] = 9.0
+    draft.finish_table_edit(replace(table, values=values))
+    steps = (*draft.steps_to_save(), ConvertTable('dataset', EditTable(cells=((0, 0, 1.0),), rows=41)))
+    saved = session.entry(session.add_edited_dataset(1, draft.base, steps))
+    assert isinstance(saved.source, DerivedSource)
+    recorded = saved.source.edits or ()
+    assert recorded == (edit_operation('join_samples', other=2), EditTable(rows=41, cell_count=4),
+                        ConvertTable('dataset', EditTable(rows=41, cell_count=1)))
+    assert [edit_step_summary(step) for step in recorded] == [edit_step_summary(step) for step in steps]
+
+
+def test_saving_keeps_groups_by_column_source(session):
+    """保存时带上父数据集此刻的分组方案（顺序、样式照旧，之后各自独立），先通知数据集再通知分组。样品换了编号
+    （挑选、重排、表格里改样品号）时组成员跟着换；删掉的样品从组里去掉，空了的组和方案不留；拼进来的样品不归组，
+    占用旧编号也一样。一个样品拆成几个、两个样品的列并成一个、表格没有来源列、父数据集删了时没有分组方案。"""
+    third = DataSet().form_array(np.ones((5, 3)), ['S2'] * 3, ['t(s)', 'V1', 'V2'], 2, repeat_times=3)
+    session.datasets[1] = replace(session.entry(1), dataset=session.entry(1).dataset.expandata(third))
+    session.datasets[2] = DatasetEntry(2, 'one', pick_samples(session.entry(1).dataset, [2]), {}, FileSource('one', 3))
+    session._next_dataset_id = 3
+    draft = DatasetDraft(session, 1)                    # 方案在打开草稿之后才建，保存时照样带上
+    session.add_scheme(1, config={'甲': {'num': [2, 0], 'color': 'red'}, '乙': {'num': [1]}})
+    session.add_scheme(1, config={'单': {'num': [2]}})
+    whole = {'分组方案 1': {'甲': [2, 0], '乙': [1]}, '分组方案 2': {'单': [2]}}
+    first_two = {'分组方案 1': {'甲': [0], '乙': [1]}}
+
+    def members(dataset_id: int) -> dict:
+        return {name: {group: list(groups.sample_ids(group)) for group in groups.names}
+                for name, groups in session.entry(dataset_id).schemes.items()}
+
+    def edited(change) -> EditTable:
+        return EditTable(table=change(to_table_data(draft.base)))
+
+    joined = edit_operation('join_samples', other=2).resolved(session, draft.base)
+    cases = [
+        ([edit_operation('delete_rows', ranges=((0, 2),))], whole),
+        ([edit_operation('delete_channels', channels=(1,)), edit_operation('insert_index', at=0, unit='n')], whole),
+        ([edit_operation('split_channels', x=0, channels=(2,))], whole),
+        ([joined], whole),
+        ([edit_operation('delete_channels', samples=(0,))], {'分组方案 1': {'甲': [2], '乙': [1]}, '分组方案 2': {'单': [2]}}),
+        ([edit_operation('pick_samples', samples=(0, 1))], first_two),
+        ([edit_operation('pick_samples', samples=(0, 1)), joined], first_two),
+        ([edit_operation('pick_samples', samples=(1, 2))], {'分组方案 1': {'甲': [1], '乙': [0]}, '分组方案 2': {'单': [1]}}),
+        ([edit_operation('pick_samples', samples=(1, 2, 0))],
+         {'分组方案 1': {'甲': [1, 2], '乙': [0]}, '分组方案 2': {'单': [1]}}),
+        ([edit_operation('split_channels', x=0, y_unit='V')], {}),
+        ([edited(lambda table: replace(table, samples=(1, 1, 1, 7, 7, 7, 2, 2, 2)))],
+         {'分组方案 1': {'甲': [2, 1], '乙': [7]}, '分组方案 2': {'单': [2]}}),
+        ([edited(lambda table: replace(table, samples=(0, 0, 0, 0, 0, 0, 2, 2, 2)))], {}),
+        ([edited(lambda table: replace(table, father=None))], {}),
+    ]
+    heard = []
+    session.subscribe(lambda topic, item: heard.append((topic, item)))
+    for steps, expected in cases:
+        heard.clear()
+        saved = session.add_edited_dataset(1, draft.base, steps)
+        assert members(saved) == expected, steps
+        assert heard == [('datasets', saved)] + [('groups', saved)] * bool(expected), steps
+
+    saved = session.add_edited_dataset(1, draft.base, cases[0][0])
+    assert session.entry(saved).schemes['分组方案 1'].to_config()['甲']['color'] == 'red'
+    session.delete_schemes(1, ['分组方案 1'])
+    assert members(saved) == whole
+    session.delete_dataset(1)
+    assert members(session.add_edited_dataset(1, draft.base, cases[0][0])) == {}
 
 
 def test_forms_convert_edit_values_and_steps():

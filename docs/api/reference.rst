@@ -91,7 +91,7 @@ API 参考
 ----------
 
 用样品视图编写自己的计算，或通过登记名调用算子。两种用法都能把结果归并为新数据集。
-下表的逐列算子以数组为输入，导入路径见各对象页面。若需要按样品取通道、生成列标题并归并结果，
+逐列运算可直接使用下方的数组算子。若需要按样品取通道、生成列标题并归并结果，
 使用 :func:`run_operation`。
 
 .. autosummary::
@@ -109,22 +109,10 @@ API 参考
    compute.smooth
    compute.derivative
    compute.reduce_columns
-   operators.zero
-   operators.scale
-   operators.integrate
-   operators.baseline
-   operators.uniform_grid
-   operators.UniformGrid
-   operators.butterworth
-   operators.onset
-   operators.onset_details
-   operators.OnsetDetails
    points
    Points
    point_offsets
    point_rows
-   operators.slice_x
-   operators.resample
    reduce_groups
    run_operation
    resampled_channels
@@ -132,6 +120,77 @@ API 参考
    operations
    register_operation
    OperationSpec
+
+.. currentmodule:: plotlib.operators
+
+数组算子
+--------
+
+以下对象均可从 ``plotlib.operators`` 导入。数组接口不依赖桌面程序，也不修改数据集的分组方案。
+
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   norm
+   normalize
+   smooth
+   derivative
+   zero
+   scale
+   integrate
+   baseline
+   uniform_grid
+   UniformGrid
+   butterworth
+   onset
+   onset_details
+   OnsetDetails
+   slice_x
+   resample
+
+寻峰与测量
+----------
+
+:func:`peaks` 返回实测点的横坐标，:func:`peak_table` 估算峰顶并测量各峰。
+需要核查噪声、候选峰或基线时使用 :func:`peak_details`。完整示例见 :ref:`peak-workflow`。
+
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   peaks
+   peak_table
+   peak_details
+   PeakDetails
+   shoulders
+
+.. autodata:: PEAK_PARTS
+
+   :func:`peak_table` 每个输入列对应的七个字段，按返回顺序排列。
+
+峰形与拟合
+----------
+
+从 :func:`start_peaks` 估算初值，再用 :func:`fit_peaks` 联合拟合多个峰和背景。
+:func:`peak_curve` 与 :func:`background_curve` 可分别重建各个分量。
+
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   peak_shapes
+   PeakShape
+   PeakModel
+   Background
+   peak_curve
+   background_curve
+   peak_features
+   start_peaks
+   fit_peaks
+   PeakFit
+
+.. currentmodule:: plotlib
 
 数据集编辑与表格互通
 --------------------
@@ -155,6 +214,7 @@ API 参考
    set_units
    rename_samples
    mask_rows
+   crop_rows
    sort_rows
    drop_empty_rows
    split_channels
@@ -179,6 +239,10 @@ API 参考
 :func:`parse_formula` 可在计算前检查表达式、分行引用和输出变量。用 :func:`formula_functions`
 查看支持的函数及其参数个数范围，用 :func:`formula_constants` 查看 ``const.名字`` 命名空间中的科学常数。示例见 :doc:`data`。
 
+分行公式可按样品、分组或全部成员执行。用 :func:`combine_methods` 查看可用方法，
+:func:`combine_formula` 展开计算步骤，:func:`combine` 直接计算。
+公式函数 ``x_at_max(y, x)`` 和 ``x_at_min(y, x)`` 返回极值所在行的 X。
+
 公式函数 ``index(y)`` 生成与 ``y`` 等长的行序号，按样品从 0 开始。将它作为 X，可对单列信号求导、积分、滤波或检测起始点。
 例如 ``derivative(c0, index(c0))`` 或 ``onset(c0, index(c0))``。
 
@@ -192,6 +256,14 @@ API 参考
    FormulaError
    formula_functions
    formula_constants
+   combine
+   combine_formula
+   combine_methods
+   CombineFormula
+   CombineMethod
+   CombineParameter
+   FormulaFunction
+   formula_catalog
 
 分组
 ----

@@ -16,8 +16,9 @@ from plotlib.plot_spec import (AxisStyle, BarStyle, ColorbarStyle, FrameStyle, L
 from plotlib_gui import view_types
 from plotlib_gui.forms import (bar_request, bar_values, compute_request, compute_values, curve_request, curve_values,
                                initial_bar_values, initial_curve_values)
-from plotlib_gui.requests import (BarRequest, ComputeRequest, CurveRequest, FormulaRowsStep, FormulaStep,
-                                  OperationStep, PerSampleValues, PlotAppearanceSettings, PointOffsets)
+from plotlib_gui.requests import (BarRequest, CombineStep, ComputeRequest, CurveRequest, FormulaRowsStep, FormulaStep,
+                                  OperationStep, PerSampleValues, PlotAppearanceSettings, PointOffsets,
+                                  ValueRange)
 from plotlib_gui.session import Session
 
 FULL_APPEARANCE = PlotAppearanceSettings(
@@ -244,7 +245,8 @@ def test_invalid_values_raise_value_error():
 def test_compute_requests_round_trip_through_form_values():
     """计算设置 ↔ 计算表单值：内置计算、单式公式（可带套用通道）、分行公式，样品全部或指定顺序、标题三种写法都原样往返；
     参数、行、输出、套用通道都按填写顺序；单式公式没用 y 时表单不带 each；带通的一对截止频率在表单里是列表、
-    存进设置是元组；偏移快照记着的点结果来源也往返；不认识的计算方式报错。"""
+    存进设置是元组；偏移快照记着的点结果来源也往返；不认识的计算方式报错。
+    带层的行、成套方法、X、分组方案名、范围、X 允许误差和所在窗口也原样往返，没有值时表单不写；分组快照不进表单。"""
     requests = [
         ComputeRequest(1, None, OperationStep('normalize', channels=(2, 1))),
         ComputeRequest(2, (3, 0), OperationStep('smooth', channels=(1,), params=(('window', 7),)), title='V 平滑'),
@@ -261,6 +263,15 @@ def test_compute_requests_round_trip_through_form_values():
             ('span', None), ('offset', PerSampleValues(((0, 0.5), (1, None))))))),
         ComputeRequest(11, None, OperationStep('slice_x', channels=(2,), x=0, params=(
             ('offset', PerSampleValues(((0, 0.5),), source=PointOffsets(3, 2))),))),
+        ComputeRequest(12, None, FormulaRowsStep((('p', 'max(y)'), ('d', 'g.s1.p - g.s0.p', 'group')), ('d',), each=(1,)),
+                       x='index', group_scheme='方案'),
+        ComputeRequest(13, None, CombineStep((2, 1), 'x_at_max', feed='std', keep=('within', 'value'),
+                                             within=('summary', (('stats', ('mean', 'std')),)),
+                                             between=('pair', (('compare', 1), ('reference', 0), ('how', 'ratio')))),
+                       x=0, group_scheme='方案'),
+        ComputeRequest(15, None, FormulaRowsStep((('d', 'c1 - s0.c1'),), ('d',)), x=0, range=ValueRange('x', 0.5, None),
+                       x_tolerance=0, scope='among'),
+        ComputeRequest(14, (3, 1), CombineStep((1,), 'max', among=('reference', (('reference', 3), ('how', 'diff'))))),
     ]
     for request in requests:
         values = compute_values(request)
@@ -290,6 +301,17 @@ def test_compute_requests_round_trip_through_form_values():
                                                                                     ('d', 'c1 - base')],
                                                    'outputs': ['d', 'base'], 'each': None}
     assert compute_values(requests[6])['step']['each'] == [1]  # type: ignore[typeddict-item]
+    assert compute_values(requests[12]) == {
+        'dataset': 13, 'samples': None, 'title': None, 'x': 0, 'group_scheme': '方案',
+        'step': {'kind': 'combine', 'channels': [2, 1], 'value': 'x_at_max', 'among': None,
+                 'within': {'name': 'summary', 'params': {'stats': ['mean', 'std']}},
+                 'between': {'name': 'pair', 'params': {'compare': 1, 'reference': 0, 'how': 'ratio'}},
+                 'feed': 'std', 'keep': ['within', 'value']}}
+    assert compute_values(requests[13]).get('range') == {'by': 'x', 'low': 0.5, 'high': None}
+    assert not {'x', 'group_scheme', 'range', 'x_tolerance', 'scope'} & set(compute_values(requests[14]))
+    unlimited = {**compute_values(requests[13]), 'range': {'by': 'x', 'low': None, 'high': None}}
+    assert compute_request(unlimited).range is None             # type: ignore[arg-type]  # 两端都没填就是不限
+    assert compute_request(compute_values(replace(requests[12], groups=(('A', (0, 1)),)))) == requests[12]
     values = compute_values(requests[0])
     with pytest.raises(ValueError, match='kind'):
         compute_request({**values, 'step': {**values['step'], 'kind': 'script'}})  # type: ignore[typeddict-item]
@@ -320,8 +342,11 @@ def test_form_types_match_library_fields():
     # 计算步骤：表单 = 请求字段 + 区分种类的 kind
     for values_type, cls in [(view_types.OperationComputeValues, OperationStep),
                              (view_types.FormulaComputeValues, FormulaStep),
-                             (view_types.FormulaRowsComputeValues, FormulaRowsStep)]:
+                             (view_types.FormulaRowsComputeValues, FormulaRowsStep),
+                             (view_types.CombineComputeValues, CombineStep)]:
         assert keys(values_type) - {'kind'} == {f.name for f in fields(cls)}, values_type.__name__
+    assert keys(view_types.ComputeFormValues) == ({f.name for f in fields(ComputeRequest)} - {'dataset_id', 'groups'}
+                                                  | {'dataset'})        # 分组快照由 Session 填，不进表单
 
     # 外观设置 = DataPlotter 的构造参数 − 数据集、分组、两个默认通道、后端
     params = set(inspect.signature(DataPlotter).parameters) - {'dataset', 'groups', 'channel_x', 'channel_y', 'backend'}

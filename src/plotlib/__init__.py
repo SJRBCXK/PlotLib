@@ -20,7 +20,11 @@ PlotLib 按样品和通道组织数据，并通过共同的绘图接口生成 Ma
   `interior_gaps` 列出中间有缺测的输入列（`run_operation`、`run_formula` 算完会就此发 `PlotlibWarning`）；
 - `run_formula`：按公式（如 ``'sqrt(c1**2 + c2**2)'``，``cN`` 是原通道号）对每个样品算出一列，
   `parse_formula` 只检查不计算（得到 `Formula`，写错时报 `FormulaError` 并指出位置），
-  `formula_functions` 列出公式里能用的函数，`formula_constants` 列出能写成 ``const.名字`` 的科学常数；
+  `formula_functions` 列出公式里能用的函数，`formula_catalog` 另给分类、参数名和示例，`formula_constants` 列出能写成 ``const.名字`` 的科学常数；
+  公式的每行可以选每个样品、每组或全部一层，也可以用 ``s3.c1``、``g.s0.c1`` 取别的样品的值，
+  或用 ``per_sample``、``previous`` 等函数遍历和按次序取；
+- `combine`：用成套方法把几个样品放在一起算（汇总、两个相比、都与参考比、与前一个比），样品间、组内、组间通用，
+  `combine_methods` 列出方法和参数，`combine_formula` 写出对应的分层公式；
 - `Group`：样品分组，用于分组绘图和按组计算；
 - `GroupBuilder`：批量编排分组配置，按样品名自然排序，按组数或每组数量切分，生成组名、线型和脚本代码；
 - `DataPlotter`：通过 `plot` 绘制折线和散点。用 `Layer` 指定各图层的通道、画法和 Y 轴，
@@ -48,12 +52,15 @@ from .dataloader import Dataloader, NoFileSelected
 from .compute import (OperationSpec, Points, ResultColumns, group_views, interior_gaps, merge, merge_groups, norm,
                       operations, point_offsets, point_rows, points, reduce_groups, register_operation, resampled_channels,
                       run_operation, sample_views)
-from .editdataset import (EditParameter, EditSpec, TableData, delete_channels, delete_rows, drop_empty_rows,
-                          edit_operations, format_cell, from_table, from_table_data, insert_index, join_columns,
+from .editdataset import (EditParameter, EditSpec, TableData, crop_rows, delete_channels, delete_rows,
+                          drop_empty_rows, edit_operations, format_cell, from_table, from_table_data,
+                          insert_index, join_columns,
                           join_samples, mask_rows, parse_cell, pick_channels, pick_samples, register_edit,
                           rename_samples, set_units, sort_rows, split_channels, to_table, to_table_data, trim_rows)
 from .output_table import OutputTable
-from .formula import Formula, FormulaError, formula_constants, formula_functions, parse_formula, run_formula
+from .combine import CombineFormula, CombineMethod, CombineParameter, combine, combine_formula, combine_methods
+from .formula import (Formula, FormulaError, FormulaFunction, formula_catalog, formula_constants, formula_functions,
+                      parse_formula, run_formula)
 from .selection import Selection, select
 from .plotter import DataPlotter
 from .formatters import (
@@ -106,6 +113,7 @@ __all__ = [
     'set_units',
     'rename_samples',
     'mask_rows',
+    'crop_rows',
     'sort_rows',
     'drop_empty_rows',
     'split_channels',
@@ -127,7 +135,16 @@ __all__ = [
     'Formula',
     'FormulaError',
     'formula_constants',
+    'FormulaFunction',
+    'formula_catalog',
     'formula_functions',
+    # 几个样品放在一起算
+    'combine',
+    'combine_formula',
+    'combine_methods',
+    'CombineFormula',
+    'CombineMethod',
+    'CombineParameter',
     'DataPlotter',
     'make_axes_formatter',
     'make_lines_formatter',

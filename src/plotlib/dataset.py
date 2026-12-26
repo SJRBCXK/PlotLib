@@ -21,6 +21,21 @@ type TableLayout = Literal['standard', 'plain']
 type TableFormat = Literal['csv', 'xlsx']
 
 
+def _as_real(values) -> np.ndarray | None:
+    """
+    复数数组的虚部全是 0 时换成实数，任一分量缺测的写成 NaN；真有虚部时返回 None，实数数组原样返回。
+
+    一张表里只要有一列是复数，整张表就按复数存，其余实数列也带着 0 虚部，不能只看类型判断。
+    """
+    values = np.asarray(values)
+    if not np.iscomplexobj(values):
+        return values
+    missing = np.isnan(values)
+    if np.any(np.imag(values)[~missing]):
+        return None
+    return np.where(missing, np.nan, np.real(values))
+
+
 def _is_index(value) -> bool:
     """
     *value* 能不能当编号（样品号、列位置）：Python 整数和 NumPy 整数算，``bool``、``np.bool_`` 不算。

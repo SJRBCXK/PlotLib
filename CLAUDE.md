@@ -11,6 +11,7 @@
 | `src/plotlib/` | 库（2.0.0）：读数、选择与变换、分组、绘图计划、Matplotlib / Plotly 两个后端 |
 | `src/plotlib_gui/` | 桌面程序：库的调用方，和 `scripts/` 地位相同；后端模块与前端模块的分工见第 5、6 节 |
 | `src/plotlib_prep/` | 数据预清洗与格式化：把各种原始文件收集成库能读的标准 CSV；只依赖 pandas，不导入 Qt 和 `plotlib` |
+| `src/plotlib_peaks/` | 寻峰与拟合程序：独立窗口，和主程序只用数据集来往，也能用 `python -m plotlib_peaks` 单独启动；算法在库的 `peak_finding.py`、`peak_fitting.py` |
 | `gui_preview/` | 桌面程序开发预览，入口见第 8 节 |
 | `tests/` | 自动化测试，按被测代码分 `kernel/`（库、脚本）、`gui/`（桌面程序）、`prep/`（预处理包）、`tools/`（小工具），`conftest.py` 在根部共用；每个文件保证了什么见 `tests/README.md` |
 | `temp/` | 前后端共用的临时测试数据、复现脚本和诊断产物。用法见 [测试说明](tests/README.md#开发临时文件) |
@@ -44,15 +45,15 @@
 - **`DataSet` 的平行列表是有意的设计**：可以自由改，`update_attributes()` 是统一检查点；不要提议合成元数据表。
 - **文档字符串**：numpydoc 格式，节标题英文、正文中文；公开接口写完整并配 Examples；不写开发历史（历史进计划的执行记录）。
   中文和 reStructuredText 行内标记之间要有空格或标点。改了公开接口的文档字符串，跑 Sphinx 保持零警告。
-- **API 文档与注释的分工**（2026-12-02 用户定，主题 `2026-12-02-api-docs-maintenance`）：
-  - 前端维护 `docs/api/`、发布工作流，以及源码和测试的文档字符串与注释的措辞、结构和示例；
-  - 后端负责公开接口的语义、默认值、异常和兼容性，改代码时在同一步写出文档字符串和必要注释的初稿，前端在交付后整理；
-  - 后端交付公开接口的新增、改名、删除或行为变化时，在交付帖写明对象名、参数与默认值变化、异常、兼容期限或迁移用法。
+- **API 文档与注释的分工**（2026-12-25 调整，原 2026-12-02 约定见 `2026-12-02-api-docs-maintenance`）：
+  - 前端负责 `docs/api/` 教程页（`data.rst`、`desktop.rst`、`internals.rst`）、发布工作流，以及全仓源码和测试的文档字符串与注释的统一润色（措辞、结构和示例）；但**不随每个小功能逐项触发**，改为大阶段或发版前集中整理一次；
+  - 后端负责公开接口的语义、默认值、异常和兼容性，改代码时在同一步写好文档字符串和必要注释的初稿；新增、改名或删除公开接口时，同一步直接运行 `docs/api/sync_api.py` 更新 `docs/api/reference.rst`（不再为索引登记跨端等待）；
+  - 后端交付公开接口变化时，仍在交付帖写明对象名、参数与默认值变化、异常、兼容期限或迁移用法。
 
 ## 5. 桌面程序：后端（Session、翻译、接线、图窗）
 
 - **分层**：面板（被动视图）→ 接线 → Session（不导入 Qt）→ plotlib。读直接读，改走 Session；不写只是原样转发的方法。
-- **后端模块**：`requests.py`、`records.py`、`translate.py`、`session.py`、`views.py`、`forms.py`（以上不导入 Qt），`app.py`、`wiring/`、`figure_windows.py`、`web_pages.py`（导入 Qt；`app` 管进程准备、应用创建、错误钩子和启动，`figure_windows` 不认识 Session，`web_pages` 是它用的 Plotly 页面服务）。职责见 `docs/gui/gui_plan.md` 第 5.1 节。
+- **后端模块**：`requests.py`、`records.py`、`translate.py`、`session.py`、`views.py`、`forms.py`、`project.py`（以上不导入 Qt），`app.py`、`wiring/`、`figure_windows.py`、`web_pages.py`（导入 Qt；`app` 管进程准备、应用创建、错误钩子和启动，`figure_windows` 不认识 Session，`web_pages` 是它用的 Plotly 页面服务）。职责见 `docs/gui/gui_plan.md` 第 5.1 节。
 - **Session 的动作**：先算好、再提交、再通知；编号只增不重用；失败时状态不变、不通知。
 - **两种失败**：动作失败由接线层接住并弹「…失败」；面板刷新失败交给 `sys.excepthook`，弹「界面出错」，不能误报成动作失败。
 - **界面状态不进 Session**：当前选中的数据集、开着的对话框、窗口状态都存在接线层或面板里。
@@ -90,7 +91,7 @@
 | 文件 | 维护方 | 另一方可以做的 |
 | --- | --- | --- |
 | `main_window.py`、`panels/`、`theme/`、`gui_preview/` | 前端 | 只读；要改在 `docs/collab/threads.md`提议 |
-| `requests.py`、`records.py`、`translate.py`、`session.py`、`views.py`、`forms.py`、`app.py`、`wiring/`、`figure_windows.py`、`web_pages.py`、`src/plotlib_prep/` | 后端 | 只读；要改在 `docs/collab/threads.md`提议 |
+| `requests.py`、`records.py`、`translate.py`、`session.py`、`views.py`、`forms.py`、`project.py`、`app.py`、`wiring/`、`figure_windows.py`、`web_pages.py`、`src/plotlib_prep/`、`src/plotlib_peaks/` | 后端 | 只读；要改在 `docs/collab/threads.md`提议 |
 | `view_types.py` | 前端 | 后端提议，接口定下后由前端改 |
 | `i18n/messages/*.json` | 前端 | 后端可补接线要用的文案键（两份语言同时加、按键排序），并留通知；措辞前端可随时改 |
 | `__main__.py`、`pyproject.toml` | 共同 | 改之前在 `docs/collab/threads.md`说一声（前端：启动参数、语言、字体、界面资源；后端：启动选项如何交给 `app.run`、依赖） |
@@ -100,11 +101,16 @@
 | `docs/collab/threads/` 和索引 `docs/collab/threads.md` | 两边追加 | 帖子只追加，不改别人的帖子；索引两边都可更新 |
 | `docs/gui/gui_log/`、`docs/kernel/kernel_log/` | 各自追加自己完成的记录 | 新建日期文件或续卷时更新该目录的 `README.md` |
 | `tests/` 和 `tests/README.md` | 各自的测试文件和对应的行 | — |
-| `docs/api/`、`.github/workflows/docs.yml` | 前端 | 后端交付接口变化时提供信息（第 4 节） |
-| 源码与测试的文档字符串、注释 | 前端（措辞、结构、示例）；后端写初稿并负责语义 | 前端整理后端文件只动注释和文档字符串；对方有未交付改动的文件先约定顺序 |
+| `docs/api/`、`.github/workflows/docs.yml` | 前端 | 后端增删改公开接口时可直接运行 `sync_api.py` 同步 `reference.rst`，并在交付帖提供变更说明（第 4 节） |
+| 源码与测试的文档字符串、注释 | 前端（统一润色措辞、结构、示例）；后端写初稿并负责语义 | 大阶段或发版前由前端集中整理；整理后端文件只动注释和文档字符串，改动前先确认对方无未交付改动 |
 | `CLAUDE.md`、`AGENTS.md`、`docs/README.md` | 先提议，用户定稿 | — |
 
-纯布局、样式、内部实现，所属方在现有约定内直接调整。涉及对方正在改的文件、接口、文案键或占位符时，先在 `docs/collab/threads.md`约定编辑人和先后。
+纯布局、样式、内部实现，所属方在现有约定内直接调整。涉及对方正在改的文件、接口、文案键或占位符时，先在 `docs/collab/threads.md` 约定编辑人和先后。
+
+**节奏与读写效率**（2026-12-25 增补）：
+
+- **合并内部步骤**：不涉及跨端接口阻塞的内部实现，一次做完再验证和交付，不拆成多个微阶段逐段发帖、写日志和改计划。
+- **按需局部读写**：读往来帖、计划、组件清单等长文档时，只按锚点或末尾段落读取，不重复整文件通读；增改 `i18n/messages/*.json` 等大文件时，优先局部定位或用脚本按键排序写入。
 
 **接口怎么改**：
 
@@ -116,16 +122,18 @@
 
 ## 8. 测试与验证
 
-- **命令**：`python -m pytest -q`；`pyright src/plotlib src/plotlib_gui src/plotlib_prep tests`；改了库的文档字符串时跑 `sphinx-build -W --keep-going -b html docs/api docs/api/_build/html`。
+- **命令**：开发中先跑受影响的定向 `pytest` 与受改动文件的 `pyright`；交付或结项前跑全量 `python -m pytest -q` 和 `pyright src/plotlib src/plotlib_gui src/plotlib_prep src/plotlib_peaks tests`；改了库的公开文档字符串或 `docs/api/` 时跑 `sphinx-build -W --keep-going -b html docs/api docs/api/_build/html`。
 - **测试要克制**：一类行为一条测试，场景在测试里循环，不逐个 parametrize。断言要能区分对错：查具体数值和顺序，数据要设计得让「选错」显出来。逻辑改动先写测试，确认改之前它是失败的。
 - **Qt 测试**：用 offscreen（`QT_QPA_PLATFORM=offscreen`）；收尾要 `sendPostedEvents(None, QEvent.Type.DeferredDelete)`，否则带 Python 重写方法的 Qt 对象拖到退出时销毁，进程会段错误。要测模态，点击发给 `QWindow`，不要直接发给控件。
   建应用用 `create_application(['test'])`。收尾只关闭、删除没有父对象的窗口，对话框和菜单随父窗口销毁：单独删掉工具条内部的菜单，之后会访问已释放的内存（2026-12-23 查明）。
   会开网页视图（`QWebEngineView`）的测试文件，在顶部和离屏设置一起 `setdefault('QTWEBENGINE_CHROMIUM_FLAGS', '--disable-gpu')`：离屏没有可用的 GPU 画面，Chromium 仍尝试用 GPU，会间歇让进程中止或卡住（2026-12-02 实测）。只测图窗逻辑时，网页视图可以换成不启动 Chromium 的替身。
 - **不要直接运行 `scripts/`**（会弹文件对话框），改动后跑 `tests/kernel/test_scripts.py`。`render` 标记的测试要本机 Chrome，偶发失败先单独重跑。
-- **界面检查（前端）**：在源码仓库根目录运行 `python -m gui_preview.gallery --state <状态>` 复核局部交互。新增可见组件或调整布局，用 `python -m gui_preview._preview_all_windows` 核对受影响的 2× 截图，按需要加 `--compact` 和 `--language en` 检查最小窗口和英文长文案；重点看遮挡、截断、状态反馈和键盘操作。
+- **界面检查（前端）**：对齐、截断、可见性与显隐切换优先在 `pytest` 里用几何断言覆盖；**纯逻辑改动或开发中间步骤不生成也不读取截图**。新增可见组件或较大幅度调整布局时，只在**最终交付前**用 `python -m gui_preview.gallery --state <状态>` 或 `python -m gui_preview._preview_all_windows` 抽查受影响的窗口/页签（默认 1× 即可，按需加 `--compact`、`--language en`，仅细查高分渲染时再看 2×），重点看遮挡、截断、状态反馈和键盘操作。
 - **真实桌面**：涉及原生对话框、真实 Plotly 画面或跨屏缩放时，补真实桌面验证，在记录里写明实际验到的环境。
 
 ## 9. 做完一步之后
+
+这里的「一步」指一个完整事项的交付或结项，不包括开发中的中间子步骤；中间修补不重复更新计划、日志与测试清单。
 
 - **执行记录**：按工作完成日期追加到对应目录的 `YYYY-MM-DD.md` 末尾。内核用 [`docs/kernel/kernel_log/`](docs/kernel/kernel_log/README.md)，桌面程序用 [`docs/gui/gui_log/`](docs/gui/gui_log/README.md)。沿用往来帖的 3000 行分卷规则，当前卷超过 3000 行后，下一条写入当天的 `YYYY-MM-DD-2.md`，后续依次续卷。每个新卷在该目录的 `README.md` 登记。既有记录在各自的同名历史归档中。
 - **计划**：后端维护 `docs/kernel/kernel_plan.md`，前端维护 `docs/gui/gui_plan.md`；做完一项就在主表的原行改状态、填完成日期并链执行记录，再更新顶部的「当前状态」「下一项」。跨端往来按第 7 节发帖。

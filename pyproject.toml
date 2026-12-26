@@ -39,8 +39,10 @@ test = [
 # 桌面程序的启动命令：plotlib-gui（需要 ".[gui]"）。gui-scripts 在 Windows 上启动时不弹控制台窗口。
 [project.gui-scripts]
 plotlib-gui = "plotlib_gui.__main__:main"
+# 寻峰与拟合的独立窗口；也能从桌面程序里打开。
+plotlib-peaks = "plotlib_peaks.__main__:main"
 
-# 从 src/ 发现 plotlib、plotlib_prep 和 plotlib_gui 三个包。
+# 从 src/ 发现 plotlib、plotlib_prep、plotlib_gui 和 plotlib_peaks 四个包。
 [tool.setuptools.packages.find]
 where = ["src"]
 
@@ -50,6 +52,7 @@ where = ["src"]
 plotlib = ["templates/*.html", "messages/*.json"]
 plotlib_prep = ["messages/*.json"]
 plotlib_gui = ["theme/*.qss", "theme/*.png"]
+plotlib_peaks = ["messages/*.json"]
 "plotlib_gui.i18n" = ["messages/*.json"]
 
 [tool.pytest.ini_options]

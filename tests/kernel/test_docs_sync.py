@@ -3,7 +3,7 @@
 通过内存文本和临时配置核对新增接口的归类、重复同步以及构建时读取的版本。
 
 - 版本号从 pyproject.toml 读，conf.py 用它设 release 和网页标题；
-- plotlib 和 plotlib_prep 的 __all__ 中缺失的名字自动登记，优先放进同一模块的公开对象所在分节。
+- plotlib、plotlib.operators 和 plotlib_prep 的 __all__ 中缺失的名字自动登记，优先放进同一模块的公开对象所在分节。
   没有同模块分节时使用对应包的其他接口分节。
 """
 import runpy
@@ -14,7 +14,7 @@ REFERENCE_TEXT = sync_api.REFERENCE.read_text(encoding='utf-8')
 
 
 def test_reference_is_in_sync():
-    """已登记两个包的全部公开入口时，重复同步返回原文本。"""
+    """已登记各包的全部公开入口时，重复同步返回原文本。"""
     text, added = sync_api.sync_reference(REFERENCE_TEXT)
     assert added == []
     assert text == REFERENCE_TEXT
@@ -38,6 +38,16 @@ def test_preprocessing_exports_are_checked_and_restored_in_their_section():
     assert sync_api.reference_problems(missing) == ['缺少公开接口：plotlib_prep.CollectConfig']
     synced, added = sync_api.sync_reference(missing)
     assert (synced, added) == (REFERENCE_TEXT, ['CollectConfig'])
+
+
+def test_operator_exports_use_the_subpackage():
+    """同名顶层函数不能掩盖算子子包的缺项，恢复时沿用算子的导入路径。"""
+    missing = REFERENCE_TEXT.replace('   fit_peaks\n', '')
+    assert sync_api.reference_problems(missing) == ['缺少公开接口：plotlib.operators.fit_peaks']
+    synced, added = sync_api.sync_reference(missing)
+    assert added == ['fit_peaks']
+    assert sync_api.reference_problems(synced) == []
+    assert sync_api.sync_reference(synced) == (synced, [])
 
 
 def test_new_name_placement():

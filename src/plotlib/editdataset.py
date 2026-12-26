@@ -33,7 +33,7 @@ import numpy as np
 
 from .dataset import DataSet, _is_index
 from .errors import PlotlibTypeError, PlotlibValueError
-from .operators import _UNIFORM_RTOL
+from .operators.core import _UNIFORM_RTOL, _checked_span, _span_tolerance
 
 type RowBound = int | Mapping[tuple[int, int], int | None] | None
 
@@ -403,6 +403,74 @@ def mask_rows[D: DataSet](dataset: D, channel: int, *, low: float | None = None,
             if bounds[1] is not None:
                 inside &= values <= bounds[1]
         kept[sample] = np.flatnonzero(inside if keep else ~inside)
+    return _rows_kept(dataset, kept)
+
+
+def crop_rows[D: DataSet](dataset: D, span: Sequence[float | None], *, x: int | Literal['index'] = 'index',
+                          samples: Iterable[int] | None = None) -> D:
+    """
+    各样品只留 X 落在 *span* 里的行，样品的全部通道一起裁；用来把几个样品裁到同一段再放在一起算。
+
+    和 `~plotlib.operators.slice_x` 的范围规则相同，但保留原来的通道和编号，X 的数值不变。
+
+    Parameters
+    ----------
+    dataset : DataSet
+        输入数据集，数值及元数据保持不变。
+    span : tuple of (float or None)
+        ``(起, 止)``，两端都包含，一端为 None 时该侧不限。
+    x : int or 'index', default: 'index'
+        按哪个通道判断。``'index'`` 是行序号，从 0 数。
+    samples : iterable of int or None, default: None
+        只裁这些样品；None 是所有样品。
+
+    Returns
+    -------
+    DataSet
+        新数据集，保留的行按原顺序向前对齐，列和来源不变。范围里没有点的样品得 0 行。
+
+    Raises
+    ------
+    TypeError
+        *span* 不是两个数（或 None）；*x* 不是通道号或 ``'index'``。
+    ValueError
+        *span* 有 NaN 或起点大于终点；没有这个通道、某个样品缺它，或它是复数；*samples* 里有数据集没有的样品。
+
+    Notes
+    -----
+    按通道判断时，两端各放宽典型点间隔的百万分之一，端点上的点不会因为舍入误差丢掉。
+    不要求 X 单调：X 来回时，落在范围里的几段都保留。X 不是有限值的行去掉。
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from plotlib import DataSet, crop_rows
+    >>> data = DataSet().form_array(np.array([[0., 5.], [1., 6.], [2., 7.]]), ['A', 'A'], ['t (s)', 'V'], 0, 2)
+    >>> crop_rows(data, (1, None), x=0).data.tolist()
+    [[1.0, 6.0], [2.0, 7.0]]
+    >>> crop_rows(data, (0, 1)).data.tolist()
+    [[0.0, 5.0], [1.0, 6.0]]
+    """
+    dataset = dataset.ensure_updated()
+    if span is None:
+        raise PlotlibTypeError('compute.span_type', value=span)
+    start, stop = _checked_span(span)
+    if x is None:
+        raise PlotlibTypeError('editdataset.x_type', value=x)
+    channel = _checked_x(x)
+    if channel is not None:
+        [channel] = _checked_channels(dataset, [channel])
+    kept = {}
+    for sample in _chosen_samples(dataset, samples):
+        if channel is None:
+            rows = np.arange(_sample_length(dataset, sample))
+            kept[sample] = rows[(rows >= start) & (rows <= stop)]
+            continue
+        values = _real_column(dataset, sample, channel).astype(np.float64)
+        valid = np.isfinite(values)
+        with np.errstate(invalid='ignore'):
+            tolerance = _span_tolerance(values, valid, 0.0)
+            kept[sample] = np.flatnonzero(valid & (values >= start - tolerance) & (values <= stop + tolerance))
     return _rows_kept(dataset, kept)
 
 

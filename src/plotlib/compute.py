@@ -28,14 +28,15 @@ from typing import Any, Literal, overload
 
 import numpy as np
 
-from .dataset import DataSet, _is_index, _require_dataset
+from .dataset import DataSet, _as_real, _is_index, _require_dataset
 from .errors import PlotlibKeyError, PlotlibTypeError, PlotlibValueError, PlotlibWarning
 from .group import Group
 from .i18n import tr
-# 算子写在 operators.py，这里导入后登记；`from plotlib.compute import normalize` 等写法照旧可用
-from .operators import (_BASELINE_GRIDDED, OnsetDetails, _as_table, _corrected_and_baseline, _onset_points,
-                        _resample_prepare, _strictly_monotonic, _uniform_grid, baseline, butterworth, derivative,
-                        integrate, norm, normalize, onset, onset_details, resample, scale, slice_x, smooth, zero)
+# 算子写在 operators/，这里导入后登记；`from plotlib.compute import normalize` 等写法照旧可用
+from .operators.core import (_BASELINE_GRIDDED, OnsetDetails, _as_table, _corrected_and_baseline, _onset_points,
+                             _resample_prepare, _strictly_monotonic, _uniform_grid, baseline, butterworth, derivative,
+                             integrate, norm, normalize, onset, onset_details, resample, scale, slice_x, smooth, zero)
+from .operators.peak_finding import PEAK_PARTS, _peak_points, peak_table
 from .selection import Selection, select
 
 
@@ -45,10 +46,10 @@ from .selection import Selection, select
 #   三、计算登记表      register_operation、operations、run_operation
 #   四、汇总            一列数值 → 一个数（reduce_values 等，分组汇总、柱状图共用）
 #   五、按组汇总        reduce_groups
-#   六、逐样品汇总      reduce_columns（其余算子在 operators.py：norm、normalize、smooth、zero、derivative、
-#                       scale、integrate、baseline、butterworth、onset，这里导入后登记）
+#   六、逐样品汇总      reduce_columns（其余算子在 operators/core.py：norm、normalize、smooth、zero、derivative、
+#                       scale、integrate、baseline、butterworth、onset，寻峰在 operators/peak_finding.py，这里导入后登记）
 #   七、登记内置计算    每个内置计算一行 register_operation
-# 加一个内置计算：在 operators.py 末尾写算子（报错文案进 messages/），再到第七节加一行登记。
+# 加一个内置计算：在 operators/ 里写算子（报错文案进 messages/），再到第七节加一行登记。
 
 
 # ══════════════════════════════════════════════
@@ -1393,15 +1394,15 @@ def reduce_values(values, how: Reduction | None, where: str | None = None):
     Raises
     ------
     TypeError
-        数据是复数（先取模或取实部、虚部）；函数返回的不是一个实数（数组、字符串、None、复数）。
+        数据是复数（先取模或取实部、虚部；虚部全是 0 的按实数算）；函数返回的不是一个实数（数组、字符串、None、复数）。
     ValueError
         *how* 为 None 而有效值多于一个。
     """
     check_reduction(how)
     if where is None:
         where = tr('compute.where_values')
-    raw = np.asarray(values)
-    if np.iscomplexobj(raw):
+    raw = _as_real(values)
+    if raw is None:
         raise PlotlibTypeError('compute.reduce_complex', where=where)
     wide = np.promote_types(raw.dtype, np.float64)
     data = raw.astype(wide).ravel()
@@ -1606,7 +1607,7 @@ def reduce_groups(groups: Group,
 
 
 # ══════════════════════════════════════════════
-# 六、逐样品汇总（其余算子在 operators.py，这里导入后登记，`plotlib.compute.*` 照旧可用）
+# 六、逐样品汇总（其余算子在 operators/，这里导入后登记，`plotlib.compute.*` 照旧可用）
 # ══════════════════════════════════════════════
 def reduce_columns(values, *, how: Reduction | None = 'mean') -> np.ndarray:
     """
@@ -1662,6 +1663,11 @@ register_operation('filter', butterworth, needs_x=True, mode='append', units='{y
                    needs_uniform=True)
 register_operation('onset', _onset_points, needs_x=True, mode='extract', units=('index', '{x}', '{y}'),
                    parts=('index', 'x', 'y'), needs_uniform=True)
+register_operation('peaks', _peak_points, needs_x=True, mode='extract', units=('index', '{x}', '{y}'),
+                   parts=('index', 'x', 'y'), needs_uniform=True, per_sample=('windows',))
+register_operation('peak_table', peak_table, needs_x=True, mode='extract',
+                   units=('index', '{x}', 'height({y})', 'width({x})', '∫({y})d({x})', '{x}', '{x}'),
+                   parts=PEAK_PARTS, needs_uniform=True, per_sample=('at', 'bounds', 'windows'))
 register_operation('slice_x', slice_x, needs_x=True, mode='extract', units='{y}', outputs_x=True,
                    per_sample=('offset',))
 register_operation('resample', resample, needs_x=True, mode='extract', units='{y}', outputs_x=True,

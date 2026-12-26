@@ -40,7 +40,7 @@ from plotlib.plot_spec import BarSpec, LineSpec, ScatterSpec
 
 def pytest_collection_finish(session: pytest.Session) -> None:
     """有桌面程序的用例时，先做好建 ``QApplication`` 之前的准备：小工具的用例可能先跑，它们自己建应用。"""
-    if any('gui' in item.path.parts for item in session.items):
+    if any({'gui', 'peaks'} & set(item.path.parts) for item in session.items):
         from plotlib_gui.app import prepare_process
         prepare_process()
 

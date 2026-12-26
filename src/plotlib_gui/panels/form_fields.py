@@ -10,6 +10,7 @@ from math import isfinite
 from PySide6.QtCore import QLocale, QObject, QRect, QRegularExpression, QSignalBlocker, QSize, Qt, Signal
 from PySide6.QtGui import (
     QBrush,
+    QWheelEvent,
     QColor,
     QDoubleValidator,
     QIcon,
@@ -43,6 +44,14 @@ def blocked_signals(*controls: QObject) -> Iterator[None]:
 
 class ChoiceField(QComboBox):
     """按选项载荷而非显示文字存取当前值的下拉框。"""
+
+    def wheelEvent(self, event: QWheelEvent):
+        """收起时让外层表单滚动，弹层列表自行接收滚轮。"""
+        if self.view().isVisible():
+            super().wheelEvent(event)
+        else:
+            event.ignore()
+
     def __init__(self, choices: Iterable[tuple[str, object]] = ()):
         super().__init__()
         self.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -79,16 +88,19 @@ class ChoiceField(QComboBox):
 class ComputeXField(ChoiceField):
     """计算的 X 来源，行序号在原通道之前，独立于任何通道编号。"""
 
-    def __init__(self):
+    def __init__(self, *, prefer_channel_zero: bool = False):
         super().__init__()
+        self._prefer_channel_zero = prefer_channel_zero
         self.setObjectName("computeXChannel")
         self._badges = BadgeRowDelegate(self)
         self.setItemDelegate(self._badges)
         self.currentIndexChanged.connect(self._sync_tooltip)
 
     def set_channels(self, channels: dict[int, BadgeLabel]):
-        """保留仍可用的已选原通道，默认或选项消失时使用序号。"""
+        """首次按窗口策略选 X，刷新保留已有选择，缺失的原通道退回序号。"""
         current = self.currentData()
+        if current is None and self._prefer_channel_zero:
+            current = 0
         self.set_choices([(ui_text("compute.x_index"), "index"),
                           *[(label.text, channel) for channel, label in channels.items()]],
                          current if isinstance(current, int) and current in channels else "index")

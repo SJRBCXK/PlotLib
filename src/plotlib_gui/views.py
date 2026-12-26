@@ -17,11 +17,12 @@ from typing import Any, Literal, cast
 
 import numpy as np
 
+from plotlib.combine import combine_methods
 from plotlib.compute import operations, points
 from plotlib.dataset import DataSet
 from plotlib.editdataset import EditParameter, edit_operations
 from plotlib.errors import PlotlibError
-from plotlib.formula import FormulaError, parse_formula
+from plotlib.formula import Formula, FormulaError, parse_formula
 from plotlib.group import Group, GroupBuilder
 from plotlib.output_table import OutputTable
 from plotlib.plan import channel_unit, sample_name
@@ -29,19 +30,20 @@ from plotlib.plot_spec import AxisStyle, FigureRef
 
 from .editdataset import (ConvertTable, DatasetDraft, DatasetSnapshot, EditOperation, EditStep, EditTable, FromDataset,
                           RowBound, RowsFromPoints, RowsSnapshot)
-from .errors import DesktopError
-from .forms import bar_values, curve_values, edit_param_value, figure_ref_values
+from .errors import DesktopError, FormulaScopeError
+from .forms import bar_values, curve_values, edit_param_value, figure_ref_values, value_range
 from .i18n import ui_count, ui_text
-from .records import Batch, ComputePreview, DatasetEntry, DerivedSource, EditIssue, EditPreview, FileSource, OnsetPreview
-from .requests import (BarRequest, ComputeRequest, FormulaRowsStep, FormulaStep, OperationStep, PerSampleValues,
-                       PlotRequest)
-from .session import Session
+from .records import (Batch, ComputePreview, DatasetEntry, DerivedSource, EditIssue, EditPreview, FileSource,
+                      OnsetPreview, StepNote)
+from .requests import (BarRequest, CombineStep, ComputeRequest, ComputeScope, FormulaRow, FormulaRowsStep, FormulaStep,
+                       OperationStep, PerSampleValues, PlotRequest, ValueRange, combine_step_formula)
+from .session import Session, check_scope
 from .view_types import (AxisRangeMode, BatchEditDataValues, BatchEditViewValues, ChannelItem, ChannelTitlesItem,
-                         ComputeGapChannelItem,
+                         CombineMethodItem, CombineParameterItem, ComputeGapChannelItem,
                          ComputeGapItem, ComputeMode, ComputeNonfiniteItem, ComputeX, ComputeOperationItem, ComputeParameterItem,
                          ComputePreviewColumnItem, ComputePreviewValues, ComputeResampledItem, DatasetItem,
-                         FormulaCheckValues, FormulaDiagnosticValues,
-                         FormulaMissingChannelsItem, DataExportFormat, DataExportLayout, DataExportScopeValues,
+                         FormulaCheckValues, FormulaDiagnosticValues, FormulaRows,
+                         FormulaMissingChannelsItem, LayeredCheckValues, DataExportFormat, DataExportLayout, DataExportScopeValues,
                          DatasetOption, EditAxisKey, EditDraftState, EditIssueTarget, EditIssueValues,
                          EditOperationItem, EditParameterItem,
                          EditPointCoverage, EditPointSourceItem, EditResultValues, EditTableErrorValues,
@@ -49,7 +51,8 @@ from .view_types import (AxisRangeMode, BatchEditDataValues, BatchEditViewValues
                          FigureEditViewValues, FigureKey,
                          GroupConfigValues, GroupItem, GroupOptions, GroupPlanner, GroupSchemeItem,
                          OnsetDiagnosisErrorValues, OnsetDiagnosisValues, PointSourceItem, PreviewColumnItem,
-                         ResultFigureItem, ResultItem, SampleItem, WindowState, WorkbenchTableValues)
+                         ResultFigureItem, ResultItem, SampleItem, WindowState, WorkbenchTableValues, XCheckValues,
+                         XOverviewValues, XSampleItem)
 
 type WindowKey = tuple[int, FigureKey]      # (批次编号, 图的键)；Plotly 的「全部页」键为 None
 
@@ -140,21 +143,33 @@ def _source_detail(session: Session, entry: DatasetEntry) -> str:
     elif source.compute is None:
         lines.append(source.description)
     else:
-        lines += _compute_lines(session, entry, source.compute)
+        lines += _compute_lines(session, entry, source.compute, source.description)
     return '\n'.join(lines)
 
 
-def _compute_lines(session: Session, entry: DatasetEntry, request: ComputeRequest) -> list[str]:
-    """计算设置的悬停文字：计算或公式、样品（只选了一部分时）、通道和 X、显式给出的参数、标题，一项一行。"""
+def _compute_lines(session: Session, entry: DatasetEntry, request: ComputeRequest, description: str) -> list[str]:
+    """
+    计算设置的悬停文字：计算或公式、样品（只选了一部分时）、通道和 X、显式给出的参数、标题，一项一行。
+
+    计算或成套方法不认识时（来自别的版本），这一行改用登记时存下的 *description*。
+    """
     step = request.step
     lines: list[str] = []
     if isinstance(step, FormulaStep):
         lines.append(ui_text('compute.source_formula', formula=' '.join(step.text.split())))
     elif isinstance(step, FormulaRowsStep):
-        lines.append(ui_text('provenance.formula_rows', outputs=_joined(step.outputs)))
-        lines += [f'  {name} = {" ".join(text.split())}' for name, text in step.rows]
+        lines += _formula_row_lines(step.rows, step.outputs)
+    elif isinstance(step, CombineStep):                         # 列出实际算的公式，和按它计算的是同一份
+        lines.append(ui_text('compute.source_among' if step.among is not None else 'compute.source_grouped'))
+        try:
+            formula = combine_step_formula(step, request.x, request.y_range)
+        except (KeyError, ValueError):
+            lines = [description]
+        else:
+            lines += _formula_row_lines(formula.rows, formula.outputs)
     else:
-        lines.append(ui_text('compute.source_operation', operation=ui_text(f'compute.op_{step.name}')))
+        operation = _first_text((f'compute.op_{step.name}',), '')
+        lines.append(ui_text('compute.source_operation', operation=operation) if operation else description)
     if request.samples is not None:
         lines.append(ui_text('provenance.samples', samples=_joined(_sample_label(entry, s) for s in request.samples)))
     if isinstance(step, OperationStep):
@@ -169,10 +184,42 @@ def _compute_lines(session: Session, entry: DatasetEntry, request: ComputeReques
             if value is None and _overridden(step.name, name, given):
                 continue
             lines += _param_lines(session, entry, step.name, name, value)
-    elif step.each is not None:
-        lines.append(ui_text('provenance.each', channels=_joined(f'c{channel}' for channel in step.each)))
+    else:
+        each = step.channels if isinstance(step, CombineStep) else step.each
+        if each is not None:
+            lines.append(ui_text('provenance.each', channels=_joined(f'c{channel}' for channel in each)))
+        if request.x is not None:
+            x = ui_text('compute.x_index') if request.x == 'index' else f'c{request.x}'
+            lines.append(ui_text('provenance.x', x=x))
+        if request.group_scheme is not None:
+            lines.append(ui_text('provenance.group_scheme', scheme=request.group_scheme))
+        if request.range is not None:
+            lines.append(ui_text(f'provenance.range_{request.range.by}',
+                                 range=_range_text(request.range.low, request.range.high)))
+        if request.x_tolerance is not None:
+            lines.append(ui_text('provenance.x_tolerance', value=_number(request.x_tolerance)))
     if request.title is not None:
         lines.append(ui_text('provenance.title', title=request.title or ui_text('common.none')))
+    return lines
+
+
+def _range_text(low: float | None, high: float | None) -> str:
+    """一段范围：两端都有时写起止，只有一端时写不小于或不大于。"""
+    if low is None or high is None:
+        return f'≥ {_number(low)}' if high is None else f'≤ {_number(high)}'
+    return ui_text('provenance.range', start=_number(low), stop=_number(high))
+
+
+def _formula_row_lines(rows: Iterable[FormulaRow], outputs: Iterable[str]) -> list[str]:
+    """分行公式的悬停文字：每行一个「变量 = 表达式」，每组、全部的行注明层。"""
+    lines = [ui_text('provenance.formula_rows', outputs=_joined(outputs))]
+    for name, text, *layer in rows:
+        line = f'  {name} = {" ".join(text.split())}'
+        if layer == ['group']:
+            line = ui_text('provenance.formula_row_group', row=line)
+        elif layer == ['all']:
+            line = ui_text('provenance.formula_row_all', row=line)
+        lines.append(line)
     return lines
 
 
@@ -323,6 +370,16 @@ def compute_operation_items() -> list[ComputeOperationItem]:
     return items
 
 
+def combine_method_items() -> list[CombineMethodItem]:
+    """库里登记的成套方法和参数，按登记顺序；称呼由前端按名字提供。"""
+    items: list[CombineMethodItem] = []
+    for method in combine_methods().values():
+        parameters: list[CombineParameterItem] = [{'name': p.name, 'type': p.type, 'choices': list(p.choices)}
+                                                  for p in method.parameters]
+        items.append({'name': method.name, 'per_member': method.per_member, 'parameters': parameters})
+    return items
+
+
 def compute_channel_items(dataset: DataSet, samples: Sequence[int] | None) -> list[ChannelItem]:
     """登记的计算可选的通道：*samples*（None 为全部样品）都有的通道，按通道号排序，单位同 `channel_items`。"""
     chosen = set(dataset.sample_idx) if samples is None else set(samples)
@@ -338,19 +395,22 @@ _WHOLE_BOX = frozenset({'formula.empty', 'formula.too_long', 'formula.too_comple
                         'formula.variable_empty', 'formula.outputs_empty'})
 
 
-def formula_check_values(dataset: DataSet, samples: Sequence[int] | None, text: str) -> FormulaCheckValues:
+def formula_check_values(dataset: DataSet, samples: Sequence[int] | None, text: str,
+                         scope: ComputeScope | None = None) -> FormulaCheckValues:
     """
     即时检查单式公式。解析错误转成库的错误键、文字、字符位置和框；通过解析时检查各样品是否具备所需通道。
 
     位置是相对原文、从 0 起、左闭右开的字符范围，整个公式都有问题（如为空、太长）时为 None。
     *samples* 为 None 时按全部样品检查；一个样品也没选时不算通过。
     用到数据集里根本没有的通道、或用了 ``y``（标题要看套用的通道）时，没有自动标题。
+    *scope* 是公式所在的窗口，写法超出时放进诊断，见 `~plotlib_gui.requests.ComputeRequest`。
+    用到别的样品或分组时 ``layered``、``uses_groups`` 为真，要另用 `layered_check_values` 检查。
     """
-    return _formula_check(dataset, samples, text, None)
+    return _formula_check(dataset, samples, text, None, scope)[0]
 
 
-def formula_rows_check_values(dataset: DataSet, samples: Sequence[int] | None, rows: Sequence[tuple[str, str]],
-                              outputs: Sequence[str]) -> FormulaCheckValues:
+def formula_rows_check_values(dataset: DataSet, samples: Sequence[int] | None, rows: FormulaRows,
+                              outputs: Sequence[str], scope: ComputeScope | None = None) -> FormulaCheckValues:
     """
     即时检查分行公式，同 `formula_check_values`；不看套用的通道（界面用共同通道约束选择）。
 
@@ -358,21 +418,91 @@ def formula_rows_check_values(dataset: DataSet, samples: Sequence[int] | None, r
     检查阶段返回该变量名作为默认标题。库能定位的错误带字段和相对字段的字符偏移。
     行号从 1 起算，输出栏无行号。整框错误可只返回字段和行号。
     """
-    return _formula_check(dataset, samples, list(rows), list(outputs))
+    return _formula_check(dataset, samples, list(rows), list(outputs), scope)[0]
 
 
-def _formula_check(dataset: DataSet, samples: Sequence[int] | None, formula: str | list[tuple[str, str]],
-                   outputs: list[str] | None) -> FormulaCheckValues:
-    """两种公式的即时检查：*outputs* 为 None 时是单式公式。"""
+def layered_check_values(session: Session, values: LayeredCheckValues) -> FormulaCheckValues:
+    """
+    检查样品间、分组和高级公式。先解析表达式，再按需调用 `Session.check_compute` 校验数据范围。
+    高级公式传入的 ``scope=None`` 允许使用全部层，是否按组取值仍取决于显式选择的方案。
+
+    *values* 是窗口的请求：数据集、样品、各行、输出、X、范围、X 允许误差、分组方案和所在窗口。
+    只有一行、变量为空、按每个样品算时，按单式公式检查，输出不用。
+    样品、组或组内位置不存在，缺通道，没选方案，X 不一致等都放在 ``diagnostic`` 里，能定位的带行和字符范围。
+    各样品需要的通道可能不同（如 ``s3.c5`` 只要 3 号样品有通道 5），所以缺通道不逐个样品列出，``missing`` 为空。
+    用了 ``y`` 时用第一个可套用的通道检查，没有可套用的通道时只查写法。
+    """
+    dataset = session.entry(values['dataset']).dataset
+    samples, rows, x = values['samples'], values['rows'], values['x']
+    outputs, scope, span = values['outputs'], values['scope'], value_range(values['range'])
+    single = len(rows) == 1 and not rows[0][0].strip() and (len(rows[0]) == 2 or rows[0][2] == 'sample')
+    check, parsed = _formula_check(dataset, samples, rows[0][1] if single else list(rows),
+                                   None if single else list(outputs), scope)
+    if parsed is None or not (parsed.layered or span is not None or scope == 'group'):
+        return check                                    # 只算单个样品的公式，查写法和通道就够了
+    check['missing'] = []
+    check['ok'] = samples is None or bool(samples)
+    each = [item['id'] for item in compute_channel_items(dataset, samples) if item['id'] != x][:1]
+    if not check['ok'] or (parsed.uses_y and not each):
+        return check
+    chosen = tuple(each) if parsed.uses_y else None
+    step = (FormulaStep(rows[0][1], each=chosen) if single else
+            FormulaRowsStep(tuple(rows), tuple(outputs), each=chosen))
+    try:
+        session.check_compute(ComputeRequest(values['dataset'], None if samples is None else tuple(samples), step, x=x,
+                                             group_scheme=values['group_scheme'], range=span,
+                                             x_tolerance=values['x_tolerance'], scope=scope))
+    except (PlotlibError, DesktopError) as error:
+        check['ok'] = False
+        check['diagnostic'] = _formula_diagnostic(error)
+    return check
+
+
+def x_overview_values(session: Session, values: XCheckValues) -> XOverviewValues:
+    """
+    计算前的 X 概况：窗口请求（数据集、样品、X、范围、X 允许误差、分组方案）→ 各样品的行数、X 范围和能不能对上。
+
+    只在每组内部比较的计算看 ``group_matches``，几组或全部样品一起算时看 ``matches``；没有按分组看时前者为 None。
+    ``common`` 是各样品 X 共有的一段，可以直接填进 X 范围。
+    """
+    dataset = session.entry(values['dataset']).dataset
+    grouped = values['group_scheme'] is not None
+    overview = session.x_overview(values['dataset'], values['samples'], x=values['x'],
+                                  span=value_range(values['range']), x_tolerance=values['x_tolerance'],
+                                  group_scheme=values['group_scheme'])
+    positions = dataset.column_positions
+    samples: list[XSampleItem] = [{
+        'id': item.sample, 'name': sample_name(dataset, item.sample, positions=positions), 'group': item.group,
+        'rows': item.rows, 'low': item.low, 'high': item.high, 'step': item.step,
+        'difference': item.difference, 'matches': item.matches,
+        'group_difference': item.group_difference if grouped else None,
+        'group_matches': item.group_matches if grouped else None} for item in overview.samples]
+    return {'samples': samples, 'matches': all(item.matches for item in overview.samples),
+            'group_matches': all(item.group_matches for item in overview.samples) if grouped else None,
+            'common': None if overview.common is None else list(overview.common)}
+
+
+def _formula_diagnostic(error: PlotlibError | DesktopError) -> FormulaDiagnosticValues:
+    """公式的报错 → 诊断：能定位的带行、框和字符范围。"""
+    diagnostic: FormulaDiagnosticValues = {'key': error.key, 'message': str(error), 'start': None, 'end': None}
+    if isinstance(error, FormulaScopeError):
+        diagnostic.update(row=error.row, field='expression', start=error.start, end=error.end)
+    if isinstance(error, FormulaError):
+        if error.key not in _WHOLE_BOX:
+            diagnostic.update(start=error.start, end=error.end)
+        diagnostic.update(row=error.row, field=cast(Literal['variable', 'expression', 'output'], error.field))
+    return diagnostic
+
+
+def _formula_check(dataset: DataSet, samples: Sequence[int] | None, formula: str | FormulaRows,
+                   outputs: list[str] | None, scope: ComputeScope | None) -> tuple[FormulaCheckValues, Formula | None]:
+    """两种公式的即时检查和解析结果（写错时为 None）；*outputs* 为 None 时是单式公式。"""
     try:
         parsed = parse_formula(formula, outputs=outputs)
-    except PlotlibError as error:
-        diagnostic: FormulaDiagnosticValues = {'key': error.key, 'message': str(error), 'start': None, 'end': None}
-        if isinstance(error, FormulaError):
-            if error.key not in _WHOLE_BOX:
-                diagnostic.update(start=error.start, end=error.end)
-            diagnostic.update(row=error.row, field=cast(Literal['variable', 'expression', 'output'], error.field))
-        return {'ok': False, 'channels': [], 'missing': [], 'default_title': None, 'diagnostic': diagnostic}
+        check_scope(parsed, scope)
+    except (PlotlibError, DesktopError) as error:
+        return {'ok': False, 'channels': [], 'missing': [], 'default_title': None,
+                'diagnostic': _formula_diagnostic(error)}, None
     positions = dataset.column_positions
     chosen = sorted(set(dataset.sample_idx)) if samples is None else list(samples)
     missing: list[FormulaMissingChannelsItem] = []
@@ -388,10 +518,10 @@ def _formula_check(dataset: DataSet, samples: Sequence[int] | None, formula: str
         title = parsed.default_title({channel: channel_unit(dataset, channel) or '' for channel in parsed.channels})
     check: FormulaCheckValues = {'ok': bool(chosen) and not missing, 'diagnostic': None,
                                  'channels': list(parsed.channels), 'missing': missing, 'default_title': title,
-                                 'uses_y': parsed.uses_y}
+                                 'uses_y': parsed.uses_y, 'layered': parsed.layered, 'uses_groups': parsed.uses_groups}
     if parsed.rows:
         check['variables'] = list(parsed.variables)
-    return check
+    return check, parsed
 
 
 def compute_preview_values(preview: ComputePreview, rows: int = 20) -> ComputePreviewValues:
@@ -405,6 +535,8 @@ def compute_preview_values(preview: ComputePreview, rows: int = 20) -> ComputePr
     重采样的（样品, 源通道）按样品归并，保持 Session 给出的样品和通道顺序；没有插值时为空列表。
     输入中间缺测的（样品, 源通道, 行数）同样按样品归并，通道项带行数；没有缺测时为空列表。
     有单一来源的结果列带 ``source_channel``；原通道和对应不上来源的结果列不带。
+    ``layer`` 是结果的层；分组计算里有没编组的样品时另给 ``omitted``，名字从父数据集取。
+    限定了 Y 范围而有样品的通道一个点都没有时，另给 ``outside``。
     """
     dataset = preview.dataset
     results = set(preview.new_columns)
@@ -428,13 +560,25 @@ def compute_preview_values(preview: ComputePreview, rows: int = 20) -> ComputePr
         {'id': sample, 'name': sample_name(dataset, sample, positions=positions), 'channels': channels}
         for sample, channels in grouped.items()]
     gap_channels: dict[int, list[ComputeGapChannelItem]] = {}
+    source_positions = preview.source.column_positions
     for sample, channel, count in preview.gaps:
         gap_channels.setdefault(sample, []).append({'channel': channel, 'count': count})
     gaps: list[ComputeGapItem] = [
-        {'id': sample, 'name': sample_name(dataset, sample, positions=positions), 'channels': channels}
-        for sample, channels in gap_channels.items()]
+        {'id': sample, 'name': sample_name(preview.source, sample, positions=source_positions), 'channels': channels}
+        for sample, channels in gap_channels.items()]           # 缺测的是输入，名字从父数据集取
     values: ComputePreviewValues = {'columns': columns, 'rows': table, 'row_count': total, 'nonfinite': nonfinite,
-                                    'resampled': resampled, 'gaps': gaps}
+                                    'resampled': resampled, 'gaps': gaps, 'layer': preview.layer}
+    if preview.omitted:
+        values['omitted'] = [{'id': sample, 'name': sample_name(preview.source, sample, positions=source_positions)}
+                             for sample in preview.omitted]
+    if preview.outside:                                         # 限定了 Y 范围，却一个点都没有的样品和通道
+        outside: dict[int, list[int]] = {}
+        for sample, channel in preview.outside:
+            outside.setdefault(sample, []).append(channel)
+        values['outside'] = [
+            {'id': sample, 'name': sample_name(preview.source, sample, positions=source_positions),
+             'channels': channels}
+            for sample, channels in outside.items()]
     if preview.offsets:                                         # 按样品偏移裁行时才有：各样品实际用的偏移
         values['offsets'] = [{'id': sample, 'name': sample_name(dataset, sample, positions=positions), 'value': value}
                              for sample, value in preview.offsets]
@@ -669,7 +813,7 @@ def _result_item(session: Session, batch: Batch, windows: Mapping[WindowKey, Win
             'dataset_name': name,
             'detail_label': _batch_detail(batch),
             'custom_name': batch.name,
-            'removed_count': sum(entry.removed for entry in batch.entries.values())}
+            'removed_count': len(batch.removed)}
 
 
 # ============================================================================
@@ -1058,22 +1202,25 @@ def _table_error_text(error: PlotlibError | DesktopError) -> str | None:
     return ui_text(key, **values)
 
 
-def edit_step_summary(step: EditStep) -> str:
+def edit_step_summary(step: EditStep | StepNote) -> str:
     """
     一步数据集处理的说明（当前界面语言），草稿历史和目录悬停共用。
 
     处理操作按登记名取文案模板 ``editdataset.summary_<登记名>``，参数按类型写成文字（见 `_param_text`）：
     行号按界面口径（起点第 s + 1 行，终点第 e 行，删第 a + 1～b 行），通道写 ``cN``，没写的取库函数的默认值。
     几项内置操作的模板要拼条件或分情况，由 `_SUMMARY_COMPOSERS` 组句；没有模板的（脚本登记的）写成
-    「登记名：参数 = 值，…」，只列写了的参数。
+    「登记名：参数 = 值，…」，只列写了的参数。从工程文件读回的步骤直接用存下的文字。
     """
+    if isinstance(step, StepNote):
+        return step.summary
     if isinstance(step, ConvertTable):
         if step.step is not None:
             return ui_text('editdataset.summary_convert_then', step=edit_step_summary(step.step))
         return ui_text(f'editdataset.summary_to_{step.to}')
     if isinstance(step, EditTable):
-        if step.cells is not None and step.rows is not None:
-            return ui_text('editdataset.summary_edit_cells', count=len(step.cells), rows=step.rows)
+        count = step.cell_count if step.cells is None else len(step.cells)      # 派生记录里只留了格数
+        if count is not None and step.rows is not None:
+            return ui_text('editdataset.summary_edit_cells', count=count, rows=step.rows)
         rows, columns = step.shape if step.shape is not None else (0, 0)
         return ui_text('editdataset.summary_edit_table', rows=rows, columns=columns)
     texts = {parameter.name: _param_text(parameter, step.value(parameter.name)) for parameter in step.spec.parameters}

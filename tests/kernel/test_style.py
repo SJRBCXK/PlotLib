@@ -69,16 +69,13 @@ def test_check_color_accepts_standard(value):
 ], ids=['mpl_symbol', 'mpl_word', 'int', 'None', 'odd', 'empty', 'negative', 'zero',
         'mpl_tuple', 'str_elements'])
 def test_check_linestyle_rejects(value, error):
-    """拒绝后端专用写法和非法的虚线段长。"""
-    with pytest.raises(error):
+    """拒绝后端专用写法和非法的虚线段长。写错单词时列出可用的标准词，用户不用去翻文档。"""
+    with pytest.raises(error) as caught:
         check_linestyle(value)
-
-
-def test_check_linestyle_message_lists_words():
-    """报错信息列出可用的标准词，用户不用去翻文档。"""
-    with raises_key(PlotlibValueError, 'style.linestyle_unknown', value='--') as caught:
-        check_linestyle('--')
-    assert re.search("'solid'.*'dash'.*'dot'.*'dashdot'", str(caught.value.values['choices']))
+    if isinstance(value, str):
+        assert isinstance(caught.value, PlotlibValueError)
+        assert (caught.value.key, caught.value.values['value']) == ('style.linestyle_unknown', value)
+        assert re.search("'solid'.*'dash'.*'dot'.*'dashdot'", str(caught.value.values['choices']))
 
 
 def test_non_finite_style_values_raise():
@@ -110,16 +107,13 @@ def test_non_finite_style_values_raise():
     (None, TypeError),
 ], ids=['mpl_symbol', 'unknown', 'int', 'None'])
 def test_check_marker_rejects(value, error):
-    """拒绝非标准标记和类型错误的输入。"""
-    with pytest.raises(error):
+    """拒绝非标准标记和类型错误的输入。写错单词时列出可用的标准词。"""
+    with pytest.raises(error) as caught:
         check_marker(value)
-
-
-def test_check_marker_message_lists_words():
-    """非法标记的提示包含可用的标准词。"""
-    with raises_key(PlotlibValueError, 'style.marker_unknown', value='o') as caught:
-        check_marker('o')
-    assert "'circle'" in str(caught.value.values['choices'])
+    if isinstance(value, str):
+        assert isinstance(caught.value, PlotlibValueError)
+        assert (caught.value.key, caught.value.values['value']) == ('style.marker_unknown', value)
+        assert "'circle'" in str(caught.value.values['choices'])
 
 
 @pytest.mark.parametrize("value, error", [

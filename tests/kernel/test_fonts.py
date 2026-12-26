@@ -85,3 +85,27 @@ def test_chinese_mixed_with_math(make_dataset, caplog):
     assert axes.xaxis.label.get_fontfamily() == axes.title.get_fontfamily() == chinese_first
     assert [text.get_fontfamily() for text in axes.get_legend().get_texts()] == [chinese_first, list(default)]
     assert [text.get_fontfamily() for text in axes.texts] == [list(default), list(default), ['DejaVu Sans']]
+
+
+def test_broken_math_shown_literally(make_dataset):
+    """写错的数学式按原文显示，不影响重绘、紧凑布局和保存；同一张图里写对的照常解析。"""
+    data = make_dataset(['$a_$ (s)', '$x_{$', '温度 $T$'],
+                        {'$\\foo$': [[1, 2.0, 3.0], [2, 3.0, 4.0]], '$\\alpha$': [[1, 4.0, 5.0], [2, 5.0, 6.0]]})
+    plotter = DataPlotter(data)
+
+    def finish(fig, axes):
+        fig.tight_layout()
+        axes['left'].set_title('对的 $n$\n错的 $b_$')
+
+    figures = [plotter.plot(Layer(0, 1), figure_formatter=finish),
+               plotter.plot(Layer(0, 2, kind='scatter', mapping=ScatterMap(color=1))),
+               plotter.plot_bars(1, reduce='max')]
+    for result in figures:
+        for drawn in result.values():
+            for fmt in ('png', 'svg'):
+                drawn.fig.savefig(io.BytesIO(), format=fmt)
+
+    axes = next(iter(figures[0].values())).axes['left']
+    texts = [axes.xaxis.label, axes.yaxis.label, axes.title, *axes.get_legend().get_texts()]
+    assert [text.get_text() for text in texts] == ['$a_$ (s)', '$x_{$', '对的 $n$\n错的 $b_$', '$\\foo$', '$\\alpha$']
+    assert [text.get_parse_math() for text in texts] == [False, False, False, False, True]

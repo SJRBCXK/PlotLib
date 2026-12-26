@@ -2,7 +2,7 @@ PlotLib |release|
 =================
 
 读取多样品实验数据，汇总和分组，绘制 Matplotlib 静态图或 Plotly 交互图。
-也可以用 Qt 桌面程序收集原始文件、重排样品、批量编组和绘图。
+也可以用 Qt 桌面程序收集原始文件、重排样品、批量编组、编辑分层公式和拟合峰形。
 
 .. container:: api-start-grid
 
@@ -16,7 +16,7 @@ PlotLib |release|
 
       :doc:`API 参考 <reference>`
 
-      查阅数据读取、原始文件收集、批量编组、绘图、单图编辑和导出的接口。
+      查阅数据处理、寻峰与拟合、绘图、单图编辑和导出的接口。
 
    .. container:: api-start-card
 

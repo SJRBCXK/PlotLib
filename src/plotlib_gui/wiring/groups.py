@@ -6,6 +6,7 @@
 
 import copy
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import cast
 
 from PySide6.QtCore import QObject, Qt
@@ -18,6 +19,20 @@ from plotlib_gui.session import Session
 from plotlib_gui.view_types import GroupConfigValues
 from plotlib_gui.views import group_planner, sample_items
 from .common import bring_up, preview_source, scheme_name, WiringPart
+
+
+@dataclass
+class _Binding:
+    """编组工作台绑定的数据集和方案。"""
+
+    dataset_id: int
+    scheme: str | None                                      # None 表示首次保存才建方案
+    base: dict[str, dict] = field(default_factory=dict)     # 载入时这套方案的分组配置，保存时交给 Session 核对
+
+    @property
+    def target(self) -> tuple[int, str | None]:
+        """``(数据集编号, 方案名)``。"""
+        return self.dataset_id, self.scheme
 
 
 class GroupWiring(WiringPart):
@@ -35,9 +50,7 @@ class GroupWiring(WiringPart):
         super().__init__(session, window, parent)
         self._open_view = open_view
         self._workbench: GroupWorkbenchDialog | None = None    # 唯一的编组工作台
-        self._workbench_id: int | None = None                  # 它绑定的数据集
-        self._workbench_scheme: str | None = None              # 它绑定的分组方案；开着时为 None 表示首次保存才建方案
-        self._workbench_base: dict[str, dict] = {}             # 工作台载入时这套方案的分组配置，保存时交给 Session 核对
+        self._bound: _Binding | None = None                    # 它绑定的数据集和方案，没开时为 None
         # 「样品」文件夹的动作：参数是所属数据集和按目录顺序去重的样品号
         window.dataset_list.samples_preview_requested.connect(self._preview_samples)
         window.dataset_list.samples_group_requested.connect(self._group_samples)
@@ -54,9 +67,10 @@ class GroupWiring(WiringPart):
 
     def refresh_dataset(self) -> None:
         """数据集目录变了：改名只换标题、草稿不动；绑定的数据集没了就先清空失效的草稿再关窗（不再询问）。"""
-        if self._workbench is not None and self._workbench_id is not None:
-            if self._workbench_id in self._session.datasets:
-                self._workbench.set_dataset(self._workbench_id, self._dataset_label(self._workbench_id))
+        if self._workbench is not None and self._bound is not None:
+            dataset_id = self._bound.dataset_id
+            if dataset_id in self._session.datasets:
+                self._workbench.set_dataset(dataset_id, self._dataset_label(dataset_id))
             else:
                 self.close_workbench()
 
@@ -64,11 +78,17 @@ class GroupWiring(WiringPart):
         """分组变了：绑定的方案被删了就关窗（还没建方案的草稿不算）；没有改动时跟着别处的修改重读，
         有改动时不动草稿，保存时由底稿拦下。"""
         entry = self._session.datasets.get(dataset_id) if dataset_id is not None else None
-        if self._workbench is not None and entry is not None and dataset_id == self._workbench_id:
-            if self._workbench_scheme is not None and self._workbench_scheme not in entry.schemes:
+        bound = self._bound
+        if self._workbench is not None and entry is not None and bound is not None and dataset_id == bound.dataset_id:
+            if bound.scheme is not None and bound.scheme not in entry.schemes:
                 self.close_workbench()
             elif not self._workbench.has_changes():
                 self._load_workbench_groups()
+
+    @property
+    def unsaved(self) -> int:
+        """没保存的草稿有几份：至多一份。"""
+        return int(self._workbench is not None and self._workbench.has_changes())
 
     def confirm_exit(self) -> bool:
         """退出程序前：有没保存的草稿时提到最前问一次，返回能否退出。这里只问不关。"""
@@ -100,11 +120,11 @@ class GroupWiring(WiringPart):
             workbench.save_scheme_requested.connect(self._save_scheme)
             workbench.finished.connect(self._forget_workbench)
             self._workbench = workbench
-        if (dataset_id, scheme) != (self._workbench_id, self._workbench_scheme):
+        if self._bound is None or self._bound.target != (dataset_id, scheme):
             if not workbench.confirm_discard():
                 bring_up(workbench)
                 return
-            if dataset_id != self._workbench_id:
+            if self._bound is None or dataset_id != self._bound.dataset_id:
                 dataset = entry.dataset
                 workbench.set_dataset(dataset_id, self._dataset_label(dataset_id))
                 workbench.set_samples(sample_items(dataset))
@@ -112,19 +132,19 @@ class GroupWiring(WiringPart):
                 workbench.set_group_planner(group_planner(dataset))     # 工作台调用时传草稿里的组名
                 workbench.set_preview_source(*preview_source(dataset))
             workbench.set_scheme(scheme)        # 先绑数据集再绑方案：换数据集时工作台会清掉旧绑定
-            self._workbench_id, self._workbench_scheme = dataset_id, scheme
+            self._bound = _Binding(dataset_id, scheme)
             self._load_workbench_groups()
         workbench.select_group(name)
         bring_up(workbench)
 
     def _load_workbench_groups(self) -> None:
         """载入所绑定方案的有序配置，并保存底稿供下一次保存校验。"""
-        if self._workbench is None or self._workbench_id is None:
+        bound = self._bound
+        if self._workbench is None or bound is None:
             return
-        scheme = self._workbench_scheme
-        schemes = self._session.entry(self._workbench_id).schemes
-        self._workbench_base = schemes[scheme].to_config() if scheme is not None else {}
-        self._workbench.set_groups(cast(GroupConfigValues, copy.deepcopy(self._workbench_base)))
+        schemes = self._session.entry(bound.dataset_id).schemes
+        bound.base = schemes[bound.scheme].to_config() if bound.scheme is not None else {}
+        self._workbench.set_groups(cast(GroupConfigValues, copy.deepcopy(bound.base)))
 
     def close_workbench(self) -> None:
         """丢掉草稿直接关窗，不再询问：绑定的数据集或方案没了，或退出程序时已经问过。"""
@@ -135,9 +155,7 @@ class GroupWiring(WiringPart):
     def _forget_workbench(self, _result: int = 0) -> None:
         """编组工作台关闭后清除其窗口与绑定记录。"""
         self._workbench = None
-        self._workbench_id = None
-        self._workbench_scheme = None
-        self._workbench_base = {}
+        self._bound = None
 
     def _save_scheme(self, dataset_id: int, scheme: str | None, config: object) -> None:
         """一次保存工作台提交的完整配置。
@@ -150,14 +168,15 @@ class GroupWiring(WiringPart):
             if scheme is None:
                 saved = self._session.add_scheme(dataset_id, config=groups, scheme_name=scheme_name)
             else:
-                self._session.replace_groups(dataset_id, groups, base=self._workbench_base, scheme=scheme)
+                base = {} if self._bound is None else self._bound.base
+                self._session.replace_groups(dataset_id, groups, base=base, scheme=scheme)
                 saved = scheme
         except Exception as exc:
             self._report_failure('error.group_failed', exc)
             return
         # Session 先发了分组通知，那时草稿还算有改动、没有重读；这里按保存结果回读并更新底稿
-        if self._workbench is not None and (dataset_id, scheme) == (self._workbench_id, self._workbench_scheme):
-            self._workbench_scheme = saved
+        if self._workbench is not None and self._bound is not None and self._bound.target == (dataset_id, scheme):
+            self._bound.scheme = saved
             self._workbench.set_scheme(saved)
             self._load_workbench_groups()
         if scheme is None:
@@ -187,17 +206,17 @@ class GroupWiring(WiringPart):
     def _rename_scheme(self, dataset_id: int, old: str, new: str) -> None:
         """给方案改名，目录定位到新名字；工作台绑着这套方案时跟着用新名，草稿保留。"""
         name = new.strip()      # 和 Session 的规则一致：去掉首尾空白
-        follow = self._workbench is not None and (self._workbench_id, self._workbench_scheme) == (dataset_id, old)
-        if follow:      # Session 提交后先发通知，绑定要先换成新名，免得被当成方案删掉而关窗
-            self._workbench_scheme = name
+        follow = self._bound if self._bound is not None and self._bound.target == (dataset_id, old) else None
+        if follow is not None:      # Session 提交后先发通知，绑定要先换成新名，免得被当成方案删掉而关窗
+            follow.scheme = name
         try:
             self._session.rename_scheme(dataset_id, old, new)
         except Exception as exc:
-            if follow:
-                self._workbench_scheme = old
+            if follow is not None:
+                follow.scheme = old
             self._report_failure('error.group_failed', exc)
             return
-        if follow and self._workbench is not None:
+        if follow is not None and self._workbench is not None:
             self._workbench.set_scheme(name)
         self._select_scheme(dataset_id, name)
         self._report_success(ui_text('status.scheme_renamed', old=old, name=name))
@@ -243,7 +262,7 @@ class GroupWiring(WiringPart):
             scheme = next(iter(entry.schemes), None)
         self._open_workbench(dataset_id, scheme)
         # 换方案时用户可能选了「继续编辑」，工作台没换过来就不动它的勾选
-        if self._workbench is not None and (self._workbench_id, self._workbench_scheme) == (dataset_id, scheme):
+        if self._workbench is not None and self._bound is not None and self._bound.target == (dataset_id, scheme):
             self._workbench.preselect_samples(samples)
 
     def _delete_groups(self, dataset_id: int, scheme: str, names: list[str]) -> None:

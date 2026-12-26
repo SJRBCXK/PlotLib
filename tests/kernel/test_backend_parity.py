@@ -18,12 +18,14 @@ from plotlib.backends.plotly_backend import PlotlyFigures
 from plotlib.formatters import (combine_formatters, make_axes_formatter, make_bar_formatter, make_legend_formatter,
                                 make_lines_formatter, make_scatter_formatter)
 from plotlib.group import Group
-from plotlib.plot_spec import AxesFormatter, AxisStyle, BarStyle, Layer, LegendStyle, LineStyle, ScatterStyle
+from plotlib.dataset import DataSet
+from plotlib.plot_spec import (AxesFormatter, AxisStyle, BarStyle, Layer, LegendStyle, LineStyle, ScatterMap,
+                               ScatterSpec, ScatterStyle)
 from plotlib.plotter import DataPlotter
 
-from conftest import EIS_UNITS, raises_key
+from conftest import EIS_UNITS, bar_specs, raises_key, xy_curves
 
-from plotlib.errors import PlotlibValueError
+from plotlib.errors import PlotlibTypeError, PlotlibValueError
 
 BACKENDS = pytest.mark.parametrize("backend", ['matplotlib', 'plotly'])
 FREQ, ZS_RE, ZS_IM = 0, 1, 2
@@ -675,3 +677,29 @@ def test_backend_rejects_unknown_layout_and_kind(backend):
     with raises_key(PlotlibValueError, 'backends.curve_unknown', type='CurveBase'):    # 不认识的 spec 类型
         unknown = CurveBase(label='S0', group_name=None, color_position=None)
         drawer.draw(FigureSpec(key='k', x_unit='', y_unit='', curves=[unknown]), figsize=(4, 3))  # pyright: ignore[reportArgumentType]  故意传基类
+
+
+@BACKENDS
+def test_complex_data_must_be_reduced_first(backend):
+    """复数不能直接画：报错指出样品和通道，取绝对值画负对数也一样。整张表按复数存时，虚部全是 0 的列当实数照画，
+    曲线、散点映射、柱状图（按样品和按组）都一样，缺测照旧。"""
+    nan = np.nan
+    data = DataSet().form_array(np.array([[1, 2, 5, 1 + 2j], [2, complex(3, nan), 6, 2 + 3j], [3, 4, 7, nan]]),
+                                ['S0'] * 4, ['x', 'y', 'w', 'Z'], 0, repeat_times=4)
+    plotter = DataPlotter(data, groups=Group(data, {'A': {'num': [0]}}), backend=backend)
+    for layer in (Layer(0, 3), Layer(3, 1), Layer(0, 3, neglog_y=True)):
+        with raises_key(PlotlibValueError, 'plan.complex', sample=0, channel=3, unit='Z'):
+            plotter.plot(layer)
+    [figure] = plotter.plot(Layer(0, 1)).values()
+    [curve] = xy_curves(figure.spec)
+    assert curve.y.dtype == np.float64
+    np.testing.assert_array_equal(curve.y, [2, nan, 4])
+    [mapped] = plotter.plot(Layer(0, 1, kind='scatter', mapping=ScatterMap(color=2))).values()
+    [points] = mapped.spec.curves
+    assert isinstance(points, ScatterSpec)
+    np.testing.assert_array_equal(points.colors, [5, 7])
+    for x in ('sample', 'group'):
+        [bars] = plotter.plot_bars(1, x=x, reduce='max').values()
+        np.testing.assert_array_equal(bar_specs(bars.spec)[0].heights, [4])
+        with raises_key(PlotlibTypeError, 'compute.reduce_complex'):
+            plotter.plot_bars(3, x=x, reduce='max')

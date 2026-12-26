@@ -116,8 +116,9 @@ def test_error_hook_is_single_and_follows_the_window(app, monkeypatch):
     assert seen == ['出错', '没有窗口'] and first.findChildren(ErrorDialog) == []
 
 
-def test_closing_main_window_releases_figures_and_dialogs(app, tmp_path):
+def test_closing_main_window_releases_figures_and_dialogs(app, tmp_path, monkeypatch):
     """关主窗口时关掉图窗和对话框：网页从内存释放，Matplotlib 图还原成独立画布、还能保存；同一进程可以再开窗口。"""
+    monkeypatch.setattr(MainWindow, 'confirm_project_close', lambda self, name: 'discard')
     t = np.arange(4.)
     path = write_samples_file(tmp_path / 'a.csv', ['t(s)', 'V(V)'], {'A': np.column_stack([t, t]).tolist()})
     server = web_pages.page_server()

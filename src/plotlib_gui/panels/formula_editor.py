@@ -1,5 +1,8 @@
-"""计算窗口的分行公式输入区。"""
+"""分层公式编辑器。相邻同层的行共享标题，标题不占用诊断行号。
 
+编辑器按窗口限制可选层。高级公式允许每个样品、每组和全部三层，引用是否合法由公式检查决定。"""
+
+from functools import partial
 from math import ceil
 from unicodedata import normalize
 
@@ -9,13 +12,14 @@ from PySide6.QtGui import (
     QTextCharFormat, QTextCursor, QTextDocument, QTextFormat,
 )
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QLayout, QScrollArea, QSizePolicy, QTextEdit, QToolButton, QToolTip, QVBoxLayout, QWidget,
+    QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QMenu, QMessageBox, QScrollArea, QSizePolicy, QTextEdit, QToolButton, QToolTip, QVBoxLayout, QWidget,
 )
 
 from plotlib_gui.i18n import ui_text
+from plotlib_gui.panels.form_fields import ChoiceField
 from plotlib_gui.panels.formula_constants import constant_at, constant_references
 from plotlib_gui.theme.qt_theme import make_label, plain_tooltip
-from plotlib_gui.view_types import FormulaDiagnosticValues, FormulaRows
+from plotlib_gui.view_types import ComputeScope, FormulaDiagnosticValues, FormulaLayer, FormulaRows
 
 _MAX_ROWS = 32
 _GAP = 7
@@ -214,9 +218,11 @@ class _FormulaInput(QTextEdit):
 class _FormulaRow(QFrame):
     """变量、等号和表达式共享一条焦点横线。"""
 
-    def __init__(self):
+    def __init__(self, scope: ComputeScope | None):
         super().__init__()
         self.setObjectName("formulaRow")
+        self.layer: FormulaLayer = "sample"
+        self.explicit_layer = False
         self.variable = _FormulaInput(expression=False)
         self.expression = _FormulaInput(expression=True)
         self.equal = make_label("=", "formulaEqual")
@@ -235,24 +241,54 @@ class _FormulaRow(QFrame):
         actions = QHBoxLayout(self.controls)
         actions.setContentsMargins(0, 0, 0, 0)
         actions.setSpacing(0)
+        self.change_layer = self._tool("⋯", "compute.row_layer")
+        if scope != "sample":
+            actions.addWidget(self.change_layer)
+        else:
+            self.change_layer.setParent(self)
+            self.change_layer.hide()
         for button in (self.up, self.down, self.remove):
             actions.addWidget(button)
         self.controls.hide()
 
-        layout = QHBoxLayout(self)
+        layout = QGridLayout(self)
         layout.setContentsMargins(_INSET, 1, _INSET, 1)
-        layout.setSpacing(_GAP)
-        layout.addWidget(self.variable, alignment=Qt.AlignmentFlag.AlignTop)
-        layout.addWidget(self.equal, alignment=Qt.AlignmentFlag.AlignTop)
-        layout.addWidget(self.expression, 1, Qt.AlignmentFlag.AlignTop)
-        layout.addWidget(self.controls, alignment=Qt.AlignmentFlag.AlignTop)
+        layout.setHorizontalSpacing(_GAP)
+        layout.setVerticalSpacing(0)
+        layout.setColumnStretch(3, 1)
+        self.number = make_label("", "formulaHeading")
+        self.number.setFixedSize(18, 22)
+        self.number.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        layout.addWidget(self.number, 0, 0, Qt.AlignmentFlag.AlignTop)
+        self.number.setVisible(scope != "sample")
+        layout.addWidget(self.variable, 0, 1, Qt.AlignmentFlag.AlignTop)
+        layout.addWidget(self.equal, 0, 2, Qt.AlignmentFlag.AlignTop)
+        layout.addWidget(self.expression, 0, 3, Qt.AlignmentFlag.AlignTop)
+        layout.addWidget(self.controls, 0, 4, Qt.AlignmentFlag.AlignTop)
+        self._layout = layout
+        self._stacked = False
         self.variable.height_changed.connect(self._fit_height)
         self.expression.height_changed.connect(self._fit_height)
         self._fit_height()
 
     def _fit_height(self):
         # 行布局上下各留一像素，末尾再留一像素绘制横线。
-        self.setFixedHeight(max(self.variable.minimumHeight(), self.expression.minimumHeight()) + 3)
+        height = max(self.variable.minimumHeight(), self.expression.minimumHeight())
+        if self._stacked:
+            height = self.variable.minimumHeight() + self.expression.minimumHeight()
+        self.setFixedHeight(height + 3)
+
+    def set_stacked(self, stacked: bool):
+        """分层公式在窄窗中让表达式独占一行，保留整段变量名和操作按钮。"""
+        if self._stacked == stacked:
+            return
+        self._stacked = stacked
+        self._layout.removeWidget(self.expression)
+        if stacked:
+            self._layout.addWidget(self.expression, 1, 1, 1, 4, Qt.AlignmentFlag.AlignTop)
+        else:
+            self._layout.addWidget(self.expression, 0, 3, Qt.AlignmentFlag.AlignTop)
+        self._fit_height()
 
     @staticmethod
     def _tool(glyph: str, key: str) -> QToolButton:
@@ -279,33 +315,103 @@ class _FormulaRow(QFrame):
         super().mousePressEvent(event)
 
 
+_LAYERS: dict[ComputeScope | None, tuple[FormulaLayer, ...]] = {
+    None: ("sample", "group", "all"),
+    "sample": ("sample",), "among": ("sample", "all"), "group": ("sample", "group", "all"),
+}
+
+
+class _FormulaBlock(QFrame):
+    """相邻同层公式的标题。行区间左闭右开，标题本身不进入公式列表。"""
+
+    def __init__(self, editor: "FormulaEditor", start: int, stop: int):
+        super().__init__()
+        self.start, self.stop = start, stop
+        self.setObjectName("formulaBlock")
+        current = editor.rows[start].layer
+        layers = _LAYERS[editor._scope]
+        self.layer = ChoiceField([(ui_text(f"combine.layer_{key}"), key) for key in layers])
+        self.layer.setObjectName("formulaLayer")
+        self.layer.setSizeAdjustPolicy(ChoiceField.SizeAdjustPolicy.AdjustToContents)
+        self.layer.setMinimumContentsLength(0)
+        self.layer.set_value(current)
+        description = ui_text("compute.block_layer", start=start + 1, end=stop)
+        self.layer.setAccessibleName(description)
+        self.layer.setToolTip(plain_tooltip(description))
+        self.layer.currentIndexChanged.connect(
+            lambda: editor._set_layer(start, stop, self.layer.currentData()))
+        self.add = QToolButton()
+        self.add.setObjectName("formulaBlockAdd")
+        self.add.setText(ui_text("compute.new_block"))
+        self.add.setEnabled(editor.can_add)
+        self.more = _FormulaRow._tool("⋯", "compute.block_more")
+        self.more.setFixedWidth(26)
+        self.more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu = QMenu(self.more)
+        self.more.setMenu(menu)
+        self.add_action = menu.addAction(self.add.text())
+        self.add_action.setEnabled(editor.can_add)
+        choices: list[FormulaLayer] = [key for key in layers if key != current]
+        if len(choices) == 1:
+            self.add.clicked.connect(lambda: editor._insert_row(stop, choices[0]))
+            self.add_action.triggered.connect(lambda: editor._insert_row(stop, choices[0]))
+        else:
+            options = QMenu(self)
+            for key in choices:
+                options.addAction(ui_text(f"combine.layer_{key}")).triggered.connect(
+                    partial(editor._insert_row, stop, key))
+            self.add.setMenu(options)
+            self.add.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+            self.add_action.setMenu(options)
+        menu.addAction(ui_text("compute.delete_block")).triggered.connect(
+            lambda: editor._delete_block(start, stop))
+        bar = QHBoxLayout(self)
+        bar.setContentsMargins(_INSET, 2, _INSET, 2)
+        bar.setSpacing(4)
+        bar.addWidget(self.layer)
+        bar.addStretch(1)
+        bar.addWidget(self.add)
+        bar.addWidget(self.more)
+
+    def set_compact(self, compact: bool):
+        self.add.setVisible(not compact)
+        self.add_action.setVisible(compact)
+
+
 class FormulaEditor(QFrame):
     """在固定表头下编辑有序的「变量名、表达式」对。
 
-    行容器处理滚动和焦点反馈，`changed` 通知计算窗口重新检查原始输入。
+    跨样品计算将连续同层的行显示为一个块。标题不参与序列化，也不占用诊断行号。
+    编辑时保留原始行序和隐式样品层，整块换层或删除后只发一次 `changed`。
     """
 
     changed = Signal()
 
-    def __init__(self):
+    def __init__(self, *, scope: ComputeScope | None = "sample"):
         super().__init__()
+        self._scope: ComputeScope | None = scope
         self.setObjectName("computeFormula")
-        self.setMinimumHeight(105)
+        # 跨样品页还要容纳范围和输出栏。最小高度保留表头、块标题与一行公式。
+        self.setMinimumHeight(105 if scope == "sample" else 84)
         self.rows: list[_FormulaRow] = []
+        self._blocks: list[_FormulaBlock] = []
         self._current: _FormulaRow | None = None
         self._tab_end: QWidget | None = None
 
         self._variable_heading = make_label(ui_text("compute.formula_variable"), "formulaHeading")
-        formula_heading = make_label(ui_text("compute.formula"), "formulaHeading")
+        self._variable_heading.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self._formula_heading = make_label(ui_text("compute.formula"), "formulaHeading")
         self._header = QWidget()
         header = QHBoxLayout(self._header)
         header.setContentsMargins(_INSET, 3, _INSET, 3)
         header.setSpacing(_GAP)
+        if scope != "sample":
+            header.addSpacing(18 + _GAP)
         header.addWidget(self._variable_heading)
         equal_space = QLabel()
         equal_space.setFixedWidth(10)
         header.addWidget(equal_space)
-        header.addWidget(formula_heading, 1)
+        header.addWidget(self._formula_heading, 1)
 
         self._page = QWidget()
         self._page.setObjectName("formulaRowsPage")
@@ -338,7 +444,8 @@ class FormulaEditor(QFrame):
     @property
     def single(self) -> bool:
         """单行留空变量名时，按字符串公式提交。"""
-        return len(self.rows) == 1 and not self.rows[0].variable.toPlainText().strip()
+        return (len(self.rows) == 1 and not self.rows[0].variable.toPlainText().strip()
+                and self.rows[0].layer == "sample")
 
     @property
     def can_add(self) -> bool:
@@ -346,14 +453,23 @@ class FormulaEditor(QFrame):
 
     def values(self) -> FormulaRows:
         """按编辑顺序取输入原文，视觉折行不会进入表达式。"""
-        return [(row.variable.toPlainText(), row.expression.toPlainText()) for row in self.rows]
+        values: FormulaRows = []
+        for row in self.rows:
+            name = row.variable.toPlainText()
+            expression = row.expression.toPlainText()
+            layer = row.layer
+            if layer != "sample" or row.explicit_layer:
+                values.append((name, expression, layer))
+            else:
+                values.append((name, expression))
+        return values
 
     def variables(self) -> list[str]:
         """供选择控件在草稿还未完全通过后端检查时列出候选变量。"""
         return [normalize("NFKC", row.variable.toPlainText().strip()) for row in self.rows]
 
     def set_rows(self, rows: FormulaRows):
-        """回填有序的原文。空列表对应一个可编辑的空行。"""
+        """按原序恢复公式，保留二元组省略层与三元组显式指定层的区别。空列表恢复默认空行。"""
         with QSignalBlocker(self):
             for row in self.rows:
                 self._lines.removeWidget(row)
@@ -361,10 +477,12 @@ class FormulaEditor(QFrame):
                 row.deleteLater()
             self.rows.clear()
             self._current = None
-            for i, (variable, expression) in enumerate(rows or [("", "")]):
+            for i, values in enumerate(rows or [("", "")]):
                 row = self._add_row(i)
-                row.variable.setPlainText(variable)
-                row.expression.setPlainText(expression)
+                row.explicit_layer = len(values) == 3
+                row.layer = values[2] if len(values) == 3 else "sample"
+                row.variable.setPlainText(values[0])
+                row.expression.setPlainText(values[1])
             self._refresh_rows()
         self.changed.emit()
 
@@ -397,6 +515,7 @@ class FormulaEditor(QFrame):
 
     def resizeEvent(self, event: QResizeEvent):
         super().resizeEvent(event)
+        self._sync_layers()
         self._fit_variable_column()
 
     def showEvent(self, event):
@@ -404,9 +523,10 @@ class FormulaEditor(QFrame):
         self._fit_variable_column()
 
     def _add_row(self, index: int) -> _FormulaRow:
-        row = _FormulaRow()
+        row = _FormulaRow(self._scope)
+        row.change_layer.clicked.connect(lambda: self._row_menu(row))
         row.variable.textChanged.connect(self._contents_changed)
-        row.expression.textChanged.connect(self.changed)
+        row.expression.textChanged.connect(self._contents_changed)
         row.up.clicked.connect(lambda: self._move(row, -1))
         row.down.clicked.connect(lambda: self._move(row, 1))
         row.remove.clicked.connect(lambda: self._remove(row))
@@ -420,19 +540,97 @@ class FormulaEditor(QFrame):
             editor.adjacent.connect(lambda delta, field=other: self._adjacent(row, delta, field))
             editor.move_row.connect(lambda delta, field=editor: self._move(row, delta, field))
         self.rows.insert(index, row)
-        self._lines.insertWidget(index, row)
+        position = self._lines.indexOf(self.rows[index + 1]) if index + 1 < len(self.rows) else self._lines.count() - 1
+        self._lines.insertWidget(position, row)
         return row
 
-    def _insert_row(self, index: int):
+    def _rebuild_blocks(self):
+        """只在结构变化时重建标题，保留行编辑器、选区和撤销历史。"""
+        for block in self._blocks:
+            self._lines.removeWidget(block)
+            block.hide()
+            block.deleteLater()
+        self._blocks.clear()
+        if self._scope == "sample":
+            return
+        start = 0
+        while start < len(self.rows):
+            stop = start + 1
+            while stop < len(self.rows) and self.rows[stop].layer == self.rows[start].layer:
+                stop += 1
+            block = _FormulaBlock(self, start, stop)
+            self._blocks.append(block)
+            self._lines.insertWidget(self._lines.indexOf(self.rows[start]), block)
+            start = stop
+
+    def _row_menu(self, row: _FormulaRow):
+        menu = QMenu(row.change_layer)
+        index = self.rows.index(row)
+        menu.addSection(ui_text("compute.row_layer"))
+        for key in _LAYERS[self._scope]:
+            if key != row.layer:
+                menu.addAction(ui_text(f"combine.layer_{key}")).triggered.connect(
+                    partial(self._set_layer, index, index + 1, key))
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        menu.popup(row.change_layer.mapToGlobal(row.change_layer.rect().bottomLeft()))
+
+    def _set_layer(self, start: int, stop: int, layer: FormulaLayer):
+        if layer not in _LAYERS[self._scope] or layer == self.rows[start].layer:
+            return
+        target = self.active_index if start <= self.active_index < stop else start
+        for row in self.rows[start:stop]:
+            row.layer = layer
+            row.explicit_layer = True
+        self._refresh_rows()
+        self.rows[target].expression.setFocus()
+        self.changed.emit()
+
+    def _delete_block(self, start: int, stop: int):
+        rows = self.rows[start:stop]
+        if any(row.variable.toPlainText() or row.expression.toPlainText() for row in rows):
+            message = QMessageBox(self)
+            message.setWindowTitle(ui_text("compute.delete_block"))
+            message.setTextFormat(Qt.TextFormat.PlainText)
+            message.setText(ui_text("compute.confirm_block", layer=ui_text(f"combine.layer_{rows[0].layer}"),
+                                    count=len(rows)))
+            message.setInformativeText(", ".join(name for name in self.variables()[start:stop] if name))
+            delete = message.addButton(ui_text("common.delete"), QMessageBox.ButtonRole.DestructiveRole)
+            cancel = message.addButton(ui_text("common.cancel"), QMessageBox.ButtonRole.RejectRole)
+            message.setDefaultButton(cancel)
+            message.exec()
+            if message.clickedButton() != delete:
+                return
+        if len(rows) == len(self.rows):
+            self.set_rows([])
+            self.focus_expression()
+            return
+        del self.rows[start:stop]
+        for row in rows:
+            self._lines.removeWidget(row)
+            row.hide()
+            row.deleteLater()
+        self._refresh_rows()
+        self.rows[min(start, len(self.rows) - 1)].expression.setFocus()
+        self.changed.emit()
+
+    def _insert_row(self, index: int, layer: FormulaLayer | None = None):
         if not self.can_add:
             return
+        previous = self.rows[max(0, index - 1)]
         row = self._add_row(index)
+        row.layer = previous.layer if layer is None else layer
+        row.explicit_layer = previous.explicit_layer if layer is None else True
         self._refresh_rows()
         row.variable.setFocus()
         self.changed.emit()
 
     def _remove(self, row: _FormulaRow, *, only_empty: bool = False):
-        if len(self.rows) <= 1 or (only_empty and (row.variable.toPlainText() or row.expression.toPlainText())):
+        if only_empty and (row.variable.toPlainText() or row.expression.toPlainText()):
+            return
+        if len(self.rows) == 1:
+            if row.remove.isEnabled():
+                self.set_rows([])
+                self.focus_expression()
             return
         index = self.rows.index(row)
         self.rows.pop(index)
@@ -449,7 +647,7 @@ class FormulaEditor(QFrame):
             return
         self.rows.insert(index + delta, self.rows.pop(index))
         self._lines.removeWidget(row)
-        self._lines.insertWidget(index + delta, row)
+        self._lines.insertWidget(self._lines.indexOf(self.rows[index]) + int(delta > 0), row)
         self._refresh_rows()
         (field or row.expression).setFocus()
         self._scroll.ensureWidgetVisible(row, 0, 2)
@@ -461,14 +659,16 @@ class FormulaEditor(QFrame):
             (self.rows[index].variable if field == "variable" else self.rows[index].expression).setFocus()
 
     def _refresh_rows(self):
+        self._rebuild_blocks()
+        self._sync_layers()
         previous = None
         for i, row in enumerate(self.rows, 1):
+            row.number.setText(str(i))
             row.variable.setAccessibleName(ui_text("compute.formula_variable_row", row=i))
             row.expression.setAccessibleName(ui_text("compute.formula_expression_row", row=i))
             row.expression.set_hint("c1 / max(c1)" if len(self.rows) == 1 else "")
             row.up.setEnabled(i > 1)
             row.down.setEnabled(i < len(self.rows))
-            row.remove.setEnabled(len(self.rows) > 1)
             if previous is not None:
                 QWidget.setTabOrder(previous.expression, row.variable)
             QWidget.setTabOrder(row.variable, row.expression)
@@ -479,8 +679,21 @@ class FormulaEditor(QFrame):
         self._update_focus()
 
     def _contents_changed(self):
+        self._sync_layers()
         self._fit_variable_column()
         self.changed.emit()
+
+    def _sync_layers(self):
+        """跨样品入口从首行起展示计算层，单式提交规则由 single 单独判断。"""
+        show_layers = self._scope != "sample"
+        stacked = show_layers and self.width() < 290
+        for block in self._blocks:
+            block.set_compact(self.width() < 280)
+        self._formula_heading.setVisible(not stacked)
+        for row in self.rows:
+            row.remove.setEnabled(len(self.rows) > 1 or row.explicit_layer or row.layer != "sample"
+                                  or bool(row.variable.toPlainText() or row.expression.toPlainText()))
+            row.set_stacked(stacked)
 
     def _fit_variable_column(self):
         # 表头和每行使用同一个变量列宽，长变量达到上限后由字段自己横向滚动。
@@ -496,6 +709,10 @@ class FormulaEditor(QFrame):
         self._current = row
         self._update_focus()
         self._scroll.ensureWidgetVisible(row, 0, 2)
+        for block in self._blocks:
+            if block.start < len(self.rows) and self.rows[block.start] is row:
+                self._scroll.ensureWidgetVisible(block, 0, 2)
+                break
 
     def _defer_focus_update(self):
         QTimer.singleShot(0, self, self._update_focus)

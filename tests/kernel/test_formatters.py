@@ -6,6 +6,7 @@ make_xxx_formatter(...) 返回一个函数，交给 DataPlotter 的 axes_formatt
 lines_formatter / legend_formatter 参数使用。测试直接在一张空图上调用它，再检查属性。
 工厂函数接收样式对象，仅应用显式设置的字段。
 """
+import io
 import math
 from typing import Any
 
@@ -556,3 +557,30 @@ def test_plotly_cleared_tickformat_is_not_explicit():
     apply_log_format(fig, 'xaxis')                          # 不报格式冲突
     layout: Any = fig.layout
     assert layout.xaxis.dtick is None
+
+
+@pytest.mark.filterwarnings('ignore:Attempt to set non-positive')      # 单侧范围遇上空列时 Matplotlib 的提示
+def test_log_axes_without_data(make_dataset):
+    """X 或 Y 整列为空、两根轴都用对数时，用默认范围照常画出和保存；给了上限就保留，有数据的图不受影响。"""
+    nan = math.nan
+    log = AxisStyle(scale='log')
+    cases = [([[1, nan], [100, nan]], log, None), ([[nan, 1], [nan, 100]], log, None),
+             ([[1, nan], [100, nan]], AxisStyle(scale='log', limits=(None, 0.5)), 0.5)]
+    for rows, y_style, high in cases:
+        plotter = DataPlotter(make_dataset(['f (Hz)', 'z (Ω)'], {'S0': rows, 'S1': [[1, 2.0], [100, 30.0]]}))
+        for steps in ([make_axes_formatter(x=log, y=y_style)],
+                      [make_axes_formatter(y=y_style), make_axes_formatter(x=log)]):
+            figures = plotter.plot(by='sample', formatters=AxesFormatter(axes=combine_formatters(*steps)))
+            empty, full = (drawn.axes['left'] for drawn in figures.values())
+            for drawn in figures.values():
+                drawn.fig.savefig(io.BytesIO())
+            assert empty.get_xlim()[0] > 0 and empty.get_ylim()[0] > 0
+            assert high is None or empty.get_ylim()[1] == high
+            assert full.get_xlim()[0] < 1 and full.get_xlim()[1] > 100
+
+    # 先写过不是正数的范围：有正数数据时保持原来的行为
+    fig, ax = plt.subplots()
+    ax.plot([1, 2], [3, 4])
+    make_axes_formatter(y=AxisStyle(limits=(-1, 30)))(ax, fig)
+    make_axes_formatter(y=log)(ax, fig)
+    assert ax.get_ylim() == (-1, 30)

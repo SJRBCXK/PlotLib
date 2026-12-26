@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple, cast
 
-from PySide6.QtCore import QEventLoop, QObject, QStandardPaths, Qt
+from PySide6.QtCore import QEventLoop, QObject, QStandardPaths, Qt, Signal
 from PySide6.QtWidgets import QApplication, QDialog, QWidget
 
 from plotlib.dataset import DataSet
@@ -84,11 +84,17 @@ class ExportWiring(WiringPart):
     ----------
     figures : FigureWindows
         主窗口的图窗管理，提供当前图窗和右键导出请求。
+    project_folder : callable
+        当前工程文件所在的文件夹，没有时返回 None；来源文件的文件夹不在时用它作默认位置。
     """
 
-    def __init__(self, session: Session, window: MainWindow, parent: QObject, *, figures: FigureWindows):
+    location_changed = Signal()         # 导出成功，默认位置换成了这次的
+
+    def __init__(self, session: Session, window: MainWindow, parent: QObject, *, figures: FigureWindows,
+                 project_folder: Callable[[], Path | None]):
         super().__init__(session, window, parent)
         self._figures = figures
+        self._project_folder = project_folder
         self._folder: Path | None = None        # 上次导出的位置，下次的默认位置（图形和数据共用）
         self._busy = False
         figures.export_requested.connect(lambda key: self._open_one(key[0], 'figure', key[1]))
@@ -100,8 +106,12 @@ class ExportWiring(WiringPart):
 
     @property
     def busy(self) -> bool:
-        """正在写文件；这时不能退出程序。"""
+        """正在写文件；这时不能退出程序，也不能换工程。"""
         return self._busy
+
+    def forget_location(self) -> None:
+        """换了工程：上次导出的位置属于原来的工程，不再作默认位置。"""
+        self._folder = None
 
     # ------------------------------------------------------------------
     # 图形
@@ -267,6 +277,7 @@ class ExportWiring(WiringPart):
                 return
             if self._write(dialog, planned, write(values, planned.files)):
                 self._folder = planned.folder
+                self.location_changed.emit()
                 finished(values)
             else:
                 preview(values)         # 可能已经写出几个，更新「将覆盖」的标记
@@ -276,13 +287,25 @@ class ExportWiring(WiringPart):
         preview(cast(V, dialog.values()))
         dialog.open()
 
-    def _source_folder(self, dataset_id: int) -> Path:
-        """数据集的来源文件所在的文件夹；派生数据集往上找，找不到时用「文档」。"""
-        entry = self._session.datasets.get(dataset_id)
-        while entry is not None:
-            if not isinstance(entry.source, DerivedSource):
-                return Path(entry.source.path).resolve().parent
+    @property
+    def default_folder(self) -> Path:
+        """选保存位置时从哪里开始：上次导出的位置，没有时是第一个数据集的来源文件夹。"""
+        return self._folder or self._source_folder(next(iter(self._session.datasets), None))
+
+    def _source_folder(self, dataset_id: int | None) -> Path:
+        """数据集的来源文件所在的文件夹；派生数据集往上找。找不到或文件夹不在时用工程所在的文件夹，再没有用「文档」。"""
+        entry = None if dataset_id is None else self._session.datasets.get(dataset_id)
+        while entry is not None and isinstance(entry.source, DerivedSource):
             entry = self._session.datasets.get(entry.source.parent_id)
+        if entry is not None and not isinstance(entry.source, DerivedSource):
+            try:
+                folder = Path(entry.source.path).resolve().parent
+                if folder.is_dir():
+                    return folder
+            except OSError:                 # 网络盘断开等
+                pass
+        if (folder := self._project_folder()) is not None:
+            return folder
         return Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation) or Path.home())
 
     def _write(self, dialog: ExportDialog | DataExportDialog, plan: ExportPlan, writing: Iterator[None]) -> bool:
